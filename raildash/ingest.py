@@ -58,7 +58,10 @@ CREDENTIAL_HEADERS = frozenset(
         "x-rail",
     }
 )
-REDACTED = "[REDACTED-BY-RAILDASH]"
+# What a credential header's value is replaced by. It is the form RailMon's
+# sanitizer gives a removed value, `[redacted:<class>]`, so a reader meets one
+# spelling whichever of the two took the value out.
+REDACTED = "[redacted:credential]"
 MAX_ATTRIBUTION_REASON_CHARS = 128
 MAX_MEDIA_TYPE_CHARS = 128
 # SQLite's INTEGER is signed 64-bit; a larger size makes the insert raise and
