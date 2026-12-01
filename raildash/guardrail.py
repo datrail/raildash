@@ -506,7 +506,8 @@ def saved_file_allowed(path: str, entries: Iterable[Mapping[str, Any]]) -> bool:
 # session raised new saved_files rows and its guardrail never held. Each
 # shape below is matched exactly (digits, lower-case hex, a uuid, the
 # timestamp's dashes), only in Claude Code's own state folders under a home
-# directory, and becomes a glob that keeps every fixed part of the name and
+# directory (`/root` or `/home/<user>`; a `.claude` folder anywhere else, or
+# under another HOME, keeps the entries it had), and becomes a glob that keeps every fixed part of the name and
 # its folder. §4.2's dialect has no digit or hex class, so each `*` still
 # matches any text without a `/` in that place. The price, entry by entry:
 # an agent could hide data, unflagged, in a file it names
@@ -531,7 +532,7 @@ def saved_file_allowed(path: str, entries: Iterable[Mapping[str, Any]]) -> bool:
 #   `~/.claude/backups/.claude.json.backup.*`: any name after that prefix.
 # A file with any other name in those folders is still judged, and so is any
 # of these shapes outside them (a project's own `<pid>.json`).
-_HOME = r"(?P<keep>(?:/[^/]+)*"
+_HOME = r"(?P<keep>(?:/root|/home/[^/]+)"
 _CLAUDE_CODE_STATE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern), template) for pattern, template in (
         (_HOME + r"/\.claude/sessions/)[0-9]{1,10}\.json", "*.json"),

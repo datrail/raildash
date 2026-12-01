@@ -1117,6 +1117,12 @@ def test_claude_codes_state_globs_allow_nothing_else(glob, path):
     ("/app/logs/2026-12-01T03-47-43-478Z.jsonl", {"path": "/app/logs/2026-12-01T03-47-43-478Z.jsonl",
                                                   "literal": True}),
     ("/app/config.json.tmp.29831157", {"path": "/app/config.json.tmp.29831157", "literal": True}),
+    # A Claude Code folder outside a home directory, or deeper in one.
+    ("/app/work/.claude/sessions/105.json", {"path": "/app/work/.claude/sessions/105.json", "literal": True}),
+    ("/.claude/sessions/105.json", {"path": "/.claude/sessions/105.json", "literal": True}),
+    (f"{CLAUDE_HOME}/work/.claude/sessions/105.json",
+     {"path": f"{CLAUDE_HOME}/work/.claude/sessions/105.json", "literal": True}),
+    ("/data/.claude.json.tmp.11.081a02d12610", {"path": "/data/.claude.json.tmp.11.081a02d12610", "literal": True}),
     # Near misses inside them: not the shape, so not its glob.
     (f"{CLAUDE_HOME}/.claude/sessions/abc.json", {"path": f"{CLAUDE_HOME}/.claude/sessions/abc.json",
                                                   "literal": True}),

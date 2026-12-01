@@ -425,7 +425,7 @@ them, so it allows no `etilqs_secrets.tar.gz`. A file name with fewer than three
 any file in the directory.
 
 Claude Code leaves state files under new names every session. In its own
-state folders under a home directory, the proposal and **Allow this** take
+state folders under a home directory (`/root` or `/home/<user>`), the proposal and **Allow this** take
 each of these shapes as a glob that keeps every fixed part of the name:
 
 | Written | Allowed as |
