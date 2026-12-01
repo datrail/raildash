@@ -8,6 +8,10 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Fixed
+
+- The ASP comparison folds mktemp(1)'s default temp folder, `tmp.` and 10 random letters and digits, like a 6-character mkdtemp one (DR-340). OpenShell's supervisor writes its cert.pem and key.pem in a new one under /tmp on every sandbox start, so after a restart an unchanged agent's card showed drift on `observed_file_access` (Kyle, #148). Same scope (below a temp or cache directory) and the same rule that the random part hold a digit or a capital.
+
 ## [v0.2.0-rc.20] - 2026-12-01
 
 Reads RailMon v0.1.0-m21 (rule pack 19).

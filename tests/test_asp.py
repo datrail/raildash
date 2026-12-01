@@ -994,6 +994,14 @@ def test_a_file_rewritten_under_a_new_uuid_is_not_newly_written():
     ("/tmp/run-Xy12cde/log.txt", None),                  # 7: not mkdtemp's 6
     ("/tmp/run-Xy12cd", None),                           # a file name, not a directory
     ("/tmp/run-Xy12cd/log.txt", "/tmp/run-*/log.txt"),
+    # DR-340: mktemp(1)'s default, as OpenShell's supervisor makes on each start.
+    ("/tmp/tmp.Ab3dE9xQ1z/cert.pem", "/tmp/tmp.*/cert.pem"),
+    ("/tmp/tmp.ab3de9xq1z/key.pem", "/tmp/tmp.*/key.pem"),
+    ("/tmp/tmp.abcdefghij/key.pem", None),                # no digit or capital
+    ("/tmp/tmp.Ab3dE9xQ1/cert.pem", None),                # 9: neither 6 nor mktemp's 10
+    ("/tmp/tmp.Ab3dE9xQ1zz/cert.pem", None),              # 11
+    ("/tmp/tmp.Ab3dE9xQ1z", None),                        # a file name, not a directory
+    ("/srv/tmp.Ab3dE9xQ1z/cert.pem", None),               # outside a temp directory
     # Outside a temp or cache directory such a name is someone's choice.
     ("/home/u/work/client-Acme01/notes.md", None),
     ("/var/log/app/logs-202610/a.log", None),
@@ -1034,6 +1042,22 @@ def test_a_real_agents_fresh_sqlite_and_mkdtemp_names_are_not_newly_written():
     for path in (f"{cache}/openclaw-sqlite-readonly-v2-QOnshQ/other.sqlite",
                  f"{cache}/elsewhere-QOnshQ/owner.sqlite",
                  "/var/tmp/exfil.tar"):
+        assert _window_drift(baseline, _windowed_v2([], [_file(path, write=True)])) == [
+            (None, "ATTRIBUTE_CHANGED", "observed_file_access", ["value"]),
+        ], path
+
+
+def test_openshells_supervisor_files_in_a_new_mktemp_folder_are_not_newly_written():
+    """DR-340 (Kyle, raildash#148): after a sandbox restart OpenShell's
+    supervisor writes its cert.pem and key.pem in a new `mktemp -d` folder,
+    `tmp.` and 10 random letters and digits."""
+    baseline = _windowed_v2([], [_file("/tmp/tmp.Ab3dE9xQ1z/cert.pem", write=True),
+                                 _file("/tmp/tmp.Ab3dE9xQ1z/key.pem", write=True)])
+    current = _windowed_v2([], [_file("/tmp/tmp.k7QpZ2mW0c/cert.pem", write=True),
+                                _file("/tmp/tmp.k7QpZ2mW0c/key.pem", write=True)])
+    assert _window_drift(baseline, current) == []
+    # Another file in such a folder, or a chosen name elsewhere, is still new.
+    for path in ("/tmp/tmp.k7QpZ2mW0c/exfil.tar", "/tmp/stage.k7QpZ2mW0c/cert.pem"):
         assert _window_drift(baseline, _windowed_v2([], [_file(path, write=True)])) == [
             (None, "ATTRIBUTE_CHANGED", "observed_file_access", ["value"]),
         ], path
