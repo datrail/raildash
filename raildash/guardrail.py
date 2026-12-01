@@ -1952,8 +1952,8 @@ OPENSHELL_DNS_ENTRIES: tuple[dict[str, Any], ...] = (
 # DR-335: OpenShell's supervisor writes its sandbox CA afresh on every start,
 # inside the agent's container: under /run/openshell-supervisor-ca/material/
 # (SUPERVISOR_CA_RUNTIME_DIR in OpenShell's sandbox backend; each file goes
-# through a temporary name first), and, in the release the demo runs
-# (v0.1.7), a cert.pem and key.pem in a new `mktemp -d` folder under /tmp.
+# through a temporary name first), and, as seen on the demo VM after a
+# restart, a cert.pem and key.pem in a new `mktemp -d` folder under /tmp.
 # The baseline holds one start's names, so after a sandbox restart the new
 # ones were saved_files rows on an unchanged agent. Like OpenShell's DNS
 # listeners these are the enforcer's, not the agent's, so the proposal for
