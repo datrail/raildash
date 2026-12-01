@@ -482,6 +482,8 @@ class Store(GuardrailCustody, DataActionsStore):
         self._ensure_session_columns()
         self._backfill_data_actions()
         self._db.commit()
+        if self.__dict__.pop("_session_pass_rewrote", 0):
+            self._purge_wal_after_redaction(required=True)
         if upgrading:
             # Back to NORMAL; SQLite releases the lock on the next access.
             self._db.execute("PRAGMA locking_mode=NORMAL")
@@ -673,7 +675,7 @@ class Store(GuardrailCustody, DataActionsStore):
                 self._db.execute(f"ALTER TABLE interactions ADD COLUMN {name} {kind}")
         if self._setting_done(SESSION_PASS_SETTING):
             return
-        self._bind_stored_sessions_locked(self._api_specs_locked())
+        self.__dict__["_session_pass_rewrote"] = self._bind_stored_sessions_locked(self._api_specs_locked())
         self._db.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
             (SESSION_PASS_SETTING, datetime.now(timezone.utc).isoformat()),
@@ -1960,7 +1962,13 @@ class Store(GuardrailCustody, DataActionsStore):
         """
         count = 0
         with self._lock:
+            # DR-329: a header an imported spec declares as an `apiKey`
+            # credential is scrubbed like `Authorization` (the webhook
+            # already scrubbed the fixed list).
+            declared = self._declared_session_headers_locked()
             for evt in events:
+                if declared:
+                    evt = redact_raw_event(evt, declared)
                 self._db.execute(
                     "INSERT INTO raw_events"
                     " (session_id, function, pid, len, raw, authenticated)"

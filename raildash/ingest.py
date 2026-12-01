@@ -86,8 +86,9 @@ MEDIA_TYPE_KINDS = (
 )
 
 
-def _redact_header_lines(text: str) -> str:
-    """Scrub credentials from the header block of raw HTTP wire text."""
+def _redact_header_lines(text: str, extra: frozenset[str] = frozenset()) -> str:
+    """Scrub credentials from the header block of raw HTTP wire text;
+    `extra` names more headers (case-folded) to scrub (DR-329)."""
     changed = False
     in_headers = True
     redacting_continuation = False
@@ -114,7 +115,7 @@ def _redact_header_lines(text: str) -> str:
         redacting_continuation = False
         if in_headers and ":" in trimmed:
             name, _value = trimmed.split(":", 1)
-            if name.strip().casefold() in CREDENTIAL_HEADERS:
+            if name.strip().casefold() in CREDENTIAL_HEADERS or name.strip().casefold() in extra:
                 out.append(f"{name}: {REDACTED}{ending}")
                 changed = True
                 redacting_continuation = True
@@ -187,8 +188,10 @@ def _copy_json_tree(value: Any) -> Any:
     return root
 
 
-def redact_credential_headers(interaction: dict[str, Any]) -> dict[str, Any]:
-    """Copy an interaction and scrub credentials from every header map.
+def redact_credential_headers(interaction: dict[str, Any], extra: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Copy an interaction and scrub credentials from every header map;
+    `extra` names more headers (case-folded) to scrub: those an imported
+    API spec declares as `apiKey` credentials (DR-329).
 
     RailMon already removes common auth headers, but `x-rail` is intentionally
     present in its legacy payload so Rail Center can attribute the request.
@@ -210,7 +213,9 @@ def redact_credential_headers(interaction: dict[str, Any]) -> dict[str, Any]:
                 folded = key.casefold() if isinstance(key, str) else ""
                 if folded == "headers" and isinstance(child, dict):
                     for header in list(child):
-                        if isinstance(header, str) and header.casefold() in CREDENTIAL_HEADERS:
+                        if isinstance(header, str) and (
+                            header.casefold() in CREDENTIAL_HEADERS or header.casefold() in extra
+                        ):
                             child[header] = REDACTED
                     stack.append(child)
                 elif folded == "x_rail_header" and child is not None:
@@ -224,16 +229,17 @@ def redact_credential_headers(interaction: dict[str, Any]) -> dict[str, Any]:
     return scrubbed
 
 
-def redact_raw_event(event: dict[str, Any]) -> dict[str, Any]:
-    """Scrub a raw SSL event, including nested AgentSight wire payloads."""
-    scrubbed = redact_credential_headers(event)
+def redact_raw_event(event: dict[str, Any], extra: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Scrub a raw SSL event, including nested AgentSight wire payloads;
+    `extra` as for `redact_credential_headers`."""
+    scrubbed = redact_credential_headers(event, extra)
     stack: list[Any] = [scrubbed]
     while stack:
         value = stack.pop()
         if isinstance(value, dict):
             for key, child in value.items():
                 if key == "data" and isinstance(child, str):
-                    value[key] = _redact_header_lines(child)
+                    value[key] = _redact_header_lines(child, extra)
                 elif isinstance(child, (dict, list)):
                     stack.append(child)
         elif isinstance(value, list):

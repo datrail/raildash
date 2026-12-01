@@ -19,7 +19,9 @@ through the host's imported API spec (`raildash.api_specs`, index v3):
 Each key is HMAC-SHA256 under a per-install key (`load_or_create_key`),
 its first `KEY_CHARS` hex characters: the keys make values comparable and
 never leave the machine. A spec-declared `apiKey` header is redacted like
-`Authorization` (`declared_headers`, `redact_headers`). A call to a host
+`Authorization` (`declared_headers`, `redact_headers`), in captured raw
+SSL events too, and a spec-declared `apiKey` query parameter's value in
+the request's path (`declared_query`, `redact_query`). A call to a host
 with no spec, or a spec imported before v3, gets no key.
 
 Pure except `load_or_create_key`, which reads or writes the key file.
@@ -35,7 +37,7 @@ import re
 import secrets
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote_plus
 
 from . import api_specs
 from .ingest import CREDENTIAL_HEADERS, REDACTED, _copy_json_tree, _header, _split_host_path
@@ -123,6 +125,32 @@ def declared_headers(index: Mapping[str, Any] | None) -> frozenset[str]:
         str(scheme["name"]).casefold() for scheme in (index.get("security_schemes") or {}).values()
         if isinstance(scheme, Mapping) and scheme.get("type") == "apiKey" and scheme.get("in") == "header"
     )
+
+
+def declared_query(index: Mapping[str, Any] | None) -> frozenset[str]:
+    """The query parameter names a v3 index declares as `apiKey`
+    credentials, whose values RailDash redacts in the stored path."""
+    if not index or not api_specs.sessions_readable(index):
+        return frozenset()
+    return frozenset(
+        str(scheme["name"]) for scheme in (index.get("security_schemes") or {}).values()
+        if isinstance(scheme, Mapping) and scheme.get("type") == "apiKey" and scheme.get("in") == "query"
+    )
+
+
+def redact_query(path: Any, names: frozenset[str]) -> Any:
+    """`path` with the value of each query parameter named in `names`
+    replaced by `REDACTED`, the rest of it as sent; anything that isn't a
+    string with a query is returned as it is."""
+    if not names or not isinstance(path, str) or "?" not in path:
+        return path
+    head, rest = path.split("?", 1)
+    query, hash_, fragment = rest.partition("#")
+    parts = []
+    for part in query.split("&"):
+        name, equals, _value = part.partition("=")
+        parts.append(f"{name}={REDACTED}" if equals and unquote_plus(name) in names else part)
+    return f"{head}?{'&'.join(parts)}{hash_}{fragment}"
 
 
 def session_schemes(index: Mapping[str, Any] | None) -> list[str]:
@@ -266,11 +294,18 @@ def account_entries(host: str, index: Mapping[str, Any], requests_paths: list[tu
     return sorted(found)
 
 
-def redact_headers(raw: str, names: frozenset[str]) -> str:
+# Where a captured request keeps its target, as `ingest._split_host_path`
+# reads it.
+_TARGET_KEYS = ("path", "uri", ":path")
+
+
+def redact_headers(raw: str, names: frozenset[str], query: frozenset[str] = frozenset()) -> str:
     """A stored row's `raw` (JSON text) with every header named in `names`
-    replaced by `REDACTED`, in every header map it nests; the text as it
-    was when there was none, or it can't be read."""
-    if not names:
+    replaced by `REDACTED`, in every header map it nests, and the value of
+    each query parameter named in `query` redacted in every request target
+    (`path`, `uri`, `:path`) it holds; the text as it was when there was
+    none, or it can't be read."""
+    if not names and not query:
         return raw
     try:
         value = json.loads(raw)
@@ -288,6 +323,11 @@ def redact_headers(raw: str, names: frozenset[str]) -> str:
                     if isinstance(header, str) and header.casefold() in names and child[header] != REDACTED:
                         child[header] = REDACTED
                         changed = True
+            if isinstance(item, dict) and key in _TARGET_KEYS and isinstance(child, str):
+                redacted = redact_query(child, query)
+                if redacted != child:
+                    item[key] = redacted
+                    changed = True
             if isinstance(child, (dict, list)):
                 stack.append(child)
     return json.dumps(scrubbed, default=str) if changed else raw

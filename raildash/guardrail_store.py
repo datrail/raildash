@@ -102,6 +102,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from .asp import parse_bundle
+from .ingest import redact_raw_event
 
 GUARDRAIL_MAX_OPEN_ROWS = 1_000
 GUARDRAIL_ACK_RETENTION_DAYS = 30
@@ -1979,21 +1980,29 @@ class GuardrailCustody:
                 "index_json = excluded.index_json",
                 (host, index["sha256"], at, json.dumps(index, ensure_ascii=False, sort_keys=True)),
             )
-            self._bind_stored_sessions_locked({host: index})
-            return {"host": host, "imported_at": at, **api_specs.summary(index)}
+            rewritten = self._bind_stored_sessions_locked({host: index})
+            made = {"host": host, "imported_at": at, **api_specs.summary(index)}
+        if rewritten:
+            self._purge_wal_after_redaction()
+        return made
 
-    def _bind_stored_sessions_locked(self, specs: Mapping[str, Mapping[str, Any]]) -> None:
+    def _bind_stored_sessions_locked(self, specs: Mapping[str, Mapping[str, Any]]) -> int:
         """DR-329: each stored request to a host in `specs` (v3 indexes)
         gets `session_key`, `account_keys` and `credential_seen` from its
         kept capture, read before every `apiKey` header the spec declares
-        is redacted in it (`raw`), with SQLite's secure_delete on so the
-        old bytes are overwritten. A row whose session header was already
-        redacted keeps the session key it had. Paged by id, reading only
-        `id` and `host` for rows of other hosts. The caller holds the
-        write transaction."""
+        is redacted in it (`raw`), and every `apiKey` query parameter's
+        value in its `path` and `raw`; every stored raw SSL event, which
+        names no host, has the headers any of `specs` declares redacted as
+        `Authorization` is in it. SQLite's secure_delete is on, so the old
+        bytes are overwritten in the database file; the caller then purges
+        the WAL (`_purge_wal_after_redaction`). A row whose session header
+        was already redacted keeps the session key it had. Paged by id,
+        reading only `id` and `host` for rows of other hosts. The caller
+        holds the write transaction. Returns how many rows were rewritten."""
         specs = {host: spec for host, spec in specs.items() if api_specs.sessions_readable(spec)}
         if not specs:
-            return
+            return 0
+        rewritten = 0
         secure = self._db.execute("PRAGMA secure_delete").fetchone()[0]
         self._db.execute("PRAGMA secure_delete=ON")
         try:
@@ -2011,22 +2020,77 @@ class GuardrailCustody:
                         continue
                     stored = dict(self._db.execute("SELECT * FROM interactions WHERE id = ?", (row_id,)).fetchone())
                     bound = self._session_columns(stored, specs[host])
+                    rewritten += bound["raw"] != stored["raw"] or bound["path"] != stored["path"]
                     self._db.execute(
-                        "UPDATE interactions SET session_key = ?, account_keys = ?, credential_seen = ?, raw = ? "
-                        "WHERE id = ?",
+                        "UPDATE interactions SET session_key = ?, account_keys = ?, credential_seen = ?, raw = ?, "
+                        "path = ? WHERE id = ?",
                         (bound["session_key"] or stored.get("session_key"), bound["account_keys"],
-                         bound["credential_seen"], bound["raw"], row_id),
+                         bound["credential_seen"], bound["raw"], bound["path"], row_id),
                     )
+            names = frozenset().union(*(session_binding.declared_headers(spec) for spec in specs.values()))
+            last_id = 0
+            while names:
+                page = self._db.execute(
+                    "SELECT id, raw FROM raw_events WHERE id > ? ORDER BY id LIMIT 64", (last_id,),
+                ).fetchall()
+                if not page:
+                    break
+                last_id = page[-1][0]
+                for row_id, raw in page:
+                    redacted = self._redact_raw_event_text(raw, names)
+                    if redacted != raw:
+                        self._db.execute("UPDATE raw_events SET raw = ? WHERE id = ?", (redacted, row_id))
+                        rewritten += 1
         finally:
             self._db.execute(f"PRAGMA secure_delete={int(secure)}")
+        return rewritten
+
+    @staticmethod
+    def _redact_raw_event_text(raw: Any, names: frozenset[str]) -> Any:
+        """A stored raw SSL event (JSON text) scrubbed as at ingest
+        (`ingest.redact_raw_event`), `names` added; as it was when it
+        can't be read or nothing changed."""
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            return raw
+        if not isinstance(parsed, dict):
+            return raw
+        scrubbed = redact_raw_event(parsed, names)
+        return json.dumps(scrubbed) if scrubbed != parsed else raw
+
+    def _declared_session_headers_locked(self) -> frozenset[str]:
+        """DR-329: every header an imported v3 spec declares as an `apiKey`
+        credential, redacted in raw SSL events at ingest (they name no
+        host, so every spec's names apply to every event)."""
+        return frozenset().union(*(session_binding.declared_headers(spec)
+                                   for spec in self._api_specs_locked().values()))
+
+    def _purge_wal_after_redaction(self, *, required: bool = False) -> None:
+        """Checkpoint and truncate the WAL after a redaction pass, as the
+        credential migration does, so the WAL keeps no copy of a page from
+        before it. `required` (the upgrade, under its exclusive lock)
+        raises when that fails; after an import, which has already
+        committed, a reader holding the WAL only delays it, so it is said
+        on stderr and SQLite's own checkpoints finish it."""
+        with self._lock:
+            checkpoint = self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if checkpoint is None or checkpoint[0] != 0:
+            if required:
+                raise RuntimeError("could not purge redacted session credentials from the SQLite WAL; "
+                                   "stop other RailDash processes and retry")
+            print("raildash: the WAL still holds pages from before the session-header redaction; "
+                  "SQLite's next checkpoint removes them", file=sys.stderr)
 
     def _session_columns(self, row: Mapping[str, Any], spec: Mapping[str, Any] | None) -> dict[str, Any]:
         """DR-329: a row's `session_key`, `account_keys` (JSON text) and
         `credential_seen`, read from its `raw` through the host's spec, and
-        that `raw` with the spec's declared `apiKey` headers redacted. With
+        that `raw` and its `path` with the spec's declared `apiKey` headers
+        and query values redacted. With
         no v3 spec, or a capture that can't be read, the keys are None and
         `raw` is as it was."""
-        out = {"session_key": None, "account_keys": None, "credential_seen": None, "raw": row.get("raw")}
+        out = {"session_key": None, "account_keys": None, "credential_seen": None, "raw": row.get("raw"),
+               "path": row.get("path")}
         if spec is None or not api_specs.sessions_readable(spec) or not isinstance(row.get("raw"), str):
             return out
         exchange = g._exchange(row)  # noqa: SLF001
@@ -2035,7 +2099,9 @@ class GuardrailCustody:
         out.update(keys)
         if keys["account_keys"] is not None:
             out["account_keys"] = json.dumps(keys["account_keys"], sort_keys=True)
-        out["raw"] = session_binding.redact_headers(row["raw"], session_binding.declared_headers(spec))
+        query = session_binding.declared_query(spec)
+        out["raw"] = session_binding.redact_headers(row["raw"], session_binding.declared_headers(spec), query)
+        out["path"] = session_binding.redact_query(row.get("path"), query)
         return out
 
     def _session_hmac_key(self) -> bytes:

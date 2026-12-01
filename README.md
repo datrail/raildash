@@ -470,8 +470,10 @@ keeps only keyed hashes of both (HMAC-SHA256 under a key it makes once per
 install and keeps in `<db path>.session-key`, mode 0600, the first 16 hex
 characters), which never leave the machine and make values comparable; a
 row never shows a value. A header the spec declares as an `apiKey` is
-redacted like `Authorization` in what RailDash stores, and importing the
-spec redacts it in the host's calls already stored. Three out-of-spec rows
+redacted like `Authorization` in what RailDash stores, captured raw SSL
+events included, and so is the value of a query parameter it declares as one,
+in the stored path; importing the spec redacts both in what is already
+stored, and then truncates SQLite's WAL. Three out-of-spec rows
 follow:
 
 - *A second account in one session*: for each session and parameter name

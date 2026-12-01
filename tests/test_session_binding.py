@@ -17,6 +17,7 @@ import copy
 import json
 import os
 import stat
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -494,3 +495,101 @@ def test_a_guardrail_without_the_members_keeps_nothing(store):  # noqa: F811
     assert session_rows(store, ref, g.SECOND_ACCOUNT) == {} and session_rows(store, ref, g.SESSION_RATE) == {}
     for table in ("guardrail_session_accounts", "guardrail_session_calls"):
         assert store._db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0  # noqa: SLF001
+
+
+# ----------------------------------- raw events, query keys and the WAL
+
+QUERY_SPEC = json.loads(SPEC_RAW)
+QUERY_SPEC["components"]["securitySchemes"]["session"] = {"type": "apiKey", "in": "query", "name": "session"}
+QUERY_RAW = json.dumps(QUERY_SPEC).encode()
+
+
+def raw_event(secret: str) -> dict:
+    return {"function": "SSL_write", "pid": 7, "len": 80, "headers": {"X-Session": secret, "Accept": "*/*"},
+            "data": f"GET /v1/orders HTTP/1.1\r\nHost: {SUPPORT}\r\nX-Session: {secret}\r\n"
+                    f"Authorization: Bearer t\r\n\r\n"}
+
+
+def stored_events(store) -> list[str]:  # noqa: F811
+    return [row[0] for row in store._db.execute("SELECT raw FROM raw_events ORDER BY id")]  # noqa: SLF001
+
+
+def test_a_declared_header_is_redacted_in_raw_events_at_ingest_and_on_import(store):  # noqa: F811
+    store.upsert_session("s1")
+    store.add_raw_events("s1", [raw_event("s-early")])
+    assert "s-early" in stored_events(store)[0]
+    store.import_api_spec(SUPPORT, SPEC_RAW)
+    store.add_raw_events("s1", [raw_event("s-late")])
+    for raw in stored_events(store):
+        assert "s-early" not in raw and "s-late" not in raw and "Bearer t" not in raw
+        event = json.loads(raw)
+        assert event["headers"] == {"X-Session": REDACTED, "Accept": "*/*"}
+        assert f"X-Session: {REDACTED}" in event["data"] and "GET /v1/orders" in event["data"]
+
+
+def test_a_declared_query_key_is_redacted_in_the_path_and_raw(store):  # noqa: F811
+    send(store, call("GET", "/v1/orders?profile=amber-fox&session=q-early", when=START))
+    assert "q-early" in stored(store, 1)["path"]
+    store.import_api_spec(SUPPORT, QUERY_RAW)
+    send(store, call("GET", "/v1/orders?profile=amber-fox&session=q-late", when=START + timedelta(seconds=1)))
+    early, late = stored(store, 1), stored(store, 2)
+    for row, secret in ((early, "q-early"), (late, "q-late")):
+        assert secret not in row["path"] and secret not in row["raw"], row["path"]
+        assert row["path"] == f"/v1/orders?profile=amber-fox&session={REDACTED}"
+        assert row["session_key"] and row["credential_seen"] == 1
+    assert early["session_key"] != late["session_key"]
+    # Re-importing keeps the keys the redacted rows had.
+    store.import_api_spec(SUPPORT, QUERY_RAW)
+    assert stored(store, 1)["session_key"] == early["session_key"]
+
+
+@pytest.mark.parametrize("path, names, redacted", [
+    ("/x?session=a&b=1#f", {"session"}, f"/x?session={REDACTED}&b=1#f"),
+    ("/x?b=1", {"session"}, "/x?b=1"),
+    ("/x?session", {"session"}, "/x?session"),
+    ("https://h.example/x?api%5Fkey=a", {"api_key"}, f"https://h.example/x?api%5Fkey={REDACTED}"),
+    (None, {"session"}, None),
+])
+def test_redact_query(path, names, redacted):
+    assert sb.redact_query(path, frozenset(names)) == redacted
+
+
+def test_the_wal_is_purged_after_an_import_rewrites_rows(tmp_path):
+    path = tmp_path / "wal.db"
+    db = Store(path)
+    try:
+        send(db, call("GET", f"/v1/profiles/{OWN}", session="s-secret-alice", when=START))
+        db.upsert_session("s1")
+        db.add_raw_events("s1", [raw_event("s-secret-event")])
+        db.import_api_spec(SUPPORT, SPEC_RAW)
+        wal = Path(f"{path}-wal")
+        assert not wal.exists() or wal.stat().st_size == 0
+        on_disk = path.read_bytes() + (wal.read_bytes() if wal.exists() else b"")
+        assert b"s-secret-alice" not in on_disk and b"s-secret-event" not in on_disk
+    finally:
+        db.close()
+
+
+def test_the_upgrade_purges_the_wal_and_redacts_raw_events(tmp_path, monkeypatch):
+    path = tmp_path / "old.db"
+    db = Store(path)
+    db.import_api_spec(SUPPORT, SPEC_RAW)
+    index = db._db.execute("SELECT index_json FROM api_specs").fetchone()[0]  # noqa: SLF001
+    db.remove_api_spec(SUPPORT)
+    db.upsert_session("s1")
+    db.add_raw_events("s1", [raw_event("s-old-event")])
+    db._db.execute("INSERT INTO api_specs (host, sha256, imported_at, index_json) VALUES (?, 'x', ?, ?)",  # noqa: SLF001
+                   (SUPPORT, at(datetime.now(timezone.utc)), index))
+    db._db.execute("DELETE FROM settings WHERE key = ?", (SESSION_PASS_SETTING,))  # noqa: SLF001
+    db._db.commit()  # noqa: SLF001
+    db.close()
+    purged = []
+    original = Store._purge_wal_after_redaction
+    monkeypatch.setattr(Store, "_purge_wal_after_redaction",
+                        lambda self, **kw: (purged.append(kw), original(self, **kw))[1])
+    db = Store(path)
+    try:
+        assert purged == [{"required": True}]
+        assert "s-old-event" not in stored_events(db)[0]
+    finally:
+        db.close()
