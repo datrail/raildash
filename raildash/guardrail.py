@@ -193,6 +193,9 @@ GUARDRAIL_CONTRACT_VERSION_V2 = SCHEMA_V2["properties"]["guardrail_contract_vers
 GUARDRAIL_CONTRACT_VERSION_V3 = SCHEMA_V3["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V4 = SCHEMA_V4["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V5 = SCHEMA_V5["properties"]["guardrail_contract_version"]["const"]
+_OPERATION_ENTRY = Draft202012Validator(
+    SCHEMA_V5["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]["allowed_operations"]["items"]
+)
 UPLOADS_V4_MEMBERS = ("body_kind_overrides", "parameters_budget", "parameters_only_hosts")
 RULES = ("uploads", "saved_files", "service_ports", "out_of_spec_calls")
 DATA_ACTIONS = "data_actions"
@@ -386,11 +389,24 @@ def guardrail_problems(version: Any) -> list[str]:
             problems.append(f"rules.uploads.max_request_bytes.{host}: must be an integer")
     problems.extend(_body_kind_problems(rules["uploads"]))
     for entry in rules["out_of_spec_calls"].get("allowed_operations", []):
-        # A row key names the one host its request went to.
-        host = entry.split(" ", 1)[0]
-        if host.startswith("*.") or not _is_host_pattern(host):
+        if _operation_host_problem(entry):
             problems.append(f"rules.out_of_spec_calls.allowed_operations: {entry!r} does not start with a "
                             "normalized exact host")
+    return problems
+
+
+def _operation_host_problem(entry: str) -> bool:
+    # A row key names the one host its request went to.
+    host = entry.split(" ", 1)[0]
+    return host.startswith("*.") or not _is_host_pattern(host)
+
+
+def allowed_operation_problems(entry: Any) -> list[str]:
+    """Why one `out_of_spec_calls` row key can't be an `allowed_operations`
+    entry (v5's item schema and its exact host), or `[]`."""
+    problems = [error.message for error in _OPERATION_ENTRY.iter_errors(entry)]
+    if not problems and _operation_host_problem(entry):
+        problems.append("does not start with a normalized exact host")
     return problems
 
 

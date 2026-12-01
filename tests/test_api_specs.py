@@ -553,14 +553,16 @@ def test_no_spec_for_the_host_adds_no_row(portal):
         assert spec_rows(g.evaluate_request(portal_guardrail(), other, spec=None)) == {}
 
 
-def test_a_v1_index_judges_operations_only(portal):
+def test_a_v1_index_judges_neither_operations_nor_fields(portal):
     old = json.loads(json.dumps(portal))
     old["index_version"] = 1
     for op in old["operations"]:
         del op["fields"]
+    del old["operations_complete"]
     assert a.readable(old) and not a.readable({**old, "index_version": 3})
-    assert list(spec_rows(g.evaluate_request(portal_guardrail(), call("DELETE", f"/v1/profiles/{REF}"),
-                                             spec=old))) == [f"{PORTAL} DELETE /v1/profiles/*"]
+    assert not a.complete_operations(old) and not a.summary(old)["operations_checked"]
+    assert spec_rows(g.evaluate_request(portal_guardrail(), call("DELETE", f"/v1/profiles/{REF}"),
+                                        spec=old)) == {}
     assert spec_rows(g.evaluate_request(portal_guardrail(), call("PATCH", f"/v1/profiles/{REF}", {"tier": "x"}),
                                         spec=old)) == {}
 
@@ -753,4 +755,55 @@ def test_the_spec_list_says_whether_fields_and_operations_are_checked(store, por
     store._db.execute("UPDATE api_specs SET index_json = ?, imported_at = ?",  # noqa: SLF001
                       (json.dumps(old), "2026-01-01T00:00:00Z"))
     [listed] = store.api_spec_list()
-    assert listed["current"] is True and listed["fields_checked"] is False and listed["operations_checked"] is True
+    assert listed["current"] is True and listed["fields_checked"] is False and listed["operations_checked"] is False
+
+
+# ------------------------------------------------ review of 4e4106f
+
+
+def test_an_index_the_old_parser_built_flags_no_operation():
+    """The v1 parser skipped a templated base path and a `$ref` path item
+    without saying so: its index has neither, and a call to either would
+    have read as an undefined operation."""
+    value = json.loads(json.dumps(PORTAL_SPEC))
+    value["servers"] = [{"url": "https://support.example/{base}", "variables": {"base": {"default": "api"}}}]
+    value["components"]["pathItems"] = {"Orders": value["paths"].pop("/v1/orders")}
+    value["paths"]["/v1/orders"] = {"$ref": "#/components/pathItems/Orders"}
+    old = a.parse_spec(json.dumps(value).encode())
+    # As v1 wrote it: no base path, no operation behind the $ref, no fields.
+    old.update(index_version=1, base_paths=[])
+    del old["operations_complete"]
+    old["operations"] = [{k: v for k, v in op.items() if k != "fields"}
+                         for op in old["operations"] if op["path"] != "/v1/orders"]
+    for method, path in (("GET", "/v1/orders"), ("GET", "/api/v1/orders"), ("DELETE", f"/v1/profiles/{REF}")):
+        assert spec_rows(g.evaluate_request(portal_guardrail(), call(method, path), spec=old)) == {}, path
+
+
+@pytest.mark.parametrize("servers", [None, {"url": "/shop"}, [], "x"])
+def test_a_servers_that_isnt_a_list_of_servers_is_absent(servers):
+    def put(value):
+        value["servers"] = [{"url": "https://support.example/api"}]
+        value["paths"]["/v1/orders"]["servers"] = servers
+        value["paths"]["/v1/orders"]["get"]["servers"] = servers
+    index = portal_with(paths=put)
+    assert index["operations_complete"] is True
+    [op] = [op for op in index["operations"] if op["path"] == "/v1/orders"]
+    assert "base_paths" not in op
+    assert a.match(index, "GET", "/api/v1/orders")["operation_id"] == "listOrders"
+
+
+def test_an_acknowledged_spec_row_keeps_allow_this(store, portal):  # noqa: F811
+    ref = _agent(store)
+    store.import_api_spec(PORTAL, json.dumps(PORTAL_SPEC).encode())
+    send(store, call("DELETE", f"/v1/profiles/{REF}", stamp=True), call("GET X", "/v1/orders", stamp=True))
+    found = {item: row for (rule, item), row in rows(store, ref).items()
+             if rule == "out_of_spec_calls" and row["detail"]["kind"] in g.SPEC_ROW_KINDS}
+    odd = found[f"{PORTAL} GET X /v1/orders"]
+    assert odd["key_listable"] is False and not odd["allowable"]
+    row = found[f"{PORTAL} DELETE /v1/profiles/*"]
+    store.acknowledge_guardrail_row(row["row_id"])
+    row = rows(store, ref)[("out_of_spec_calls", row["item"])]
+    # Allow all doesn't take an acknowledged row; Allow this still can.
+    assert row["acknowledged"] and not row["allowable"] and row["key_listable"] is True
+    made = store.allow_guardrail_row(row["row_id"])
+    assert made["guardrail"]["rules"]["out_of_spec_calls"]["allowed_operations"] == [row["item"]]

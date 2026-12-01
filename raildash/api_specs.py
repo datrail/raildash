@@ -60,8 +60,9 @@ MAX_TEXT = 160
 METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 # Bumped when what the index holds or how it is read changes; an index of
 # a version not in READABLE_INDEX_VERSIONS is refused, and the spec must be
-# imported again. v2 adds each operation's `fields`; a v1 index is still
-# read, and its operations are judged with no field check.
+# imported again. v2 adds each operation's `fields` and whether every
+# operation was read; a v1 index is still read for upload marks, and
+# judges neither operations nor fields.
 INDEX_VERSION = 2
 READABLE_INDEX_VERSIONS = (1, 2)
 # At most this many fields of one request body are judged out of spec.
@@ -387,6 +388,10 @@ def _base_paths(servers: Any) -> tuple[list[str], bool]:
     return bases, known
 
 
+def _has_servers(value: Mapping[str, Any]) -> bool:
+    return isinstance(value.get("servers"), list) and bool(value["servers"])
+
+
 def _path_item(document: Mapping[str, Any], item: Any) -> Mapping[str, Any] | None:
     """A path item, a local `$ref` (`#/components/pathItems/...`) followed
     up to the schema depth bound, its own sibling fields kept over the
@@ -431,7 +436,9 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
         if not isinstance(template, str) or not template.startswith("/") or item is None:
             complete = False
             continue
-        item_bases, known = _base_paths(item["servers"]) if "servers" in item else (None, True)
+        # A `servers` that is null, not a list or empty is absent: the
+        # outer level's base paths apply.
+        item_bases, known = _base_paths(item["servers"]) if _has_servers(item) else (None, True)
         complete = complete and known
         for method in METHODS:
             operation = item.get(method)
@@ -439,7 +446,7 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
                 continue
             # The nearest `servers` list wins (operation, then path item,
             # then the document), as OpenAPI reads them.
-            bases, known = _base_paths(operation["servers"]) if "servers" in operation else (item_bases, True)
+            bases, known = _base_paths(operation["servers"]) if _has_servers(operation) else (item_bases, True)
             complete = complete and known
             if len(operations) >= MAX_OPERATIONS:
                 raise SpecImportError(f"more than {MAX_OPERATIONS} operations")
@@ -493,8 +500,8 @@ def summary(index: Mapping[str, Any]) -> dict[str, Any]:
         "title": index.get("title"), "version": index.get("version"), "openapi": index.get("openapi"),
         "sha256": index.get("sha256"), "operations": len(operations), "upload_operations": len(marked),
         # DR-326: whether calls outside the spec's operations are flagged
-        # (every operation was read), and whether body fields are checked
-        # (an index from before v2 has no field lists: import it again).
+        # (every operation was read), and whether body fields are checked.
+        # An index from before v2 checks neither: import it again.
         "operations_checked": complete_operations(index),
         "fields_checked": index.get("index_version") == INDEX_VERSION,
     }
@@ -502,9 +509,11 @@ def summary(index: Mapping[str, Any]) -> dict[str, Any]:
 
 def complete_operations(index: Mapping[str, Any]) -> bool:
     """Whether the index holds every operation its spec defines, so a
-    request matching none is outside the spec. An index from before v2
-    doesn't say, and reads as complete, as it was judged when imported."""
-    return index.get("operations_complete", True) is not False
+    request matching none is outside the spec. Only an index of the current
+    version can say so: an older parser skipped path items and base paths
+    it couldn't read without recording it, so its index never does, and
+    the spec must be imported again for the operation check."""
+    return index.get("index_version") == INDEX_VERSION and index.get("operations_complete") is True
 
 
 def _template_match(template: str, segments: list[str]) -> tuple[int, int, int] | None:

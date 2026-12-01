@@ -10,7 +10,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Added
 
-- With an API spec imported for a host, out-of-spec calls also flags a request whose method and path the spec doesn't define, and a JSON body field the spec marks read-only or doesn't list (DR-326). Allow this on such a row allows that operation or field (`out_of_spec_calls.allowed_operations`, contract v5); existing guardrails are unchanged, and a spec imported earlier still checks operations (import it again to check fields).
+- With an API spec imported for a host, out-of-spec calls also flags a request whose method and path the spec doesn't define, and a JSON body field the spec marks read-only or doesn't list (DR-326). Allow this on such a row allows that operation or field (`out_of_spec_calls.allowed_operations`, contract v5); existing guardrails are unchanged. A spec imported earlier still marks uploads but checks neither operations nor fields until it is imported again, as the panel says.
 
 ## [v0.2.0-rc.20] - 2026-12-01
 

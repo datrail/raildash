@@ -428,9 +428,9 @@ whole JSON object. **Allow this** on such a row adds its key to
 `out_of_spec_calls.allowed_operations`, which makes the version contract
 v5. The proposal doesn't seed these: what the agent called outside the spec
 before the lock is listed among the would-be violations, as an undeclared
-host is. A spec imported before RailDash read fields is still used for the
-operation check, and the panel says to import it again to have fields
-checked too.
+host is. A spec imported before RailDash checked operations and fields
+still marks uploads, but checks neither until it is imported again, as the
+panel says.
 
 The proposal allows each written path of the baseline exactly, plus one
 glob it always shows: `**/__pycache__/*.pyc`, Python's bytecode caches.

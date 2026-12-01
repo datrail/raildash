@@ -1674,8 +1674,8 @@ class GuardrailCustody:
             except ValueError:
                 continue
             # An index of a version this RailDash doesn't read is read as no
-            # spec: the panel says to import it again. A v1 index is read,
-            # without the field lists v2 added.
+            # spec: the panel says to import it again. A v1 index is read
+            # for its upload marks only: it checks no operation or field.
             if isinstance(index, dict) and api_specs.readable(index):
                 specs[row["host"]] = index
         self.__dict__["_api_specs_cache"] = (stamp, specs)
@@ -2164,6 +2164,11 @@ class GuardrailCustody:
             in_force = json.loads(active["contract_json"]) if active is not None else None
             for row in rows:
                 row["allowable"] = _one_click_allowable(in_force, row)
+                if (row["rule"] == "out_of_spec_calls" and not row["overflow"]
+                        and (row.get("detail") or {}).get("kind") in g.SPEC_ROW_KINDS):
+                    # Whether Allow this can list the row's key at all,
+                    # counting or not (`allowable` is Allow all's answer).
+                    row["key_listable"] = g.allowed_operation_problems(row["item"]) == []
             versions = [
                 self._version_view(row, active=active is not None
                                    and row["guardrail_version_id"] == active["guardrail_version_id"])
