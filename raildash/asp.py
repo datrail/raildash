@@ -866,7 +866,7 @@ _UUIDS = re.compile(r"(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 #   supervisor puts its cert.pem and key.pem in a new one under /tmp on
 #   every sandbox start), with the same scope and the same digit-or-capital
 #   rule.
-# Both fold to `*` like a uuid, at the same price.
+# All fold to `*` like a uuid, at the same price.
 # DR-299 (datrail-project run 43530782675): a calendar date in a file name,
 # as in OpenClaw's daily log `/tmp/openclaw/openclaw-2026-11-14.log`. At
 # midnight the agent writes a new name, so an unchanged agent read as

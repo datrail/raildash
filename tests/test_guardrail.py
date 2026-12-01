@@ -1022,6 +1022,8 @@ def test_allow_this_takes_a_sqlite_temp_file_and_a_mkdtemp_directory_as_globs():
         ("/tmp/openclaw/openclaw-2026-11-13.log", {"path": "/tmp/openclaw/openclaw-*.log"}),
         # An O_TMPFILE (DR-304): the next run's inode is the same entry.
         ("/var/tmp/#8083505 (deleted)", {"path": "/var/tmp/#* (deleted)", "kinds": ["(none)"]}),
+        # mktemp's default folder (DR-340): the next start's folder is the same entry.
+        ("/tmp/tmp.Ab3dE9xQ1z/cert.pem", {"path": "/tmp/tmp.*/cert.pem"}),
     ):
         row = {"rule": "saved_files", "item": path, "detail": {}}
         assert g.with_item_allowed(rules, row)["saved_files"]["allowed"][-1] == entry, path

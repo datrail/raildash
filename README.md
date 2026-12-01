@@ -175,7 +175,10 @@ afresh compares as `*`:
   (`openclaw-sqlite-readonly-v2-*`), below `/tmp`, `/var/tmp`, `/dev/shm`
   or a `.cache` directory only, after at least three letters or digits and
   a `-`, `_` or `.`, with a digit or a capital among the six. A directory
-  someone named that way there folds too.
+  someone named that way there folds too;
+- the 10 random characters of mktemp's default folder (`tmp.*`, as
+  OpenShell's supervisor makes for its certificate on every sandbox start),
+  in the same places and with the same digit-or-capital rule.
 
 The rest of the path and the access still count, and a new file named like
 a baseline one but for that part is aligned. And RailMon caps the list at 512 entries,
