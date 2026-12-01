@@ -1949,6 +1949,22 @@ OPENSHELL_DNS_ENTRIES: tuple[dict[str, Any], ...] = (
     {"protocol": "tcp", "addr": "127.0.0.53", "port": 53},
     {"protocol": "udp", "addr": "127.0.0.53", "port": 53},
 )
+# DR-335: OpenShell's supervisor writes its sandbox CA afresh on every start,
+# inside the agent's container: under /run/openshell-supervisor-ca/material/
+# (SUPERVISOR_CA_RUNTIME_DIR in OpenShell's sandbox backend; each file goes
+# through a temporary name first), and, in the release the demo runs
+# (v0.1.7), a cert.pem and key.pem in a new `mktemp -d` folder under /tmp.
+# The baseline holds one start's names, so after a sandbox restart the new
+# ones were saved_files rows on an unchanged agent. Like OpenShell's DNS
+# listeners these are the enforcer's, not the agent's, so the proposal for
+# an agent OpenShell contains allows them; app.js labels them "OpenShell's
+# supervisor". The price: under OpenShell, an agent's own cert.pem or
+# key.pem in a /tmp/tmp.* folder isn't flagged.
+OPENSHELL_SUPERVISOR_FILE_ENTRIES: tuple[dict[str, Any], ...] = (
+    {"path": "/run/openshell-supervisor-ca/material/*"},
+    {"path": "/tmp/tmp.*/cert.pem"},
+    {"path": "/tmp/tmp.*/key.pem"},
+)
 
 
 def window_body_kinds(
@@ -2168,6 +2184,10 @@ def propose_guardrail(
 
     files = attributes.get(FILE_ACCESS_ATTRIBUTE) or {}
     saved: list[dict[str, Any]] = [dict(BYTECODE_CACHE_ENTRY)]
+    openshell_contained = (egress is not None and egress["level"] == "allow_list_enforced"
+                           and egress.get("enforcer") == "openshell")
+    if openshell_contained:
+        saved.extend(dict(entry) for entry in OPENSHELL_SUPERVISOR_FILE_ENTRIES)
     if files.get("status") in ("ANSWERED", "PARTIAL") and isinstance(files.get("value"), list):
         for path in sorted({entry["path"] for entry in files["value"] if entry["write"]}):
             if not kernel_interface_path(path) and not saved_file_allowed(path, saved):
@@ -2176,7 +2196,7 @@ def propose_guardrail(
         empty_because["saved_files.allowed"] = _why_empty(files)
 
     ports: list[dict[str, Any]] = []
-    if egress is not None and egress["level"] == "allow_list_enforced" and egress.get("enforcer") == "openshell":
+    if openshell_contained:
         ports = [dict(entry) for entry in OPENSHELL_DNS_ENTRIES]
     listeners = attributes.get(LISTENERS_ATTRIBUTE) or {}
     if listeners.get("status") in ("ANSWERED", "PARTIAL") and isinstance(listeners.get("value"), list):
