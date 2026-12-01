@@ -2024,12 +2024,16 @@ class GuardrailCustody:
                     self._db.execute(
                         "UPDATE interactions SET session_key = ?, account_keys = ?, credential_seen = ?, raw = ?, "
                         "path = ? WHERE id = ?",
-                        (bound["session_key"] or stored.get("session_key"), bound["account_keys"],
+                        # A key already stored is kept: once its header is
+                        # redacted, a re-read could only fall back to another
+                        # value (an Mcp-Session-Id) and split the session.
+                        (stored.get("session_key") or bound["session_key"], bound["account_keys"],
                          bound["credential_seen"], bound["raw"], bound["path"], row_id),
                     )
             names = frozenset().union(*(session_binding.declared_headers(spec) for spec in specs.values()))
+            query = frozenset().union(*(session_binding.declared_query(spec) for spec in specs.values()))
             last_id = 0
-            while names:
+            while names or query:
                 page = self._db.execute(
                     "SELECT id, raw FROM raw_events WHERE id > ? ORDER BY id LIMIT 64", (last_id,),
                 ).fetchall()
@@ -2037,7 +2041,7 @@ class GuardrailCustody:
                     break
                 last_id = page[-1][0]
                 for row_id, raw in page:
-                    redacted = self._redact_raw_event_text(raw, names)
+                    redacted = self._redact_raw_event_text(raw, names, query)
                     if redacted != raw:
                         self._db.execute("UPDATE raw_events SET raw = ? WHERE id = ?", (redacted, row_id))
                         rewritten += 1
@@ -2046,25 +2050,27 @@ class GuardrailCustody:
         return rewritten
 
     @staticmethod
-    def _redact_raw_event_text(raw: Any, names: frozenset[str]) -> Any:
+    def _redact_raw_event_text(raw: Any, names: frozenset[str], query: frozenset[str] = frozenset()) -> Any:
         """A stored raw SSL event (JSON text) scrubbed as at ingest
-        (`ingest.redact_raw_event`), `names` added; as it was when it
-        can't be read or nothing changed."""
+        (`ingest.redact_raw_event`), `names` and `query` added; as it was
+        when it can't be read or nothing changed."""
         try:
             parsed = json.loads(raw)
         except (TypeError, ValueError, RecursionError):
             return raw
         if not isinstance(parsed, dict):
             return raw
-        scrubbed = redact_raw_event(parsed, names)
+        scrubbed = redact_raw_event(parsed, names, query)
         return json.dumps(scrubbed) if scrubbed != parsed else raw
 
-    def _declared_session_headers_locked(self) -> frozenset[str]:
-        """DR-329: every header an imported v3 spec declares as an `apiKey`
-        credential, redacted in raw SSL events at ingest (they name no
-        host, so every spec's names apply to every event)."""
-        return frozenset().union(*(session_binding.declared_headers(spec)
-                                   for spec in self._api_specs_locked().values()))
+    def _declared_session_credentials_locked(self) -> tuple[frozenset[str], frozenset[str]]:
+        """DR-329: every header and every query parameter an imported v3
+        spec declares as an `apiKey` credential, redacted in raw SSL events
+        at ingest (they name no host, so every spec's names apply to every
+        event)."""
+        specs = self._api_specs_locked().values()
+        return (frozenset().union(*(session_binding.declared_headers(spec) for spec in specs)),
+                frozenset().union(*(session_binding.declared_query(spec) for spec in specs)))
 
     def _purge_wal_after_redaction(self, *, required: bool = False) -> None:
         """Checkpoint and truncate the WAL after a redaction pass, as the

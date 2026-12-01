@@ -1964,11 +1964,12 @@ class Store(GuardrailCustody, DataActionsStore):
         with self._lock:
             # DR-329: a header an imported spec declares as an `apiKey`
             # credential is scrubbed like `Authorization` (the webhook
-            # already scrubbed the fixed list).
-            declared = self._declared_session_headers_locked()
+            # already scrubbed the fixed list), and a query parameter it
+            # declares as one in each request target.
+            declared, query = self._declared_session_credentials_locked()
             for evt in events:
-                if declared:
-                    evt = redact_raw_event(evt, declared)
+                if declared or query:
+                    evt = redact_raw_event(evt, declared, query)
                 self._db.execute(
                     "INSERT INTO raw_events"
                     " (session_id, function, pid, len, raw, authenticated)"

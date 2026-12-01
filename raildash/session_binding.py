@@ -37,10 +37,10 @@ import re
 import secrets
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import parse_qsl, unquote_plus
+from urllib.parse import parse_qsl
 
 from . import api_specs
-from .ingest import CREDENTIAL_HEADERS, REDACTED, _copy_json_tree, _header, _split_host_path
+from .ingest import CREDENTIAL_HEADERS, REDACTED, TARGET_KEYS, _copy_json_tree, _header, _split_host_path, redact_query
 
 KEY_BYTES = 32
 KEY_CHARS = 16
@@ -136,21 +136,6 @@ def declared_query(index: Mapping[str, Any] | None) -> frozenset[str]:
         str(scheme["name"]) for scheme in (index.get("security_schemes") or {}).values()
         if isinstance(scheme, Mapping) and scheme.get("type") == "apiKey" and scheme.get("in") == "query"
     )
-
-
-def redact_query(path: Any, names: frozenset[str]) -> Any:
-    """`path` with the value of each query parameter named in `names`
-    replaced by `REDACTED`, the rest of it as sent; anything that isn't a
-    string with a query is returned as it is."""
-    if not names or not isinstance(path, str) or "?" not in path:
-        return path
-    head, rest = path.split("?", 1)
-    query, hash_, fragment = rest.partition("#")
-    parts = []
-    for part in query.split("&"):
-        name, equals, _value = part.partition("=")
-        parts.append(f"{name}={REDACTED}" if equals and unquote_plus(name) in names else part)
-    return f"{head}?{'&'.join(parts)}{hash_}{fragment}"
 
 
 def session_schemes(index: Mapping[str, Any] | None) -> list[str]:
@@ -294,9 +279,6 @@ def account_entries(host: str, index: Mapping[str, Any], requests_paths: list[tu
     return sorted(found)
 
 
-# Where a captured request keeps its target, as `ingest._split_host_path`
-# reads it.
-_TARGET_KEYS = ("path", "uri", ":path")
 
 
 def redact_headers(raw: str, names: frozenset[str], query: frozenset[str] = frozenset()) -> str:
@@ -323,7 +305,7 @@ def redact_headers(raw: str, names: frozenset[str], query: frozenset[str] = froz
                     if isinstance(header, str) and header.casefold() in names and child[header] != REDACTED:
                         child[header] = REDACTED
                         changed = True
-            if isinstance(item, dict) and key in _TARGET_KEYS and isinstance(child, str):
+            if isinstance(item, dict) and key in TARGET_KEYS and isinstance(child, str):
                 redacted = redact_query(child, query)
                 if redacted != child:
                     item[key] = redacted

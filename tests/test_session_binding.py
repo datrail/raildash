@@ -593,3 +593,36 @@ def test_the_upgrade_purges_the_wal_and_redacts_raw_events(tmp_path, monkeypatch
         assert "s-old-event" not in stored_events(db)[0]
     finally:
         db.close()
+
+
+def test_a_reimport_keeps_a_stored_session_key_over_the_mcp_fallback(store):  # noqa: F811
+    send(store, call("GET", f"/v1/profiles/{OWN}", session="s-alice", headers={"Mcp-Session-Id": "m-1"},
+                     when=START))
+    store.import_api_spec(SUPPORT, SPEC_RAW)
+    first = stored(store, 1)
+    assert "s-alice" not in first["raw"] and "m-1" in first["raw"]
+    # The declared header is redacted now, so a re-read would fall back to
+    # the Mcp-Session-Id; the key from the declared header stays.
+    assert sb.keyed(store._session_hmac_key(), "session", "s-alice") == first["session_key"]  # noqa: SLF001
+    store.import_api_spec(SUPPORT, SPEC_RAW)
+    assert stored(store, 1)["session_key"] == first["session_key"]
+
+
+def query_event(secret: str) -> dict:
+    return {"function": "SSL_write", "pid": 7, "len": 80, "path": f"/v1/orders?session={secret}&a=1",
+            "data": f'{{"q":1}}GET /v1/orders?profile=amber-fox&session={secret} HTTP/1.1\r\n'
+                    f"Host: {SUPPORT}\r\n\r\nPOST https://{SUPPORT}/v1/x?session={secret} HTTP/1.1\r\n\r\n"}
+
+
+def test_a_declared_query_key_is_redacted_in_raw_event_request_lines(store):  # noqa: F811
+    store.upsert_session("s1")
+    store.add_raw_events("s1", [query_event("q-early")])
+    assert "q-early" in stored_events(store)[0]
+    store.import_api_spec(SUPPORT, QUERY_RAW)
+    store.add_raw_events("s1", [query_event("q-late")])
+    for raw, secret in zip(stored_events(store), ("q-early", "q-late")):
+        assert secret not in raw, raw
+        event = json.loads(raw)
+        assert event["path"] == f"/v1/orders?session={REDACTED}&a=1"
+        assert f"GET /v1/orders?profile=amber-fox&session={REDACTED} HTTP/1.1" in event["data"]
+        assert f"POST https://{SUPPORT}/v1/x?session={REDACTED} HTTP/1.1" in event["data"]

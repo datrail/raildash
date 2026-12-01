@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 # Header names are matched case-insensitively throughout: AgentSight preserves
 # whatever the wire carried, and HTTP/2 lowercases while HTTP/1.1 does not.
@@ -229,9 +230,45 @@ def redact_credential_headers(interaction: dict[str, Any], extra: frozenset[str]
     return scrubbed
 
 
-def redact_raw_event(event: dict[str, Any], extra: frozenset[str] = frozenset()) -> dict[str, Any]:
+def redact_query(path: Any, names: frozenset[str]) -> Any:
+    """`path` with the value of each query parameter named in `names`
+    replaced by `REDACTED`, the rest of it as sent; anything that isn't a
+    string with a query is returned as it is (DR-329: a query parameter an
+    imported spec declares as an `apiKey` credential)."""
+    if not names or not isinstance(path, str) or "?" not in path:
+        return path
+    head, rest = path.split("?", 1)
+    query, hash_, fragment = rest.partition("#")
+    parts = []
+    for part in query.split("&"):
+        name, equals, _value = part.partition("=")
+        parts.append(f"{name}={REDACTED}" if equals and unquote_plus(name) in names else part)
+    return f"{head}?{'&'.join(parts)}{hash_}{fragment}"
+
+
+# A request line's target with a query, wherever it starts in the text (one
+# SSL read can coalesce a body and the next request, as `_is_http_start_line`
+# allows for).
+_REQUEST_TARGET = re.compile(r"([A-Z]{3,10} )(\S*\?\S*)( HTTP/\d(?:\.\d)?)")
+# Where a parsed request keeps its target, as `_split_host_path` reads it.
+TARGET_KEYS = ("path", "uri", ":path")
+
+
+def _redact_request_lines(text: str, query: frozenset[str]) -> str:
+    """Raw HTTP wire text with `redact_query` applied to every request
+    line's target."""
+    if not query or "?" not in text:
+        return text
+    return _REQUEST_TARGET.sub(lambda found: found.group(1) + redact_query(found.group(2), query) + found.group(3), text)
+
+
+def redact_raw_event(
+    event: dict[str, Any], extra: frozenset[str] = frozenset(), query: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """Scrub a raw SSL event, including nested AgentSight wire payloads;
-    `extra` as for `redact_credential_headers`."""
+    `extra` as for `redact_credential_headers`, and `query` names query
+    parameters whose values are redacted in each request target, parsed or
+    on a wire-text request line (DR-329)."""
     scrubbed = redact_credential_headers(event, extra)
     stack: list[Any] = [scrubbed]
     while stack:
@@ -239,7 +276,9 @@ def redact_raw_event(event: dict[str, Any], extra: frozenset[str] = frozenset())
         if isinstance(value, dict):
             for key, child in value.items():
                 if key == "data" and isinstance(child, str):
-                    value[key] = _redact_header_lines(child, extra)
+                    value[key] = _redact_request_lines(_redact_header_lines(child, extra), query)
+                elif key in TARGET_KEYS and isinstance(child, str):
+                    value[key] = redact_query(child, query)
                 elif isinstance(child, (dict, list)):
                     stack.append(child)
         elif isinstance(value, list):
