@@ -438,9 +438,10 @@ panel says.
 **Model calls a minute.** Out-of-spec calls also caps how many model calls
 an agent makes in any 60 seconds (`out_of_spec_calls.model_calls_per_minute`):
 a model call is any captured request whose body is a model request (a
-`model` with `messages` or `input`), to any host, except embeddings and
-token counts (a path ending `/embeddings`, `/count_tokens`, `:countTokens`
-or `:embedContent`). Calls are counted at their capture time, whatever order
+`model` with `messages` or `input`), to any host, except embeddings, token
+counts and moderation: a path ending, in any case, `/embeddings`, `/embed`,
+`/api/embed`, `/count_tokens`, `/responses/input_tokens`, `/moderations`,
+`:countTokens`, `:embedContent` or `:batchEmbedContents`. Calls are counted at their capture time, whatever order
 they arrive in; one with no capture time, one more than 2 s ahead of
 RailDash's clock or one over a day old isn't counted. The proposal sets the cap to three times
 the most model calls the 24 hours before the lock held in one minute, and
@@ -448,8 +449,10 @@ never under 30; the user of an agent that is busier than that raises it
 with **Allow this** on the row, or with **Edit**. A model call that takes the agent past the
 cap is one row, `model calls per minute`, counted on every call over it; the
 panel says, for example, "61 model calls in a minute; the guardrail allows
-30". **Allow this** raises the cap to the busiest minute the row saw,
-rounded up to a multiple of 10. A version with the cap is contract v6; a
+30", or "at least 61" when the count is that of one minute holding the call
+rather than the busiest (a burst is counted on as it grows, not searched
+again on every call). **Allow this** raises the cap to the row's count,
+rounded up to a multiple of 10; a cap can be at most 10,000. A version with the cap is contract v6; a
 guardrail adopted before it has no cap and isn't checked for it, and
 **Edit** adds one.
 

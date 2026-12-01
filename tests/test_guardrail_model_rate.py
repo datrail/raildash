@@ -96,7 +96,8 @@ def test_allow_this_raises_the_cap_to_the_count_rounded_up(count, raised):
     row = g.model_rate_violation(model_call(datetime.now(timezone.utc)), count=count, cap=30,
                                  hosts=[MODEL_HOST])
     assert row["item"] == g.MODEL_RATE_ITEM and row["detail"] == {
-        "kind": "model_rate", "count": count, "cap": 30, "window_seconds": 60, "hosts": [MODEL_HOST]}
+        "kind": "model_rate", "count": count, "count_at_least": False, "cap": 30, "window_seconds": 60,
+        "hosts": [MODEL_HOST]}
     assert not g.item_allowed(version, row)
     rules = g.with_item_allowed(version["rules"], row)
     assert rules["out_of_spec_calls"][g.MODEL_RATE_MEMBER] == raised
@@ -240,6 +241,12 @@ def test_two_agents_are_counted_apart(store):  # noqa: F811
     ("/v1/messages/count_tokens", False),
     ("/v1beta/models/gemini-2.0-flash:countTokens", False),
     ("/v1beta/models/text-embedding-004:embedContent?key=x", False),
+    ("/api/embed", False),
+    ("/v2/embed", False),
+    ("/v1/moderations", False),
+    ("/v1/responses/input_tokens", False),
+    ("/V1/Embeddings/#frag", False),
+    ("/v1/responses", True),
 ])
 def test_embeddings_and_token_counts_are_not_model_calls(path, counted):
     request = rest(MODEL_HOST, CHAT, path=path)
@@ -257,4 +264,50 @@ def test_a_capture_time_that_would_be_clamped_isnt_counted(store):  # noqa: F811
     send(store, *undated)
     send(store, *burst(now + timedelta(minutes=5), 40))  # ahead of the server's clock
     assert rate_rows(store, ref) == {}
+    assert store._db.execute("SELECT count(*) FROM guardrail_model_calls").fetchone()[0] == 0  # noqa: SLF001
+
+
+
+# ------------------------------------------------ review of eb487fe
+
+
+def test_the_cap_is_at_most_what_the_check_can_prove():
+    for cap, ok in ((g.MODEL_RATE_MAX, True), (g.MODEL_RATE_MAX + 1, False)):
+        assert (g.guardrail_problems(capped(cap)) == []) is ok
+    assert g.seeded_model_rate(10 ** 6) == g.MODEL_RATE_MAX
+    row = g.model_rate_violation(model_call(datetime.now(timezone.utc)), count=g.MODEL_RATE_MAX + 1,
+                                 cap=g.MODEL_RATE_MAX, hosts=[], at_least=True)
+    with pytest.raises(ValueError, match="at most 10000"):
+        g.with_item_allowed(capped(g.MODEL_RATE_MAX)["rules"], row)
+
+
+def judge(store, calls: list[dict], cap: int, agent: str = "a") -> list:  # noqa: F811
+    contract, now = capped(cap), store._receive_time()  # noqa: SLF001
+    return [row for call in calls
+            for row in store._model_rate_locked("local_agent_key", agent, contract, call, now)]  # noqa: SLF001
+
+
+def test_a_high_cap_is_proved_without_truncation_and_allow_this_rounds_up_from_at_least(store):  # noqa: F811
+    start = datetime.now(timezone.utc) - timedelta(minutes=5)
+    found = judge(store, burst(start, 1500, spacing=0.001), cap=1000)
+    assert len(found) == 500
+    last = found[-1]["detail"]
+    assert last["count"] == 1500 and last["count_at_least"] is True and last["cap"] == 1000
+    rules = g.with_item_allowed(capped(1000)["rules"], found[0])
+    assert rules["out_of_spec_calls"][g.MODEL_RATE_MEMBER] == 1010  # from "at least 1001"
+
+
+def test_a_2000_call_burst_is_checked_quickly(store):  # noqa: F811
+    import time
+    calls = burst(datetime.now(timezone.utc) - timedelta(minutes=5), 2000, spacing=0.001)
+    began = time.perf_counter()
+    found = judge(store, calls, cap=30)
+    took = time.perf_counter() - began
+    assert len(found) == 2000 - 30 and found[-1]["detail"]["count"] == 2000
+    assert took < 5, took
+
+
+def test_a_capture_over_a_day_old_isnt_counted(store):  # noqa: F811
+    old = burst(datetime.now(timezone.utc) - timedelta(days=1, minutes=5), 40)
+    assert judge(store, old, cap=30) == []
     assert store._db.execute("SELECT count(*) FROM guardrail_model_calls").fetchone()[0] == 0  # noqa: SLF001

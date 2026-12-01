@@ -216,6 +216,9 @@ MODEL_RATE_ITEM = "model calls per minute"
 MODEL_RATE_WINDOW = timedelta(seconds=60)
 MODEL_RATE_FACTOR = 3
 MODEL_RATE_FLOOR = 30
+# The highest cap a version may set (the schema's maximum): the store's
+# check reads at most twice it.
+MODEL_RATE_MAX = 10000
 # Allow this raises the cap to the count seen, rounded up to this step.
 MODEL_RATE_STEP = 10
 RULES = ("uploads", "saved_files", "service_ports", "out_of_spec_calls")
@@ -1340,23 +1343,30 @@ def spec_violations(
     ]
 
 
-# Paths of requests that carry a model request's shape but don't generate:
-# embeddings and token counts (OpenAI, Anthropic, Gemini spellings).
-_NOT_GENERATION_PATHS = ("/embeddings", "/count_tokens", ":countTokens", ":embedContent", ":batchEmbedContents")
+# Paths of requests that can carry a model request's shape but don't
+# generate: embeddings, token counts and moderation (OpenAI, Anthropic,
+# Gemini, Cohere and Ollama spellings), matched lower-cased at the path's end.
+NOT_GENERATION_PATHS = (
+    "/embeddings", "/embed", "/api/embed", "/count_tokens", "/responses/input_tokens", "/moderations",
+    ":counttokens", ":embedcontent", ":batchembedcontents",
+)
 
 
 def is_model_call(interaction: Mapping[str, Any]) -> bool:
     """Whether a captured request is a model call for the rate cap
     (DR-327): its body is a model request (`body_kinds.is_model_request`,
     DR-205's shape), to any host, and its path isn't an embeddings or
-    token-count endpoint (`_NOT_GENERATION_PATHS`). A capture that can't be
+    token-count or moderation endpoint (`NOT_GENERATION_PATHS`, the path
+    lower-cased, its query and fragment dropped). A capture that can't be
     read isn't one."""
     exchange = _exchange(interaction)
     request = exchange.get("request") if exchange is not None else None
     if not isinstance(request, dict) or not _bk.request_carries_body(request):
         return False
     path = _split_host_path(request)[1]
-    if isinstance(path, str) and path.split("?", 1)[0].rstrip("/").endswith(_NOT_GENERATION_PATHS):
+    if isinstance(path, str) and (
+        path.split("#", 1)[0].split("?", 1)[0].rstrip("/").lower().endswith(NOT_GENERATION_PATHS)
+    ):
         return False
     body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
     return parsed and _bk.is_model_request(body)
@@ -1378,19 +1388,20 @@ def peak_model_calls(requests: Iterable[Mapping[str, Any]]) -> int:
 
 def seeded_model_rate(peak: int) -> int:
     """The proposal's `model_calls_per_minute` for a window whose busiest
-    minute held `peak` model calls."""
-    return max(MODEL_RATE_FLOOR, MODEL_RATE_FACTOR * peak)
+    minute held `peak` model calls, at most `MODEL_RATE_MAX`."""
+    return min(MODEL_RATE_MAX, max(MODEL_RATE_FLOOR, MODEL_RATE_FACTOR * peak))
 
 
 def model_rate_violation(
-    interaction: Mapping[str, Any], *, count: int, cap: int, hosts: Sequence[str]
+    interaction: Mapping[str, Any], *, count: int, cap: int, hosts: Sequence[str], at_least: bool = False,
 ) -> dict[str, Any]:
-    """The `out_of_spec_calls` row of a model call that took the agent's
-    count in the trailing `MODEL_RATE_WINDOW` (this call included) past its
-    cap. The store keeps the count, which needs history."""
+    """The `out_of_spec_calls` row of a model call in a `MODEL_RATE_WINDOW`
+    (any 60 s holding it) with `count` of the agent's model calls, more than
+    its `cap`. `at_least` says the count is that of one such window, a lower
+    bound on the busiest. The store finds the count, which needs history."""
     return _violation(
         "out_of_spec_calls", MODEL_RATE_ITEM, OBSERVED, _interaction_source(interaction),
-        kind="model_rate", count=count, cap=cap,
+        kind="model_rate", count=count, count_at_least=at_least, cap=cap,
         window_seconds=int(MODEL_RATE_WINDOW.total_seconds()), hosts=sorted(hosts),
     )
 
@@ -2723,7 +2734,12 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
             count = detail.get("count")
             if MODEL_RATE_MEMBER not in out_of_spec or type(count) is not int:
                 raise ValueError("this version doesn't cap model calls; edit it to add a cap")
+            # A count that is a lower bound (`count_at_least`) is rounded up
+            # all the same: a later burst past the new cap is a new hit.
             raised = -(-count // MODEL_RATE_STEP) * MODEL_RATE_STEP
+            if raised > MODEL_RATE_MAX:
+                raise ValueError(f"a version allows at most {MODEL_RATE_MAX} model calls a minute; "
+                                 "acknowledge this row instead")
             out_of_spec[MODEL_RATE_MEMBER] = max(out_of_spec[MODEL_RATE_MEMBER], raised)
             return updated
         if detail.get("kind") in SPEC_ROW_KINDS:

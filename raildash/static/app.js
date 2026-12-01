@@ -1965,7 +1965,8 @@ function describeSpecRow(detail) {
 // DR-327: the model-call rate row, in words. Allow this raises the cap.
 function describeModelRate(detail) {
   const hosts = Array.isArray(detail.hosts) && detail.hosts.length ? ` · to ${detail.hosts.join(", ")}` : "";
-  return `${fmtInt(detail.count)} model calls in a minute; the guardrail allows ${fmtInt(detail.cap)}${hosts}`;
+  const count = `${detail.count_at_least ? "at least " : ""}${fmtInt(detail.count)}`;
+  return `${count} model calls in a minute; the guardrail allows ${fmtInt(detail.cap)}${hosts}`;
 }
 
 // Whether **Allow this** can work on a row: the server refuses the overflow

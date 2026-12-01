@@ -237,7 +237,7 @@
               "$comment": "Model calls the agent may make in any 60 seconds; RailDash's proposal seeds three times the most the baseline window saw, at least 30.",
               "type": "integer",
               "minimum": 1,
-              "maximum": 1000000
+              "maximum": 10000
             }
           }
         },
