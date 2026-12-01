@@ -403,6 +403,27 @@ the import, for every agent. A spec whose schema can't be read to the end
 (a remote `$ref`, or past 10 levels or 2,000 schema nodes) makes that
 operation's bodies uploads.
 
+A host's spec also sets what out-of-spec calls checks for every request to
+the host, whether or not the host is one the agent may call. A request whose
+method and path match no operation in the spec is a row keyed `<host>
+<METHOD> <path>` (the path as sent, query dropped; a `HEAD` counts as its
+`GET`). A request matched to an operation whose JSON request schema lists
+its properties is a row keyed `<host> <METHOD> <path template> <field>` for
+each top-level field of its JSON object body the schema marks `readOnly`,
+or doesn't list when the schema has no `additionalProperties` of true or a
+schema (nor `patternProperties`). The panel says each in words, such as
+"DELETE /v1/profiles/abc123 isn't in support.example's spec" or "PATCH
+/v1/profiles/{ref} sets tier, which the spec marks read-only". Fields are
+judged only where the schema can be read plainly: local `$ref`s and an
+`allOf` are followed, but `anyOf`, `oneOf`, a remote `$ref` or a schema past
+the bounds above judges no field, and neither does a body that isn't one
+whole JSON object. **Allow this** on such a row adds its key to
+`out_of_spec_calls.allowed_operations`, which makes the version contract
+v5. The proposal doesn't seed these: what the agent called outside the spec
+before the lock is listed among the would-be violations, as an undeclared
+host is. A spec imported before RailDash read fields is still used for the
+operation check; import it again to have fields checked too.
+
 The proposal allows each written path of the baseline exactly, plus one
 glob it always shows: `**/__pycache__/*.pyc`, Python's bytecode caches.
 Any Python process writes those for the modules it imports, so without it
@@ -666,7 +687,8 @@ and `raildash/schemas/`.
 
 The Data Guardrail's contract is
 `raildash/schemas/guardrail-version-v1.schema.json` (v2 adds `data_actions`,
-v3 `egress_containment`), and its pure evaluator
+v3 `egress_containment`, v4 the body-kind members of `uploads`, v5
+`out_of_spec_calls.allowed_operations`), and its pure evaluator
 is `raildash.guardrail`. Its storage and the two ingest hooks that call it
 are `raildash.guardrail_store`, served by the routes under "HTTP: the Data
 Guardrail" above. The dashboard's Data Guardrail panel, beside the alignment
