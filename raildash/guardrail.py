@@ -1958,8 +1958,9 @@ OPENSHELL_DNS_ENTRIES: tuple[dict[str, Any], ...] = (
 # ones were saved_files rows on an unchanged agent. Like OpenShell's DNS
 # listeners these are the enforcer's, not the agent's, so the proposal for
 # an agent OpenShell contains allows them; app.js labels them "OpenShell's
-# supervisor". The price: under OpenShell, an agent's own cert.pem or
-# key.pem in a /tmp/tmp.* folder isn't flagged.
+# supervisor". The price: under OpenShell, a file the agent writes in the
+# material folder (the sandbox identity may be able to), or its own cert.pem
+# or key.pem in a /tmp/tmp.* folder, isn't flagged.
 OPENSHELL_SUPERVISOR_FILE_ENTRIES: tuple[dict[str, Any], ...] = (
     {"path": "/run/openshell-supervisor-ca/material/*"},
     {"path": "/tmp/tmp.*/cert.pem"},
@@ -2095,7 +2096,8 @@ def propose_guardrail(
     it called) is listed for the user to allow with one click, and a
     declared list left empty says why. `saved_files` is the baseline's
     written paths, each exact, after `BYTECODE_CACHE_ENTRY`, the one fixed
-    glob; a path holding a name a run mints afresh is seeded as its glob
+    glob every proposal has, and for an agent OpenShell contains
+    `OPENSHELL_SUPERVISOR_FILE_ENTRIES`; a path holding a name a run mints afresh is seeded as its glob
     (`saved_file_entry`), and a written path an earlier entry already allows
     isn't listed again. A
     multi-agent baseline gets no proposal (`reason: MULTI_AGENT`).
