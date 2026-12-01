@@ -297,14 +297,43 @@ def test_a_high_cap_is_proved_without_truncation_and_allow_this_rounds_up_from_a
     assert rules["out_of_spec_calls"][g.MODEL_RATE_MEMBER] == 1010  # from "at least 1001"
 
 
-def test_a_2000_call_burst_is_checked_quickly(store):  # noqa: F811
+@pytest.mark.parametrize("cap, rows_, last", [(10000, 10000, 20000), (30, 20000 - 30, 61)])
+def test_a_20000_call_burst_is_checked_in_bounded_time(store, cap, rows_, last):  # noqa: F811
+    """Every query reads at most 2 x cap + 1 rows of the index, so a runaway
+    burst costs at most a few such reads a call; the count shown is cut
+    there, and says so."""
     import time
-    calls = burst(datetime.now(timezone.utc) - timedelta(minutes=5), 2000, spacing=0.001)
+    calls = burst(datetime.now(timezone.utc) - timedelta(minutes=5), 20000, spacing=0.001)
     began = time.perf_counter()
-    found = judge(store, calls, cap=30)
+    found = judge(store, calls, cap=cap)
     took = time.perf_counter() - began
-    assert len(found) == 2000 - 30 and found[-1]["detail"]["count"] == 2000
-    assert took < 5, took
+    assert len(found) == rows_
+    assert found[-1]["detail"]["count"] == last and found[-1]["detail"]["count_at_least"] is True
+    assert took < 90, took
+
+
+def test_a_rolled_back_check_leaves_no_count_behind(store, monkeypatch):  # noqa: F811
+    ref, _ = adopted(store)
+    start = datetime.now(timezone.utc) - timedelta(minutes=5)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("a hook failed")
+
+    monkeypatch.setattr(store, "_record_violations", fail)
+    send(store, *burst(start, 30))
+    assert store._db.execute("SELECT count(*) FROM guardrail_model_calls").fetchone()[0] == 0  # noqa: SLF001
+    monkeypatch.undo()
+    # The same 30 calls' moments again, sent anew: still within the cap.
+    again = []
+    for call in burst(start, 30):
+        raw = json.loads(call["raw"])
+        raw["interaction_id"] = "resent-" + str(len(again))
+        call["raw"] = json.dumps(raw)
+        call["interaction_id"] = raw["interaction_id"]
+        again.append(call)
+    send(store, *again)
+    assert store._db.execute("SELECT count(*) FROM guardrail_model_calls").fetchone()[0] == 30  # noqa: SLF001
+    assert rate_rows(store, ref) == {}
 
 
 def test_a_capture_over_a_day_old_isnt_counted(store):  # noqa: F811

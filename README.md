@@ -450,8 +450,8 @@ with **Allow this** on the row, or with **Edit**. A model call that takes the ag
 cap is one row, `model calls per minute`, counted on every call over it; the
 panel says, for example, "61 model calls in a minute; the guardrail allows
 30", or "at least 61" when the count is that of one minute holding the call
-rather than the busiest (a burst is counted on as it grows, not searched
-again on every call). **Allow this** raises the cap to the row's count,
+rather than the busiest, or is cut at twice the cap plus one (each check
+reads no more than that). **Allow this** raises the cap to the row's count,
 rounded up to a multiple of 10; a cap can be at most 10,000. A version with the cap is contract v6; a
 guardrail adopted before it has no cap and isn't checked for it, and
 **Edit** adds one.
