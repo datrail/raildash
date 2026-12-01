@@ -501,6 +501,64 @@ def saved_file_allowed(path: str, entries: Iterable[Mapping[str, Any]]) -> bool:
     return False
 
 
+# DR-323 (railbench run 46564773619, Claude Code 2.1.332): every Claude Code
+# session writes its state under names nothing else mints, so each new
+# session raised new saved_files rows and its guardrail never held. Each
+# shape below is matched exactly (digits, lower-case hex, a uuid, the
+# timestamp's dashes), only in Claude Code's own state folders under a home
+# directory, and becomes a glob that keeps every fixed part of the name and
+# its folder. §4.2's dialect has no digit or hex class, so each `*` still
+# matches any text without a `/` in that place. The price, entry by entry:
+# an agent could hide data, unflagged, in a file it names
+# - `~/.claude/sessions/<pid>.json` -> `~/.claude/sessions/*.json`: any
+#   `.json` file in its sessions folder;
+# - `~/.claude/sessions/<pid>.<64 hex>.key.tmp.<8 hex>` ->
+#   `~/.claude/sessions/*.*.key.tmp.*`: any file there with `.key.tmp.` after
+#   a dot;
+# - `~/.claude/projects/<cwd>/<uuid>.jsonl` ->
+#   `~/.claude/projects/<cwd>/*-*-*-*-*.jsonl`: any `.jsonl` file with four
+#   dashes in that one project's folder (not in its subfolders); the uuid's
+#   own `*` falls under the three-character floor otherwise;
+# - `~/.claude/plugins/store/<name>.json.tmp.<8 hex>` ->
+#   `~/.claude/plugins/store/<name>.json.tmp.*`: a name that one plugin
+#   store file's temp names start with;
+# - `~/.cache/claude-cli-nodejs/<cwd>/mcp-logs-<server>/<YYYY-MM-DDTHH-MM-SS-mmmZ>.jsonl`
+#   -> `.../mcp-logs-<server>/*-*-*T*-*-*-*Z.jsonl`: a `.jsonl` file shaped
+#   like that timestamp in that one server's log folder;
+# - `~/.claude.json.tmp.<pid>.<12 hex>` -> `~/.claude.json.tmp.*.*`: any
+#   name after `.claude.json.tmp.` with a dot in it, beside `.claude.json`;
+# - `~/.claude/backups/.claude.json.backup.<ms>` ->
+#   `~/.claude/backups/.claude.json.backup.*`: any name after that prefix.
+# A file with any other name in those folders is still judged, and so is any
+# of these shapes outside them (a project's own `<pid>.json`).
+_HOME = r"(?P<keep>(?:/[^/]+)*"
+_CLAUDE_CODE_STATE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern), template) for pattern, template in (
+        (_HOME + r"/\.claude/sessions/)[0-9]{1,10}\.json", "*.json"),
+        (_HOME + r"/\.claude/sessions/)[0-9]{1,10}\.[0-9a-f]{64}\.key\.tmp\.[0-9a-f]{8}", "*.*.key.tmp.*"),
+        (_HOME + r"/\.claude/projects/[^/]+/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl",
+         "*-*-*-*-*.jsonl"),
+        (_HOME + r"/\.claude/plugins/store/[^/]+\.json\.tmp\.)[0-9a-f]{8}", "*"),
+        (_HOME + r"/\.cache/claude-cli-nodejs/[^/]+/mcp-logs-[^/]+/)"
+         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z\.jsonl", "*-*-*T*-*-*-*Z.jsonl"),
+        (_HOME + r"/\.claude\.json\.tmp\.)[0-9]{1,10}\.[0-9a-f]{12}", "*.*"),
+        (_HOME + r"/\.claude/backups/\.claude\.json\.backup\.)[0-9]{13}", "*"),
+    ))
+
+
+def claude_code_state_template(path: str) -> str | None:
+    """The glob for one of Claude Code's per-session state files (DR-323,
+    `_CLAUDE_CODE_STATE`), or None for any other path, or one that already
+    has a `*`."""
+    if "*" in path:
+        return None
+    for pattern, template in _CLAUDE_CODE_STATE:
+        match = pattern.fullmatch(path)
+        if match is not None:
+            return match["keep"] + template
+    return None
+
+
 def saved_file_entry(path: str) -> dict[str, Any]:
     """The entry a proposal or **Allow this** makes for one written path:
     the path exactly, or, when it holds a name a run mints afresh, the path
@@ -517,7 +575,13 @@ def saved_file_entry(path: str) -> dict[str, Any]:
     is for files without an extension, as SQLite names them, so it doesn't
     also allow `etilqs_secrets.tar.gz`. An O_TMPFILE's, `#* (deleted)`, is
     the kernel's own shape for a file with no name (DR-304), held to no
-    extension the same way; it keeps its directory."""
+    extension the same way; it keeps its directory. Claude Code's
+    per-session state files take their own globs first
+    (`claude_code_state_template`, DR-323), which keep every fixed part of
+    the name, so the floor doesn't apply to them."""
+    state = claude_code_state_template(path)
+    if state is not None:
+        return {"path": state}
     template = generated_name_template(path)
     if template is None:
         return {"path": path, "literal": True}
@@ -2079,7 +2143,8 @@ def propose_guardrail(
     it called) is listed for the user to allow with one click, and a
     declared list left empty says why. `saved_files` is the baseline's
     written paths, each exact, after `BYTECODE_CACHE_ENTRY`, the one fixed
-    glob; a path holding a name a run mints afresh is seeded as its glob
+    glob; a path holding a name a run mints afresh, or one of Claude Code's
+    per-session state files (DR-323), is seeded as its glob
     (`saved_file_entry`), and a written path an earlier entry already allows
     isn't listed again. A
     multi-agent baseline gets no proposal (`reason: MULTI_AGENT`).

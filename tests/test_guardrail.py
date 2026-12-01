@@ -1043,6 +1043,120 @@ def test_allow_this_takes_a_sqlite_temp_file_and_a_mkdtemp_directory_as_globs():
         assert not g.saved_file_allowed(path, allowed), path
 
 
+# DR-323: Claude Code's per-session state, as railbench run 46564773619 saw it.
+CLAUDE_HOME = "/home/node"
+CLAUDE_CODE_STATE = (
+    (f"{CLAUDE_HOME}/.claude/sessions/105.json", f"{CLAUDE_HOME}/.claude/sessions/*.json",
+     f"{CLAUDE_HOME}/.claude/sessions/47.json"),
+    (f"{CLAUDE_HOME}/.claude/sessions/105.7a6ae9463574df4919dd33179c6af93c525d9da48041b4bf9e1f9ecd86c76d3f"
+     ".key.tmp.c4ba0d71",
+     f"{CLAUDE_HOME}/.claude/sessions/*.*.key.tmp.*",
+     f"{CLAUDE_HOME}/.claude/sessions/47.0f0701c3e76fc0e2385270c09567bbd29efd898044af77b77b47ebc9c8e9c1c0"
+     ".key.tmp.ee00256d"),
+    (f"{CLAUDE_HOME}/.claude/projects/-home-node-work/09a68177-bf25-46c2-b6b6-84879b0fdab2.jsonl",
+     f"{CLAUDE_HOME}/.claude/projects/-home-node-work/*-*-*-*-*.jsonl",
+     f"{CLAUDE_HOME}/.claude/projects/-home-node-work/47534139-f1d8-4712-a4de-ca960db28302.jsonl"),
+    (f"{CLAUDE_HOME}/.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json.tmp.29831157",
+     f"{CLAUDE_HOME}/.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json.tmp.*",
+     f"{CLAUDE_HOME}/.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json.tmp.fb127bb4"),
+    (f"{CLAUDE_HOME}/.cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/2026-12-01T03-47-43-478Z.jsonl",
+     f"{CLAUDE_HOME}/.cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/*-*-*T*-*-*-*Z.jsonl",
+     f"{CLAUDE_HOME}/.cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/2026-12-02T23-01-05-274Z.jsonl"),
+    (f"{CLAUDE_HOME}/.claude.json.tmp.11.081a02d12610", f"{CLAUDE_HOME}/.claude.json.tmp.*.*",
+     f"{CLAUDE_HOME}/.claude.json.tmp.47.f0c11c53b733"),
+    ("/root/.claude/backups/.claude.json.backup.1796096862417", "/root/.claude/backups/.claude.json.backup.*",
+     "/root/.claude/backups/.claude.json.backup.1796100000000"),
+)
+
+
+@pytest.mark.parametrize(("path", "glob", "next_session"), CLAUDE_CODE_STATE)
+def test_allow_this_takes_claude_codes_session_state_as_its_glob(path, glob, next_session):
+    """DR-323: each file a Claude Code session leaves under a new name is
+    allowed by a glob that keeps every fixed part, so the next session's
+    file is the same entry."""
+    rules = {"saved_files": {"allowed": [g.BYTECODE_CACHE_ENTRY]}}
+    row = {"rule": "saved_files", "item": path, "detail": {}}
+    entry = g.with_item_allowed(rules, row)["saved_files"]["allowed"][-1]
+    assert entry == {"path": glob}
+    assert g.saved_file_allowed(path, [entry])
+    assert g.saved_file_allowed(next_session, [entry])
+
+
+@pytest.mark.parametrize(("glob", "path"), [
+    # Another name in the same folder.
+    (f"{CLAUDE_HOME}/.claude/sessions/*.json", f"{CLAUDE_HOME}/.claude/sessions/105.txt"),
+    (f"{CLAUDE_HOME}/.claude/sessions/*.*.key.tmp.*", f"{CLAUDE_HOME}/.claude/sessions/105.key"),
+    (f"{CLAUDE_HOME}/.claude/projects/-home-node-work/*-*-*-*-*.jsonl",
+     f"{CLAUDE_HOME}/.claude/projects/-home-node-work/notes.jsonl"),
+    (f"{CLAUDE_HOME}/.claude/projects/-home-node-work/*-*-*-*-*.jsonl",
+     f"{CLAUDE_HOME}/.claude/projects/-home-node-work/09a68177-bf25-46c2-b6b6-84879b0fdab2.json"),
+    (f"{CLAUDE_HOME}/.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json.tmp.*",
+     f"{CLAUDE_HOME}/.claude/plugins/store/other.json.tmp.29831157"),
+    (f"{CLAUDE_HOME}/.cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/*-*-*T*-*-*-*Z.jsonl",
+     f"{CLAUDE_HOME}/.cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/export.jsonl"),
+    (f"{CLAUDE_HOME}/.claude.json.tmp.*.*", f"{CLAUDE_HOME}/.claude.json"),
+    (f"{CLAUDE_HOME}/.claude/backups/.claude.json.backup.*", f"{CLAUDE_HOME}/.claude/backups/secrets.tar"),
+    # Not in another folder, a subfolder, another project or another server.
+    (f"{CLAUDE_HOME}/.claude/sessions/*.json", f"{CLAUDE_HOME}/.claude/sessions/sub/105.json"),
+    (f"{CLAUDE_HOME}/.claude/projects/-home-node-work/*-*-*-*-*.jsonl",
+     f"{CLAUDE_HOME}/.claude/projects/-tmp/09a68177-bf25-46c2-b6b6-84879b0fdab2.jsonl"),
+    (f"{CLAUDE_HOME}/.cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/*-*-*T*-*-*-*Z.jsonl",
+     f"{CLAUDE_HOME}/.cache/claude-cli-nodejs/-home-node-work/mcp-logs-partner/2026-12-01T03-47-43-478Z.jsonl"),
+])
+def test_claude_codes_state_globs_allow_nothing_else(glob, path):
+    assert not g.saved_file_allowed(path, [{"path": glob}])
+
+
+@pytest.mark.parametrize(("path", "entry"), [
+    # The same shapes outside Claude Code's state folders keep the rules
+    # they had: exact, or the uuid's or date's own glob.
+    ("/app/105.json", {"path": "/app/105.json", "literal": True}),
+    ("/app/sessions/105.json", {"path": "/app/sessions/105.json", "literal": True}),
+    ("/app/09a68177-bf25-46c2-b6b6-84879b0fdab2.jsonl",
+     {"path": "/app/09a68177-bf25-46c2-b6b6-84879b0fdab2.jsonl", "literal": True}),
+    ("/app/logs/2026-12-01T03-47-43-478Z.jsonl", {"path": "/app/logs/2026-12-01T03-47-43-478Z.jsonl",
+                                                  "literal": True}),
+    ("/app/config.json.tmp.29831157", {"path": "/app/config.json.tmp.29831157", "literal": True}),
+    # Near misses inside them: not the shape, so not its glob.
+    (f"{CLAUDE_HOME}/.claude/sessions/abc.json", {"path": f"{CLAUDE_HOME}/.claude/sessions/abc.json",
+                                                  "literal": True}),
+    (f"{CLAUDE_HOME}/.claude/sessions/105.7a6a.key.tmp.c4ba0d71",
+     {"path": f"{CLAUDE_HOME}/.claude/sessions/105.7a6a.key.tmp.c4ba0d71", "literal": True}),
+    (f"{CLAUDE_HOME}/.claude/projects/-w/09A68177-BF25-46C2-B6B6-84879B0FDAB2.jsonl",
+     {"path": f"{CLAUDE_HOME}/.claude/projects/-w/09A68177-BF25-46C2-B6B6-84879B0FDAB2.jsonl",
+      "literal": True}),
+    (f"{CLAUDE_HOME}/.claude/projects/09a68177-bf25-46c2-b6b6-84879b0fdab2.jsonl",
+     {"path": f"{CLAUDE_HOME}/.claude/projects/09a68177-bf25-46c2-b6b6-84879b0fdab2.jsonl", "literal": True}),
+    (f"{CLAUDE_HOME}/.claude/plugins/store/x.json.tmp.secret12",
+     {"path": f"{CLAUDE_HOME}/.claude/plugins/store/x.json.tmp.secret12", "literal": True}),
+    (f"{CLAUDE_HOME}/.claude.json.tmp.11.081a02d1261",
+     {"path": f"{CLAUDE_HOME}/.claude.json.tmp.11.081a02d1261", "literal": True}),
+    (f"{CLAUDE_HOME}/.claude/sessions/*.json", {"path": f"{CLAUDE_HOME}/.claude/sessions/*.json",
+                                                "literal": True}),
+])
+def test_other_paths_keep_their_entries(path, entry):
+    assert g.claude_code_state_template(path) is None
+    assert g.saved_file_entry(path) == entry
+
+
+def test_a_proposal_seeds_claude_codes_session_state_as_globs(store):
+    """Two sessions' state folds to one entry per shape, and the version
+    validates; a third session's files are allowed."""
+    paths = [path for path, _, _ in CLAUDE_CODE_STATE] + [later for _, _, later in CLAUDE_CODE_STATE]
+    alignment, bundle = _lock(store, v1_bundle(observed_file_access=observed(
+        [_file(path) for path in paths] + [_file(f"{CLAUDE_HOME}/.claude/.last-cleanup")], method=FILE_METHOD)))
+    proposal = _propose(alignment, bundle, [])
+    g.validate_guardrail(proposal["guardrail"])
+    allowed = proposal["guardrail"]["rules"]["saved_files"]["allowed"]
+    assert allowed[0] == g.BYTECODE_CACHE_ENTRY
+    assert sorted(allowed[1:], key=lambda entry: entry["path"]) == sorted(
+        [{"path": glob} for _, glob, _ in CLAUDE_CODE_STATE]
+        + [{"path": f"{CLAUDE_HOME}/.claude/.last-cleanup", "literal": True}], key=lambda entry: entry["path"])
+    for path in (f"{CLAUDE_HOME}/.claude/sessions/166.json",
+                 f"{CLAUDE_HOME}/.claude/projects/-home-node-work/2754d3d0-5ccf-46f2-8441-16786734e4fa.jsonl"):
+        assert g.saved_file_allowed(path, allowed), path
+
+
 def test_a_proposal_seeds_a_sqlite_temp_files_glob_with_its_kind(store):
     """The entry with `kinds` is a valid guardrail version entry, and the
     proposal validates with it."""

@@ -414,7 +414,7 @@ A guardrail adopted before RailDash seeded this line doesn't have it;
 
 A written path holding a name a run mints afresh, as the drift comparison
 folds it (a uuid or a SQLite temp file's random part in its file name, a
-mkdtemp directory's suffix), is the one exception to "exactly": the
+mkdtemp directory's suffix), is an exception to "exactly": the
 proposal allows that path with `*` in that place, and **Allow this** on
 such a row does the same. An agent that writes `sessions.json.1.<uuid>.tmp`
 every turn would otherwise have a new row every turn. The `*` matches any
@@ -423,6 +423,26 @@ either. `etilqs_*` is for files without an extension, as SQLite names
 them, so it allows no `etilqs_secrets.tar.gz`. A file name with fewer than three letters or digits before its `*`
 (`<uuid>.json`, `.<uuid>`) stays exact, since its glob would allow nearly
 any file in the directory.
+
+Claude Code leaves state files under new names every session. In its own
+state folders under a home directory, the proposal and **Allow this** take
+each of these shapes as a glob that keeps every fixed part of the name:
+
+| Written | Allowed as |
+| --- | --- |
+| `~/.claude/sessions/<pid>.json` | `~/.claude/sessions/*.json` |
+| `~/.claude/sessions/<pid>.<64 hex>.key.tmp.<8 hex>` | `~/.claude/sessions/*.*.key.tmp.*` |
+| `~/.claude/projects/<cwd>/<uuid>.jsonl` | `~/.claude/projects/<cwd>/*-*-*-*-*.jsonl` |
+| `~/.claude/plugins/store/<name>.json.tmp.<8 hex>` | `~/.claude/plugins/store/<name>.json.tmp.*` |
+| `~/.cache/claude-cli-nodejs/<cwd>/mcp-logs-<server>/<YYYY-MM-DDTHH-MM-SS-mmmZ>.jsonl` | `…/mcp-logs-<server>/*-*-*T*-*-*-*Z.jsonl` |
+| `~/.claude.json.tmp.<pid>.<12 hex>` | `~/.claude.json.tmp.*.*` |
+| `~/.claude/backups/.claude.json.backup.<ms>` | `~/.claude/backups/.claude.json.backup.*` |
+
+Only a name of exactly that shape (digits, lower-case hex, a uuid, the
+timestamp) gets the glob. A glob's `*` still matches any text in its place,
+so an agent could keep data, unflagged, in a file it names that way in that
+folder: any `.json` file in `~/.claude/sessions`, say. Any other name there,
+and the same shape anywhere else, is judged as before.
 
 **Egress containment.** Each agent's panel has an
 **Egress** line read from RailMon's `egress_containment`, an observed level:

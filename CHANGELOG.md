@@ -8,6 +8,10 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Changed
+
+- The guardrail proposal and **Allow this** take Claude Code's per-session state files (`~/.claude/sessions/<pid>.json` and its key temp file, `~/.claude/projects/<cwd>/<uuid>.jsonl`, a plugin store file's temp name, MCP logs named by a dash-separated timestamp, `~/.claude.json`'s temp files and backups) as narrow globs, so a Claude Code agent's guardrail holds from one session to the next without hand edits (DR-323). The README lists each glob and what it lets through.
+
 ## [v0.2.0-rc.20] - 2026-12-01
 
 Reads RailMon v0.1.0-m21 (rule pack 19).
