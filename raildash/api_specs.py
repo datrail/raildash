@@ -27,10 +27,18 @@ Only a schema read plainly to the end gives a record (`$ref`s within the
 spec and an `allOf` of such schemas merged); `anyOf`, `oneOf` or anything
 past the walk's bounds gives none, and its fields aren't judged.
 
+For session binding (DR-329) the index also keeps the spec's `apiKey`
+security schemes (where each credential travels and under what name),
+each operation's security requirements (its own `security`, else the
+document's) and the path and query parameters it declares
+(`parameters`): `raildash.session_binding` reads a call's session, the
+accounts it names and whether it carried its credential from them.
+
 Pure: no I/O and no store. `parse_spec` reads the file into the index,
 `match` finds a request's operation in it, `upload_reasons` says what
-the operation's mark is for the request's media type, and `body_fields`
-and `unexpected_fields` what its schema says of a JSON body's fields.
+the operation's mark is for the request's media type, `body_fields`
+and `unexpected_fields` what its schema says of a JSON body's fields,
+and `path_values` which value a request gave each path parameter.
 """
 
 from __future__ import annotations
@@ -40,7 +48,7 @@ import hashlib
 import json
 import re
 from typing import Any, Iterable, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .body_kinds import FILE_MEDIA_FAMILIES, FILE_MEDIA_TYPES
 from .data_actions import data_carrying
@@ -62,9 +70,15 @@ METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 # a version not in READABLE_INDEX_VERSIONS is refused, and the spec must be
 # imported again. v2 adds each operation's `fields` and whether every
 # operation was read; a v1 index is still read for upload marks, and
-# judges neither operations nor fields.
-INDEX_VERSION = 2
-READABLE_INDEX_VERSIONS = (1, 2)
+# judges neither operations nor fields. v3 adds the security schemes, each
+# operation's `security` and `parameters` (DR-329); a v2 index judges
+# operations and fields as before, and gives no session or account keys.
+INDEX_VERSION = 3
+READABLE_INDEX_VERSIONS = (1, 2, 3)
+# At most this many security schemes and parameters of each place are kept.
+MAX_SCHEMES = 64
+MAX_PARAMETERS = 64
+MAX_NAME = 128
 # At most this many fields of one request body are judged out of spec.
 MAX_FIELD_FINDINGS = 16
 
@@ -410,6 +424,68 @@ def _path_item(document: Mapping[str, Any], item: Any) -> Mapping[str, Any] | No
     return None
 
 
+def _name(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.strip() and len(value) <= MAX_NAME else None
+
+
+def _resolved(document: Mapping[str, Any], value: Any) -> Any:
+    """A component (a parameter, a security scheme) through local `$ref`s,
+    or None when one can't be followed."""
+    for _ in range(MAX_SCHEMA_DEPTH):
+        if not (isinstance(value, Mapping) and isinstance(value.get("$ref"), str)):
+            return value if isinstance(value, Mapping) else None
+        walk = _Walk(document)
+        value = walk._resolve(value["$ref"])  # noqa: SLF001
+        if walk.cut:
+            return None
+    return None
+
+
+def _security_schemes(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """DR-329: the spec's security schemes by name, each `{"type": ...}`
+    and, for an `apiKey`, where its credential travels (`in`: header,
+    query or cookie) and under what `name`. A scheme that can't be read is
+    left out, and an operation it secures is read as secured by something
+    RailDash can't see."""
+    components = document.get("components")
+    found = components.get("securitySchemes") if isinstance(components, Mapping) else None
+    schemes: dict[str, dict[str, Any]] = {}
+    for name, value in (found.items() if isinstance(found, Mapping) else ()):
+        scheme = _resolved(document, value)
+        if _name(name) is None or scheme is None or len(schemes) >= MAX_SCHEMES:
+            continue
+        kind = scheme.get("type") if isinstance(scheme.get("type"), str) else "unknown"
+        record: dict[str, Any] = {"type": kind[:MAX_NAME]}
+        if kind == "apiKey" and scheme.get("in") in ("header", "query", "cookie") and _name(scheme.get("name")):
+            record.update({"in": scheme["in"], "name": scheme["name"]})
+        schemes[name] = record
+    return schemes
+
+
+def _security(value: Any) -> list[list[str]] | None:
+    """A `security` list as its alternatives, each the sorted scheme names
+    it requires together (`[]` for an empty requirement, which lets a call
+    in with none); None when absent or not a list of mappings."""
+    if not isinstance(value, list) or not all(isinstance(item, Mapping) for item in value):
+        return None
+    return [sorted(str(name)[:MAX_NAME] for name in item)[:MAX_SCHEMES] for item in value[:MAX_SCHEMES]]
+
+
+def _parameters(document: Mapping[str, Any], *lists: Any) -> dict[str, list[str]]:
+    """The names of the path and query parameters a path item and its
+    operation declare (local `$ref`s followed), as `{"path": [...],
+    "query": [...]}`, each sorted."""
+    found: dict[str, set[str]] = {"path": set(), "query": set()}
+    for value in lists:
+        for item in value if isinstance(value, list) else ():
+            parameter = _resolved(document, item)
+            where = parameter.get("in") if parameter is not None else None
+            name = _name(parameter.get("name")) if parameter is not None else None
+            if where in found and name is not None and len(found[where]) < MAX_PARAMETERS:
+                found[where].add(name)
+    return {where: sorted(names) for where, names in found.items()}
+
+
 def parse_spec(raw: bytes) -> dict[str, Any]:
     """The index of an OpenAPI 3.x spec file (JSON or YAML), or
     `SpecImportError` saying why it isn't one."""
@@ -429,6 +505,8 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
     # that can't be read, or a base path that isn't known, leaves requests
     # the index can't place, so no request is called an undefined operation.
     root_bases, complete = _base_paths(document.get("servers"))
+    schemes = _security_schemes(document)
+    root_security = _security(document.get("security"))
     for template, item in paths.items():
         if isinstance(template, str) and template.startswith("x-"):
             continue  # a specification extension, not a path
@@ -465,6 +543,9 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
                             record = _body_fields(document, entry)
                             if record is not None:
                                 fields[bare] = record
+            # DR-329: an operation's own `security` replaces the document's
+            # (an empty list makes it public).
+            security = _security(operation["security"]) if "security" in operation else root_security
             operations.append({
                 "method": method.upper(),
                 "path": template,
@@ -472,6 +553,8 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
                 "summary": _text(operation.get("summary")),
                 "media": media,
                 "fields": fields,
+                "parameters": _parameters(document, item.get("parameters"), operation.get("parameters")),
+                **({"security": security} if security is not None else {}),
                 **({"base_paths": bases} if bases is not None else {}),
             })
     info = document.get("info") if isinstance(document.get("info"), Mapping) else {}
@@ -484,6 +567,7 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
         "base_paths": root_bases,
         "operations": operations,
         "operations_complete": complete,
+        "security_schemes": schemes,
     }
 
 
@@ -503,17 +587,26 @@ def summary(index: Mapping[str, Any]) -> dict[str, Any]:
         # (every operation was read), and whether body fields are checked.
         # An index from before v2 checks neither: import it again.
         "operations_checked": complete_operations(index),
-        "fields_checked": index.get("index_version") == INDEX_VERSION,
+        "fields_checked": index.get("index_version") in (2, INDEX_VERSION),
+        # DR-329: whether calls are tied to their session and account; a
+        # spec imported before v3 isn't, until it is imported again.
+        "sessions_checked": sessions_readable(index),
     }
+
+
+def sessions_readable(index: Mapping[str, Any]) -> bool:
+    """Whether an index records security schemes and parameters (v3), so
+    calls to its host get session and account keys (DR-329)."""
+    return isinstance(index, Mapping) and index.get("index_version") == INDEX_VERSION
 
 
 def complete_operations(index: Mapping[str, Any]) -> bool:
     """Whether the index holds every operation its spec defines, so a
-    request matching none is outside the spec. Only an index of the current
-    version can say so: an older parser skipped path items and base paths
+    request matching none is outside the spec. Only an index of v2 on can
+    say so: an older parser skipped path items and base paths
     it couldn't read without recording it, so its index never does, and
     the spec must be imported again for the operation check."""
-    return index.get("index_version") == INDEX_VERSION and index.get("operations_complete") is True
+    return index.get("index_version") in (2, INDEX_VERSION) and index.get("operations_complete") is True
 
 
 def _template_match(template: str, segments: list[str]) -> tuple[int, int, int] | None:
@@ -651,3 +744,39 @@ def unexpected_fields(record: Mapping[str, Any], body: Mapping[str, Any]) -> lis
         if len(found) >= MAX_FIELD_FINDINGS:
             break
     return found
+
+
+_WHOLE_PARAMETER = re.compile(r"\{([^{}/]+)\}")
+
+
+def path_values(index: Mapping[str, Any], operation: Mapping[str, Any], path: Any) -> list[tuple[str, str, str | None]]:
+    """DR-329: what a request's path gave each parameter of its matched
+    operation's template, as `(name, value, collection)` in path order,
+    `collection` being the literal segment before the parameter's (or
+    None). Only a segment that is one whole parameter (`{ref}`) gives a
+    value, percent-decoded; one mixing literals and parameters
+    (`{name}.json`) gives none. The path is read under the same base paths
+    `match` tried; `[]` when it doesn't fit the template."""
+    if not isinstance(path, str):
+        return []
+    path = path.split("?", 1)[0].split("#", 1)[0]
+    template = str(operation.get("path"))
+    parts = _segments(template)
+    bases = operation["base_paths"] if "base_paths" in operation else index.get("base_paths") or ()
+    stripped = [path[len(base):] or "/" for base in bases if path == base or path.startswith(base + "/")]
+    for candidate in (*stripped, path):
+        segments = _segments(candidate)
+        if _template_match(template, segments) is None:
+            continue
+        if len(segments) > len(parts):  # a greedy last parameter takes the rest
+            segments = [*segments[: len(parts) - 1], "/".join(segments[len(parts) - 1:])]
+        found: list[tuple[str, str, str | None]] = []
+        for position, (part, value) in enumerate(zip(parts, segments)):
+            whole = _WHOLE_PARAMETER.fullmatch(part)
+            if whole is None:
+                continue
+            before = parts[position - 1] if position else None
+            collection = before if before is not None and "{" not in before else None
+            found.append((whole.group(1), unquote(value), collection))
+        return found
+    return []

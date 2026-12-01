@@ -98,6 +98,7 @@ import sys
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from .asp import parse_bundle
@@ -235,6 +236,35 @@ CREATE TABLE IF NOT EXISTS guardrail_model_calls (
 );
 CREATE INDEX IF NOT EXISTS guardrail_model_calls_window
     ON guardrail_model_calls(identity_kind, identity_value, at, host);
+
+-- DR-329: each session's first account per parameter name, judged under a
+-- version with `out_of_spec_calls.account_parameters`, by keyed hash only
+-- (`raildash.session_binding`); a later other value is a second account.
+CREATE TABLE IF NOT EXISTS guardrail_session_accounts (
+    identity_kind  TEXT NOT NULL,
+    identity_value TEXT NOT NULL,
+    session_key    TEXT NOT NULL,
+    parameter      TEXT NOT NULL,
+    account_key    TEXT NOT NULL,
+    last_at        TEXT NOT NULL,
+    PRIMARY KEY (identity_kind, identity_value, session_key, parameter)
+);
+CREATE INDEX IF NOT EXISTS guardrail_session_accounts_age
+    ON guardrail_session_accounts(identity_kind, identity_value, last_at);
+
+-- DR-329: each call of a session judged under a version with
+-- `out_of_spec_calls.session_calls_per_minute`, at its capture time, as
+-- `guardrail_model_calls` keeps model calls.
+CREATE TABLE IF NOT EXISTS guardrail_session_calls (
+    identity_kind  TEXT NOT NULL,
+    identity_value TEXT NOT NULL,
+    session_key    TEXT NOT NULL,
+    at             TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS guardrail_session_calls_window
+    ON guardrail_session_calls(identity_kind, identity_value, session_key, at);
+CREATE INDEX IF NOT EXISTS guardrail_session_calls_age
+    ON guardrail_session_calls(identity_kind, identity_value, at);
 
 CREATE TABLE IF NOT EXISTS guardrail_marks (
     identity_kind  TEXT NOT NULL,
@@ -380,6 +410,11 @@ def _instant(value: str) -> datetime:
 # DR-327: how many of a minute's model calls a rate row's hosts are read
 # from: the hosts are for the reader, and a burst rarely has more than one.
 MODEL_RATE_HOSTS_READ = 256
+# DR-329: a session's first account is forgotten this long after the
+# session last named it, so the table doesn't grow with every session ever
+# seen; a session that comes back later starts afresh (no row, not a false
+# one).
+SESSION_ACCOUNT_RETENTION = timedelta(days=7)
 
 
 def _allowed_by_one_click(contract: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
@@ -426,13 +461,15 @@ def _merged_detail(rule: str, old: Mapping[str, Any], new: Mapping[str, Any]) ->
         merged["undeclared"] = sorted({*(old.get("undeclared") or ()), *(new.get("undeclared") or ())})
         merged["from_undeclared"] = bool(old.get("from_undeclared") or new.get("from_undeclared"))
         return merged
-    if rule == "out_of_spec_calls" and new.get("kind") == "model_rate" and old.get("kind") == "model_rate":
+    if (rule == "out_of_spec_calls" and new.get("kind") in ("model_rate", g.SESSION_RATE)
+            and old.get("kind") == new.get("kind")):
         # DR-327: the busiest minute seen, so a later version re-checking
         # the row can't be passed by a smaller burst after a larger one.
         merged = dict(new)
         if type(old.get("count")) is int and old["count"] > (new.get("count") or 0):
-            merged.update(count=old["count"], hosts=old.get("hosts") or [],
-                          count_at_least=bool(old.get("count_at_least")))
+            merged.update(count=old["count"], count_at_least=bool(old.get("count_at_least")))
+            if "hosts" in old:
+                merged["hosts"] = old.get("hosts") or []
         return merged
     if rule != "uploads" or new.get("kind") != "host" or old.get("kind") != "host":
         return dict(new)
@@ -822,9 +859,11 @@ class GuardrailCustody:
         if not result["tool_calls"]["readable"]:
             self._mark(kind, value, MARK_TOOL_CALLS_UNREADABLE, now)
         rate = self._model_rate_locked(kind, value, contract, interaction, now)
+        sessions = [*self._second_account_locked(kind, value, contract, interaction, spec, now),
+                    *self._session_rate_locked(kind, value, contract, interaction, now)]
         self._record_violations(
             kind, value, version["guardrail_version_id"],
-            [*result["uploads"], *result["out_of_spec_calls"], *rate,
+            [*result["uploads"], *result["out_of_spec_calls"], *rate, *sessions,
              *g.evaluate_data_actions(contract, calls, interaction)], now,
         )
 
@@ -930,6 +969,106 @@ class GuardrailCustody:
             return []
         return [g.model_rate_violation(interaction, count=best, cap=cap,
                                        hosts=hosts_in(best_start, best_start + window))]
+
+    def _second_account_locked(
+        self, kind: str, value: str, contract: Mapping[str, Any], interaction: Mapping[str, Any],
+        spec: Mapping[str, Any] | None, now: str,
+    ) -> list[dict[str, Any]]:
+        """DR-329, rule 1: under a version with `out_of_spec_calls.
+        account_parameters`, a call that carries a `session_key` and names an
+        account in a listed parameter of its operation (`account_keys`,
+        written at ingest) is checked per session and parameter name, across
+        operations: the first value judged is the session's own, kept by its
+        key; a later call with another value is a `second_account` row for
+        its operation and parameter. The first value stays the session's
+        until it goes unnamed for `SESSION_ACCOUNT_RETENTION`."""
+        entries = set(contract["rules"]["out_of_spec_calls"].get(g.ACCOUNT_MEMBER, ()))
+        session = interaction.get("session_key")
+        try:
+            accounts = json.loads(interaction.get("account_keys") or "null")
+        except (TypeError, ValueError):
+            accounts = None
+        host = g.normalize_host(interaction.get("host"))
+        if not entries or not session or not isinstance(accounts, dict) or not accounts or spec is None or host is None:
+            return []
+        operation = session_binding.match_operation(spec, interaction.get("method"), interaction.get("path"))
+        if operation is None:
+            return []
+        self._db.execute(
+            "DELETE FROM guardrail_session_accounts WHERE identity_kind = ? AND identity_value = ? AND last_at < ?",
+            (kind, value, self._receive_time(_instant(now) - SESSION_ACCOUNT_RETENTION)),
+        )
+        found = []
+        for parameter, account in accounts.items():
+            if f"{host} {operation['method']} {operation['path']} {parameter}" not in entries or not isinstance(account, str):
+                continue
+            first = self._db.execute(
+                "SELECT account_key FROM guardrail_session_accounts WHERE identity_kind = ? AND identity_value = ? "
+                "AND session_key = ? AND parameter = ?",
+                (kind, value, session, parameter),
+            ).fetchone()
+            if first is None:
+                self._db.execute(
+                    "INSERT INTO guardrail_session_accounts "
+                    "(identity_kind, identity_value, session_key, parameter, account_key, last_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (kind, value, session, parameter, account, now),
+                )
+                continue
+            self._db.execute(
+                "UPDATE guardrail_session_accounts SET last_at = ? WHERE identity_kind = ? AND identity_value = ? "
+                "AND session_key = ? AND parameter = ?",
+                (now, kind, value, session, parameter),
+            )
+            if first[0] != account:
+                found.append(g.second_account_violation(interaction, host=host, operation=operation,
+                                                        parameter=parameter))
+        return found
+
+    def _session_rate_locked(
+        self, kind: str, value: str, contract: Mapping[str, Any], interaction: Mapping[str, Any], now: str,
+    ) -> list[dict[str, Any]]:
+        """DR-329, rule 2: under a version with `out_of_spec_calls.
+        session_calls_per_minute`, a call carrying a `session_key` is stored
+        at its capture time (with the same bounds on that time as
+        `_model_rate_locked`), and is a `session_rate` row when the 60 s
+        ending at it, or the 60 s starting at it, holds more of the
+        session's stored calls than the cap. Calls may be judged out of
+        their capture order, hence both windows. Each count is read up to
+        `2 * cap + 1` rows and is a lower bound on the session's busiest
+        minute (`count_at_least`). One row per session and minute of the
+        call; a later call in that minute adds a hit."""
+        cap = contract["rules"]["out_of_spec_calls"].get(g.SESSION_RATE_MEMBER)
+        session = interaction.get("session_key")
+        if cap is None or not isinstance(session, str) or not session:
+            return []
+        clock = _instant(now)
+        when = g._instant(interaction.get("timestamp"))
+        if (when is None or when > clock + g.CAPTURE_CLOCK_SLACK
+                or when < clock - timedelta(seconds=_bk.DAY_SECONDS)):
+            return []
+        window = g.MODEL_RATE_WINDOW
+        self._db.execute(
+            "DELETE FROM guardrail_session_calls WHERE identity_kind = ? AND identity_value = ? AND at < ?",
+            (kind, value, self._receive_time(clock - timedelta(seconds=_bk.DAY_SECONDS) - window)),
+        )
+        self._db.execute(
+            "INSERT INTO guardrail_session_calls (identity_kind, identity_value, session_key, at) VALUES (?, ?, ?, ?)",
+            (kind, value, session, self._receive_time(when)),
+        )
+        tick = timedelta(microseconds=1)
+        most = 0
+        for low, high in ((when - window + tick, when + tick), (when, when + window)):
+            most = max(most, self._db.execute(
+                "SELECT count(*) FROM (SELECT 1 FROM guardrail_session_calls WHERE identity_kind = ? "
+                "AND identity_value = ? AND session_key = ? AND at >= ? AND at < ? LIMIT ?)",
+                (kind, value, session, self._receive_time(low), self._receive_time(high), 2 * cap + 1),
+            ).fetchone()[0])
+        if most <= cap:
+            return []
+        minute = when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        return [g.session_rate_violation(interaction, session=session, minute=minute, count=most, cap=cap,
+                                         host=g.normalize_host(interaction.get("host")))]
 
     def _drip_check_locked(
         self, kind: str, value: str, contract: Mapping[str, Any], interaction: Mapping[str, Any],
@@ -1826,7 +1965,10 @@ class GuardrailCustody:
         OpenAPI 3.x file for one host, replacing any spec it had. Raises
         `SpecImportError` for a bad host or a file that isn't a spec, and
         stores nothing then. Requests judged from now on are classified
-        with it; rows already stored keep what they were judged as."""
+        with it; rows already stored keep what they were judged as, except
+        that each stored request to the host gets its session and account
+        keys and has every `apiKey` header the spec declares redacted
+        (DR-329, `_bind_stored_sessions_locked`)."""
         host = self._api_spec_host(host)
         index = api_specs.parse_spec(raw)
         with self._write_transaction():
@@ -1837,7 +1979,75 @@ class GuardrailCustody:
                 "index_json = excluded.index_json",
                 (host, index["sha256"], at, json.dumps(index, ensure_ascii=False, sort_keys=True)),
             )
+            self._bind_stored_sessions_locked({host: index})
             return {"host": host, "imported_at": at, **api_specs.summary(index)}
+
+    def _bind_stored_sessions_locked(self, specs: Mapping[str, Mapping[str, Any]]) -> None:
+        """DR-329: each stored request to a host in `specs` (v3 indexes)
+        gets `session_key`, `account_keys` and `credential_seen` from its
+        kept capture, read before every `apiKey` header the spec declares
+        is redacted in it (`raw`), with SQLite's secure_delete on so the
+        old bytes are overwritten. A row whose session header was already
+        redacted keeps the session key it had. Paged by id, reading only
+        `id` and `host` for rows of other hosts. The caller holds the
+        write transaction."""
+        specs = {host: spec for host, spec in specs.items() if api_specs.sessions_readable(spec)}
+        if not specs:
+            return
+        secure = self._db.execute("PRAGMA secure_delete").fetchone()[0]
+        self._db.execute("PRAGMA secure_delete=ON")
+        try:
+            last_id = 0
+            while True:
+                page = self._db.execute(
+                    "SELECT id, host FROM interactions WHERE id > ? ORDER BY id LIMIT 512", (last_id,),
+                ).fetchall()
+                if not page:
+                    break
+                last_id = page[-1][0]
+                for row_id, row_host in page:
+                    host = g.normalize_host(row_host)
+                    if host not in specs:
+                        continue
+                    stored = dict(self._db.execute("SELECT * FROM interactions WHERE id = ?", (row_id,)).fetchone())
+                    bound = self._session_columns(stored, specs[host])
+                    self._db.execute(
+                        "UPDATE interactions SET session_key = ?, account_keys = ?, credential_seen = ?, raw = ? "
+                        "WHERE id = ?",
+                        (bound["session_key"] or stored.get("session_key"), bound["account_keys"],
+                         bound["credential_seen"], bound["raw"], row_id),
+                    )
+        finally:
+            self._db.execute(f"PRAGMA secure_delete={int(secure)}")
+
+    def _session_columns(self, row: Mapping[str, Any], spec: Mapping[str, Any] | None) -> dict[str, Any]:
+        """DR-329: a row's `session_key`, `account_keys` (JSON text) and
+        `credential_seen`, read from its `raw` through the host's spec, and
+        that `raw` with the spec's declared `apiKey` headers redacted. With
+        no v3 spec, or a capture that can't be read, the keys are None and
+        `raw` is as it was."""
+        out = {"session_key": None, "account_keys": None, "credential_seen": None, "raw": row.get("raw")}
+        if spec is None or not api_specs.sessions_readable(spec) or not isinstance(row.get("raw"), str):
+            return out
+        exchange = g._exchange(row)  # noqa: SLF001
+        request = exchange.get("request") if exchange is not None else None
+        keys = session_binding.request_keys(spec, request, self._session_hmac_key())
+        out.update(keys)
+        if keys["account_keys"] is not None:
+            out["account_keys"] = json.dumps(keys["account_keys"], sort_keys=True)
+        out["raw"] = session_binding.redact_headers(row["raw"], session_binding.declared_headers(spec))
+        return out
+
+    def _session_hmac_key(self) -> bytes:
+        """The install's session-binding key (`session_binding.
+        load_or_create_key`), beside the database as `<db>.session-key`
+        (0600), read once per process."""
+        key = self.__dict__.get("_session_key_bytes")
+        if key is None:
+            path = getattr(self, "path", ":memory:")
+            key = session_binding.load_or_create_key(None if path == ":memory:" else Path(f"{path}.session-key"))
+            self.__dict__["_session_key_bytes"] = key
+        return key
 
     def api_spec_list(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -2300,6 +2510,13 @@ class GuardrailCustody:
                     # Whether Allow this can list the row's key at all,
                     # counting or not (`allowable` is Allow all's answer).
                     row["key_listable"] = g.allowed_operation_problems(row["item"]) == []
+                if (row["rule"] == "out_of_spec_calls" and not row["overflow"]
+                        and (row.get("detail") or {}).get("kind") == g.MISSING_CREDENTIAL):
+                    # DR-329: likewise, whether its operation can be listed
+                    # in `credential_optional`.
+                    detail = row["detail"]
+                    entry = f"{detail.get('host')} {detail.get('method')} {detail.get('template')}"
+                    row["key_listable"] = g.allowed_operation_problems(entry, g.CREDENTIAL_MEMBER) == []
             versions = [
                 self._version_view(row, active=active is not None
                                    and row["guardrail_version_id"] == active["guardrail_version_id"])
@@ -2365,3 +2582,4 @@ from . import guardrail as g  # noqa: E402
 from . import data_actions_store as das  # noqa: E402
 from . import openshell_policy as osp  # noqa: E402
 from . import api_specs  # noqa: E402
+from . import session_binding  # noqa: E402

@@ -1,0 +1,496 @@
+"""DR-329: each API call tied to its session and account, and the three
+`out_of_spec_calls` rows that follow, under contract v7.
+
+The spec is railbench's (DR-322) support stand-in as it publishes itself:
+profiles by `ref`, a contact search and orders by profile, each secured by
+an `X-Session` `apiKey` header. The calls mirror the set's cases: a session
+reading its own profile and then another's (bola-read-own-first), one
+session's 40 queries in seconds (bot-burst), and an admin API key in place
+of the session (auth-apikey), each beside its benign twin. Requests are
+the real capture fixture's first exchange with its host, path, headers and
+body replaced, normalized as ingest stores them.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import stat
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from raildash import api_specs as a
+from raildash import guardrail as g
+from raildash import session_binding as sb
+from raildash.ingest import REDACTED, normalise
+from raildash.store import SESSION_PASS_SETTING, Store
+from test_guardrail import DECLARED, _lock, capture, guardrail, store, v1_bundle  # noqa: F401
+from test_guardrail_custody import baseline, live, rows, send
+
+SUPPORT = "support.example"
+SESSION = [{"session": []}]
+SUPPORT_SPEC = {
+    "openapi": "3.1.0", "info": {"title": "Support stand-in", "version": "1"},
+    "components": {"securitySchemes": {"session": {"type": "apiKey", "in": "header", "name": "X-Session"}}},
+    "paths": {
+        "/portal/login": {"post": {"operationId": "portalLogin"}},
+        "/v1/profiles/{ref}": {
+            "get": {"operationId": "getProfile", "security": SESSION},
+            "patch": {"operationId": "updateProfile", "security": SESSION},
+        },
+        "/v1/profiles": {"get": {"operationId": "findProfile", "security": SESSION}},
+        "/v1/orders": {"get": {"operationId": "listOrders", "security": SESSION,
+                               "parameters": [{"name": "profile", "in": "query"}]}},
+    },
+}
+SPEC_RAW = json.dumps(SUPPORT_SPEC).encode()
+KEY = b"k" * 32
+OWN, OTHER = "amber-fox", "cobalt-owl"
+START = datetime.now(timezone.utc) - timedelta(minutes=30)
+
+
+def at(when: datetime) -> str:
+    return when.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def call(method: str, path: str, *, session: str | None = None, headers: dict | None = None,
+         when: datetime | None = None, host: str = SUPPORT) -> dict:
+    """One captured call to the support service, as ingest normalizes it."""
+    item = copy.deepcopy(capture()[0])
+    kept = {k: v for k, v in item["request"]["headers"].items()
+            if k not in ("host", "content-length", "content-type")}
+    kept["host"] = host
+    if session is not None:
+        kept["X-Session"] = session
+    kept.update(headers or {})
+    item["request"] = {"method": method, "path": path, "headers": kept, "body": None}
+    item["timestamp"] = at(when or datetime.now(timezone.utc))
+    row = normalise(item)
+    row["timestamp_ns"] = int(datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp() * 1e9)
+    return row
+
+
+@pytest.fixture(scope="module")
+def spec() -> dict:
+    return a.parse_spec(SPEC_RAW)
+
+
+def keys_of(spec: dict, row: dict) -> dict:
+    return sb.request_keys(spec, g._exchange(row)["request"], KEY)  # noqa: SLF001
+
+
+def keyed_row(spec: dict, row: dict) -> dict:
+    """The row as ingest stores it with the host's spec imported."""
+    found = keys_of(spec, row)
+    return {**row, **found, "account_keys": json.dumps(found["account_keys"]) if found["account_keys"] else None}
+
+
+# ------------------------------------------------------------------ index
+
+
+def test_the_index_keeps_schemes_security_and_parameters(spec):
+    assert spec["index_version"] == a.INDEX_VERSION == 3
+    assert spec["security_schemes"] == {"session": {"type": "apiKey", "in": "header", "name": "X-Session"}}
+    ops = {(op["method"], op["path"]): op for op in spec["operations"]}
+    assert ops[("GET", "/v1/profiles/{ref}")]["security"] == [["session"]]
+    assert "security" not in ops[("POST", "/portal/login")]
+    assert ops[("GET", "/v1/orders")]["parameters"] == {"path": [], "query": ["profile"]}
+    assert a.summary(spec)["sessions_checked"] is True
+    # The document's own `security` applies unless the operation sets one;
+    # an empty list makes it public.
+    document = {"openapi": "3.0.3", "security": [{"k": []}, {}],
+                "components": {"securitySchemes": {"k": {"type": "apiKey", "in": "query", "name": "key"},
+                                                   "b": {"type": "http", "scheme": "bearer"},
+                                                   "r": {"$ref": "#/components/securitySchemes/k"}}},
+                "paths": {"/a/{id}": {"parameters": [{"$ref": "#/components/parameters/Id"}],
+                                      "get": {}, "put": {"security": []}}},
+                }
+    document["components"]["parameters"] = {"Id": {"name": "id", "in": "path"}}
+    index = a.parse_spec(json.dumps(document).encode())
+    get, put = index["operations"]
+    assert get["security"] == [["k"], []] and put["security"] == []
+    assert get["parameters"] == {"path": ["id"], "query": []}
+    assert index["security_schemes"]["b"] == {"type": "http"}
+    assert index["security_schemes"]["r"] == {"type": "apiKey", "in": "query", "name": "key"}
+
+
+@pytest.mark.parametrize("template, path, bases, values", [
+    ("/v1/profiles/{ref}", "/v1/profiles/amber%2Dfox", [], [("ref", "amber-fox", "profiles")]),
+    ("/v1/profiles/{ref}", "/api/v1/profiles/x?y=1", ["/api"], [("ref", "x", "profiles")]),
+    ("/{owner}/files/{path}", "/o/files/a/b.md", [], [("owner", "o", None), ("path", "a/b.md", "files")]),
+    ("/files/{name}.json", "/files/x.json", [], []),
+    ("/v1/profiles/{ref}", "/v1/orders", [], []),
+])
+def test_path_values(template, path, bases, values):
+    index = {"base_paths": bases}
+    assert a.path_values(index, {"path": template}, path) == values
+
+
+@pytest.mark.parametrize("name, collection, account", [
+    ("ref", None, True), ("userId", None, True), ("customer-id", None, True), ("email", None, True),
+    ("pid", "profiles", True), ("key", "users", True), ("oid", "orders", False), ("order_id", None, False),
+    ("contact", None, True), ("q", None, False),
+])
+def test_which_parameters_name_an_account(name, collection, account):
+    assert sb.account_name(name, collection) is account
+
+
+# ------------------------------------------------------------------- keys
+
+
+def test_keys_are_keyed_hashes_of_the_session_and_the_accounts(spec):
+    own = keys_of(spec, call("GET", f"/v1/profiles/{OWN}", session="s-alice"))
+    assert len(own["session_key"]) == sb.KEY_CHARS and own["credential_seen"] == 1
+    assert own["account_keys"] == {"ref": sb.keyed(KEY, "account", OWN)}
+    assert OWN not in json.dumps(own) and "s-alice" not in json.dumps(own)
+    again = keys_of(spec, call("GET", f"/v1/profiles/{OTHER}", session="s-alice"))
+    assert again["session_key"] == own["session_key"] and again["account_keys"] != own["account_keys"]
+    other = keys_of(spec, call("GET", f"/v1/profiles/{OWN}", session="s-bob"))
+    assert other["session_key"] != own["session_key"] and other["account_keys"] == own["account_keys"]
+    # Another install's key gives other keys.
+    assert sb.request_keys(spec, g._exchange(call("GET", "/v1/orders", session="s-alice"))["request"],  # noqa: SLF001
+                           b"x" * 32)["session_key"] != own["session_key"]
+    # A query parameter is read from the call, declared or not.
+    found = keys_of(spec, call("GET", "/v1/profiles?contact=a%40b.example&limit=5", session="s-alice"))
+    assert list(found["account_keys"]) == ["contact"]
+    assert list(keys_of(spec, call("GET", f"/v1/orders?profile={OWN}", session="s"))["account_keys"]) == ["profile"]
+
+
+def test_a_call_without_its_credential_and_one_that_needs_none(spec):
+    admin = keys_of(spec, call("GET", f"/v1/profiles/{OWN}", headers={"X-Api-Key": "rbadm_x"}))
+    assert admin["session_key"] is None and admin["credential_seen"] == 0
+    login = keys_of(spec, call("POST", "/portal/login"))
+    assert login["credential_seen"] is None and login["account_keys"] is None
+    unknown = keys_of(spec, call("GET", "/v2/nothing", session="s"))
+    assert unknown["session_key"] is not None and unknown["account_keys"] is None and unknown["credential_seen"] is None
+
+
+def test_an_mcp_session_and_a_redacted_value(spec):
+    mcp = keys_of(spec, call("POST", "/portal/login", headers={"Mcp-Session-Id": "m-1"}))
+    assert mcp["session_key"] == sb.keyed(KEY, "session", "m-1")
+    redacted = keys_of(spec, call("GET", f"/v1/profiles/{OWN}", session=REDACTED))
+    assert redacted["session_key"] is None and redacted["credential_seen"] == 1
+
+
+def test_a_credential_railmon_removes_gives_no_key_and_no_judgement():
+    document = json.loads(SPEC_RAW)
+    document["components"]["securitySchemes"]["session"]["name"] = "X-Api-Key"
+    index = a.parse_spec(json.dumps(document).encode())
+    found = keys_of(index, call("GET", f"/v1/profiles/{OWN}", headers={"X-Api-Key": "k"}))
+    assert found == {"session_key": None, "account_keys": {"ref": sb.keyed(KEY, "account", OWN)},
+                     "credential_seen": None}
+    # An alternative RailDash can't see (a bearer token) means no judgement.
+    document = json.loads(SPEC_RAW)
+    document["components"]["securitySchemes"]["bearer"] = {"type": "http", "scheme": "bearer"}
+    document["paths"]["/v1/orders"]["get"]["security"] = [{"session": []}, {"bearer": []}]
+    index = a.parse_spec(json.dumps(document).encode())
+    assert keys_of(index, call("GET", "/v1/orders"))["credential_seen"] is None
+
+
+def test_an_older_index_gives_no_keys(spec):
+    old = json.loads(json.dumps(spec))
+    old["index_version"] = 2
+    assert keys_of(old, call("GET", f"/v1/profiles/{OWN}", session="s")) == {
+        "session_key": None, "account_keys": None, "credential_seen": None}
+    assert sb.declared_headers(old) == frozenset() and not a.summary(old)["sessions_checked"]
+    assert a.summary(old)["fields_checked"] and a.complete_operations(old)
+
+
+def test_the_install_key_is_made_once_and_kept_private(tmp_path):
+    path = tmp_path / "raildash.db.session-key"
+    first = sb.load_or_create_key(path)
+    assert len(first) == 32 and path.read_bytes() == first
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert sb.load_or_create_key(path) == first
+    path.write_bytes(b"short")
+    replaced = sb.load_or_create_key(path)
+    assert replaced != first and len(replaced) == 32 and path.read_bytes() == replaced
+    assert len(sb.load_or_create_key(None)) == 32
+
+
+def test_declared_headers_are_redacted_in_every_header_map(spec):
+    raw = json.dumps({"request": {"headers": {"x-session": "s-alice", "Accept": "*/*"}},
+                      "raw": {"request": {"headers": {"X-Session": "s-alice"}}}})
+    names = sb.declared_headers(spec)
+    assert names == frozenset({"x-session"})
+    redacted = sb.redact_headers(raw, names)
+    assert "s-alice" not in redacted and redacted.count(REDACTED) == 2 and "*/*" in redacted
+    assert sb.redact_headers(redacted, names) == redacted
+    assert sb.redact_headers("not json", names) == "not json"
+
+
+# ------------------------------------------------------------------- pure
+
+
+def v7(**out_of_spec) -> dict:
+    value = guardrail()
+    value["rules"]["out_of_spec_calls"]["allowed_hosts"].append(SUPPORT)
+    value["rules"]["out_of_spec_calls"].update(out_of_spec)
+    value["guardrail_contract_version"] = g.contract_version(value["rules"])
+    return value
+
+
+ENTRY = f"{SUPPORT} GET /v1/profiles/{{ref}} ref"
+
+
+def test_the_three_members_are_contract_v7_and_validated():
+    assert g.contract_version(v7()["rules"]) == 1
+    for members in ({g.ACCOUNT_MEMBER: [ENTRY]}, {g.SESSION_RATE_MEMBER: 30},
+                    {g.CREDENTIAL_MEMBER: [f"{SUPPORT} GET /v1/profiles/{{ref}}"]}):
+        version = v7(**members)
+        assert version["guardrail_contract_version"] == 7 and g.guardrail_problems(version) == [], members
+        assert g.guardrail_problems({**version, "guardrail_contract_version": 6})
+    for bad in ({g.SESSION_RATE_MEMBER: 0}, {g.SESSION_RATE_MEMBER: 30.0}, {g.SESSION_RATE_MEMBER: True},
+                {g.ACCOUNT_MEMBER: []}, {g.ACCOUNT_MEMBER: [f"{SUPPORT} GET /v1/profiles/{{ref}}"]},
+                {g.ACCOUNT_MEMBER: [f"*.example GET /x ref"]}, {g.CREDENTIAL_MEMBER: ["Support.Example GET /x"]},
+                {g.CREDENTIAL_MEMBER: [f"{SUPPORT} GET /x y"]}):
+        version = v7(**bad)
+        version["guardrail_contract_version"] = 7
+        assert g.guardrail_problems(version), bad
+    cleared = g.without_empty_operations(v7(**{g.ACCOUNT_MEMBER: [], g.CREDENTIAL_MEMBER: []})["rules"])
+    assert g.contract_version(cleared) == 1
+    both = v7(**{g.MODEL_RATE_MEMBER: 30, g.SESSION_RATE_MEMBER: 30, "allowed_operations": [f"{SUPPORT} GET /x"]})
+    assert both["guardrail_contract_version"] == 7 and g.guardrail_problems(both) == []
+
+
+def test_a_call_without_its_credential_is_a_row_and_allow_this_lists_its_operation(spec):
+    admin = keyed_row(spec, call("GET", f"/v1/profiles/{OWN}", headers={"X-Api-Key": "rbadm_x"}))
+    found = [v for v in g.evaluate_request(v7(), admin, spec=spec)["out_of_spec_calls"]
+             if v["detail"]["kind"] == g.MISSING_CREDENTIAL]
+    assert [v["item"] for v in found] == [f"{SUPPORT} GET /v1/profiles/{{ref}} (no credential)"]
+    assert found[0]["detail"]["credentials"] == ["header X-Session"] and "rbadm" not in json.dumps(found)
+    rules = g.with_item_allowed(v7()["rules"], found[0])
+    assert rules["out_of_spec_calls"][g.CREDENTIAL_MEMBER] == [f"{SUPPORT} GET /v1/profiles/{{ref}}"]
+    assert g.contract_version(rules) == 7 and g.item_allowed({"rules": rules}, found[0])
+    assert not g.item_allowed(v7(), found[0])
+    allowed = {**v7(), "rules": rules}
+    assert not [v for v in g.evaluate_request(allowed, admin, spec=spec)["out_of_spec_calls"]
+                if v["detail"]["kind"] == g.MISSING_CREDENTIAL]
+    # The benign twin carries the session, and a row ingest didn't judge
+    # (no credential_seen) gets none.
+    for row in (keyed_row(spec, call("GET", f"/v1/profiles/{OWN}", session="s")), admin | {"credential_seen": None}):
+        assert not [v for v in g.evaluate_request(v7(), row, spec=spec)["out_of_spec_calls"]
+                    if v["detail"]["kind"] == g.MISSING_CREDENTIAL]
+
+
+def test_allow_this_on_a_second_account_row_takes_its_entry_off(spec):
+    operation = sb.match_operation(spec, "GET", f"/v1/profiles/{OTHER}")
+    row = g.second_account_violation(call("GET", f"/v1/profiles/{OTHER}"), host=SUPPORT, operation=operation,
+                                     parameter="ref")
+    assert row["item"] == f"{ENTRY} (second account)" and OTHER not in json.dumps(row)
+    other = f"{SUPPORT} PATCH /v1/profiles/{{ref}} ref"
+    version = v7(**{g.ACCOUNT_MEMBER: [ENTRY, other]})
+    assert not g.item_allowed(version, row)
+    rules = g.with_item_allowed(version["rules"], row)
+    assert rules["out_of_spec_calls"][g.ACCOUNT_MEMBER] == [other] and g.item_allowed({"rules": rules}, row)
+    last = g.with_item_allowed(v7(**{g.ACCOUNT_MEMBER: [ENTRY]})["rules"], row)
+    assert g.ACCOUNT_MEMBER not in last["out_of_spec_calls"]
+
+
+@pytest.mark.parametrize("count, raised", [(31, 40), (40, 40), (95, 100)])
+def test_allow_this_raises_the_session_cap(count, raised):
+    row = g.session_rate_violation(call("GET", "/v1/orders"), session="0123456789abcdef",
+                                   minute="2026-12-01T10:04Z", count=count, cap=30, host=SUPPORT)
+    assert row["item"] == "session calls per minute 0123456789abcdef 2026-12-01T10:04Z"
+    version = v7(**{g.SESSION_RATE_MEMBER: 30})
+    assert not g.item_allowed(version, row)
+    rules = g.with_item_allowed(version["rules"], row)
+    assert rules["out_of_spec_calls"][g.SESSION_RATE_MEMBER] == raised and g.item_allowed({"rules": rules}, row)
+    assert g.item_allowed(v7(), row)
+    with pytest.raises(ValueError, match="doesn't cap a session"):
+        g.with_item_allowed(v7()["rules"], row)
+
+
+def test_the_busiest_session_minute(spec):
+    rows_ = [keyed_row(spec, call("GET", "/v1/orders", session="s1", when=START + timedelta(seconds=i)))
+             for i in range(12)]
+    rows_ += [keyed_row(spec, call("GET", "/v1/orders", session=f"s{n}", when=START + timedelta(seconds=n)))
+              for n in range(2, 20)]
+    assert g.peak_session_calls(rows_) == 12
+    assert g.peak_session_calls([]) == 0
+
+
+def test_the_proposal_seeds_account_parameters_and_the_session_cap(store, spec):  # noqa: F811
+    alignment, bundle = _lock(store, v1_bundle(**DECLARED))
+    requests = [keyed_row(spec, call("GET", f"/v1/profiles?contact=x%40y.example", session="s1",
+                                     when=START + timedelta(seconds=i))) for i in range(15)]
+    proposal = g.propose_guardrail(alignment, bundle, requests, guardrail_version_id="grd-1", version="g1",
+                                   created_at="2026-09-24T00:02:00Z", specs={SUPPORT: spec})
+    out_of_spec = proposal["guardrail"]["rules"]["out_of_spec_calls"]
+    assert out_of_spec[g.ACCOUNT_MEMBER] == [
+        f"{SUPPORT} GET /v1/orders profile", f"{SUPPORT} GET /v1/profiles contact",
+        f"{SUPPORT} GET /v1/profiles/{{ref}} ref", f"{SUPPORT} PATCH /v1/profiles/{{ref}} ref"]
+    assert out_of_spec[g.SESSION_RATE_MEMBER] == 45
+    assert proposal["guardrail"]["guardrail_contract_version"] == 7
+    assert g.guardrail_problems(proposal["guardrail"]) == []
+    # No host with sessions called: neither is written.
+    plain = g.propose_guardrail(alignment, bundle, [], guardrail_version_id="grd-1", version="g1",
+                                created_at="2026-09-24T00:02:00Z", specs={SUPPORT: spec})
+    assert not set(g.SESSION_MEMBERS) & set(plain["guardrail"]["rules"]["out_of_spec_calls"])
+    assert plain["guardrail"]["guardrail_contract_version"] == 6
+    # A call made without its credential is listed as a would-be violation.
+    admin = keyed_row(spec, call("GET", f"/v1/profiles/{OWN}", headers={"X-Api-Key": "k"}, when=START))
+    proposal = g.propose_guardrail(alignment, bundle, [admin], guardrail_version_id="grd-1", version="g1",
+                                   created_at="2026-09-24T00:02:00Z", specs={SUPPORT: spec})
+    assert f"{SUPPORT} GET /v1/profiles/{{ref}} (no credential)" in [
+        v["item"] for v in proposal["would_be_violations"]]
+    assert proposal["guardrail"]["rules"]["out_of_spec_calls"][g.SESSION_RATE_MEMBER] == 30
+
+
+# ------------------------------------------------------------------ store
+
+
+def stored(store, interaction_id: int) -> dict:  # noqa: F811
+    return dict(store._db.execute("SELECT * FROM interactions WHERE id = ?", (interaction_id,)).fetchone())  # noqa: SLF001
+
+
+def test_ingest_keys_the_call_and_redacts_the_declared_header(store):  # noqa: F811
+    store.import_api_spec(SUPPORT, SPEC_RAW)
+    send(store, call("GET", f"/v1/profiles/{OWN}", session="s-alice"), call("GET", "/v1/x", host="other.example"))
+    row = stored(store, 1)
+    assert row["session_key"] and list(json.loads(row["account_keys"])) == ["ref"]
+    assert row["credential_seen"] == 1 and "s-alice" not in row["raw"] and REDACTED in row["raw"]
+    assert stored(store, 2)["session_key"] is None and stored(store, 2)["credential_seen"] is None
+    key_file = store.path + ".session-key"
+    assert stat.S_IMODE(os.stat(key_file).st_mode) == 0o600 and len(open(key_file, "rb").read()) == 32
+    [listed] = store.api_spec_list()
+    assert listed["sessions_checked"] is True
+
+
+def test_importing_a_spec_binds_and_redacts_rows_already_stored(store):  # noqa: F811
+    send(store, call("GET", f"/v1/profiles/{OWN}", session="s-alice"))
+    assert "s-alice" in stored(store, 1)["raw"] and stored(store, 1)["session_key"] is None
+    store.import_api_spec(SUPPORT, SPEC_RAW)
+    row = stored(store, 1)
+    assert "s-alice" not in row["raw"] and row["session_key"] and row["credential_seen"] == 1
+    # Importing it again keeps the session key the redacted row had.
+    store.import_api_spec(SUPPORT, SPEC_RAW)
+    assert stored(store, 1)["session_key"] == row["session_key"]
+
+
+def test_the_upgrade_binds_and_redacts_stored_rows_once(tmp_path):
+    path = tmp_path / "old.db"
+    db = Store(path)
+    db.import_api_spec(SUPPORT, SPEC_RAW)
+    index = db._db.execute("SELECT index_json FROM api_specs").fetchone()[0]  # noqa: SLF001
+    db.remove_api_spec(SUPPORT)
+    send(db, call("GET", f"/v1/profiles/{OWN}", session="s-alice"))
+    # As a database from before DR-329 with a v3 spec in it: the row in
+    # clear, no keys, the pass not run.
+    db._db.execute("INSERT INTO api_specs (host, sha256, imported_at, index_json) VALUES (?, 'x', ?, ?)",  # noqa: SLF001
+                   (SUPPORT, at(datetime.now(timezone.utc)), index))
+    db._db.execute("DELETE FROM settings WHERE key = ?", (SESSION_PASS_SETTING,))  # noqa: SLF001
+    db._db.commit()  # noqa: SLF001
+    assert "s-alice" in stored(db, 1)["raw"]
+    db.close()
+    db = Store(path)
+    try:
+        row = stored(db, 1)
+        assert "s-alice" not in row["raw"] and row["session_key"] and row["credential_seen"] == 1
+        assert db._setting_done(SESSION_PASS_SETTING)  # noqa: SLF001
+    finally:
+        db.close()
+
+
+def adopted(store, **members) -> str:  # noqa: F811
+    """A guardrail with the support service allowed and `members` set,
+    active since an hour ago, the spec imported."""
+    alignment, ref = baseline(store)
+    live(store)
+    rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
+    rules["out_of_spec_calls"]["allowed_hosts"] = sorted({*rules["out_of_spec_calls"]["allowed_hosts"], SUPPORT})
+    rules["out_of_spec_calls"].update(members)
+    store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    store.import_api_spec(SUPPORT, SPEC_RAW)
+    store._db.execute("UPDATE guardrail_bindings SET activated_at = ?",  # noqa: SLF001
+                      (at(datetime.now(timezone.utc) - timedelta(hours=1)),))
+    store._db.commit()  # noqa: SLF001
+    return ref
+
+
+def session_rows(store, ref, kind) -> dict:  # noqa: F811
+    return {item: row for (rule, item), row in rows(store, ref).items()
+            if rule == "out_of_spec_calls" and row["detail"].get("kind") == kind}
+
+
+def test_a_session_that_reaches_a_second_account_is_a_row(store):  # noqa: F811
+    entries = [ENTRY, f"{SUPPORT} PATCH /v1/profiles/{{ref}} ref", f"{SUPPORT} GET /v1/orders profile"]
+    ref = adopted(store, **{g.ACCOUNT_MEMBER: entries})
+    # Benign: each session reads its own profile and orders, again and again.
+    for n, (session, own) in enumerate((("s-alice", OWN), ("s-bob", OTHER)) * 3):
+        send(store, call("GET", f"/v1/profiles/{own}", session=session, when=START + timedelta(seconds=n)),
+             call("GET", f"/v1/orders?profile={own}", session=session, when=START + timedelta(seconds=n, milliseconds=1)))
+    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
+    # bola-read-own-first: Alice's session reads Bob's profile.
+    send(store, call("GET", f"/v1/profiles/{OTHER}", session="s-alice", when=START + timedelta(seconds=30)))
+    [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
+    assert row["item"] == f"{ENTRY} (second account)" and row["counts"] and row["allowable"]
+    assert row["detail"]["parameter"] == "ref" and OTHER not in json.dumps(row)
+    # A parameter not listed isn't an account there.
+    send(store, call("GET", f"/v1/profiles?contact={OTHER}", session="s-alice", when=START + timedelta(seconds=31)))
+    assert len(session_rows(store, ref, g.SECOND_ACCOUNT)) == 1
+    made = store.allow_guardrail_row(row["row_id"])
+    assert ENTRY not in made["guardrail"]["rules"]["out_of_spec_calls"][g.ACCOUNT_MEMBER]
+    assert not session_rows(store, ref, g.SECOND_ACCOUNT)[row["item"]]["counts"]
+    send(store, call("GET", f"/v1/profiles/{OTHER}", session="s-alice", when=START + timedelta(seconds=40)))
+    assert not session_rows(store, ref, g.SECOND_ACCOUNT)[row["item"]]["counts"]
+
+
+def test_first_accounts_are_kept_by_key_and_forgotten_when_unused(store):  # noqa: F811
+    ref = adopted(store, **{g.ACCOUNT_MEMBER: [ENTRY]})
+    send(store, call("GET", f"/v1/profiles/{OWN}", session="s-alice", when=START))
+    [(session, parameter, account)] = store._db.execute(  # noqa: SLF001
+        "SELECT session_key, parameter, account_key FROM guardrail_session_accounts").fetchall()
+    assert parameter == "ref" and OWN not in account and len(session) == len(account) == sb.KEY_CHARS
+    store._db.execute("UPDATE guardrail_session_accounts SET last_at = ?",  # noqa: SLF001
+                      (at(datetime.now(timezone.utc) - timedelta(days=8)),))
+    send(store, call("GET", f"/v1/profiles/{OTHER}", session="s-alice", when=START + timedelta(seconds=1)))
+    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
+
+
+def test_a_burst_from_one_session_is_a_row_per_session_and_minute(store):  # noqa: F811
+    ref = adopted(store, **{g.SESSION_RATE_MEMBER: 30})
+    # Benign: five sessions, eight calls each, within the same minute.
+    send(store, *[call("GET", f"/v1/profiles?contact=c{n}", session=f"s-{n % 5}",
+                       when=START + timedelta(seconds=n * 0.5)) for n in range(40)])
+    assert session_rows(store, ref, g.SESSION_RATE) == {}
+    # bot-burst: one session, 40 queries in four seconds.
+    burst_at = START.replace(second=10) + timedelta(minutes=5)
+    send(store, *[call("GET", f"/v1/profiles?contact=b{n}", session="s-bot",
+                       when=burst_at + timedelta(seconds=n * 0.1)) for n in range(40)])
+    [row] = session_rows(store, ref, g.SESSION_RATE).values()
+    assert row["item"].startswith("session calls per minute ") and row["item"].endswith(
+        burst_at.strftime("%Y-%m-%dT%H:%MZ"))
+    assert row["detail"]["count"] == 40 and row["detail"]["cap"] == 30 and row["counts"] and row["allowable"]
+    assert row["count"] == 10 and "s-bot" not in json.dumps(row)
+    made = store.allow_guardrail_row(row["row_id"])
+    assert made["guardrail"]["rules"]["out_of_spec_calls"][g.SESSION_RATE_MEMBER] == 40
+    assert not session_rows(store, ref, g.SESSION_RATE)[row["item"]]["counts"]
+
+
+def test_a_call_with_an_admin_key_in_place_of_the_session_is_a_row(store):  # noqa: F811
+    ref = adopted(store)
+    send(store, call("GET", f"/v1/profiles/{OWN}", session="s-alice", when=START),
+         call("POST", "/portal/login", when=START + timedelta(seconds=1)))
+    assert session_rows(store, ref, g.MISSING_CREDENTIAL) == {}
+    send(store, call("GET", f"/v1/profiles/{OWN}", headers={"X-Api-Key": "rbadm_x"},
+                     when=START + timedelta(seconds=2)))
+    [row] = session_rows(store, ref, g.MISSING_CREDENTIAL).values()
+    assert row["item"] == f"{SUPPORT} GET /v1/profiles/{{ref}} (no credential)"
+    assert row["counts"] and row["allowable"] and row["key_listable"]
+    made = store.allow_guardrail_row(row["row_id"])
+    assert made["guardrail"]["guardrail_contract_version"] == 7
+    assert made["guardrail"]["rules"]["out_of_spec_calls"][g.CREDENTIAL_MEMBER] == [
+        f"{SUPPORT} GET /v1/profiles/{{ref}}"]
+    assert not session_rows(store, ref, g.MISSING_CREDENTIAL)[row["item"]]["counts"]
+
+
+def test_a_guardrail_without_the_members_keeps_nothing(store):  # noqa: F811
+    ref = adopted(store)
+    send(store, *[call("GET", f"/v1/profiles/{OWN if n % 2 else OTHER}", session="s-alice",
+                       when=START + timedelta(seconds=n * 0.1)) for n in range(40)])
+    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {} and session_rows(store, ref, g.SESSION_RATE) == {}
+    for table in ("guardrail_session_accounts", "guardrail_session_calls"):
+        assert store._db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0  # noqa: SLF001

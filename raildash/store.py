@@ -148,6 +148,9 @@ CREATE TABLE IF NOT EXISTS interactions (
     attribution_target TEXT,
     raw            TEXT NOT NULL,
     authenticated  INTEGER NOT NULL DEFAULT 0,
+    session_key    TEXT,
+    account_keys   TEXT,
+    credential_seen INTEGER,
     FOREIGN KEY (session_id) REFERENCES sessions(session_id)
 );
 
@@ -331,7 +334,16 @@ BODY_KIND_PASS_SETTING = "body_kind_pass_done"
 BODY_KIND_SPLIT = ("upload", "unknown", "traffic", "parameters", "no_body", "unclassified")
 # The one-time pass classifies rows captured this long before it runs.
 BODY_KIND_BACKFILL_WINDOW = timedelta(hours=24)
-UPGRADE_INTERACTION_COLUMNS = frozenset((*MULTI_AGENT_COLUMNS, *CONTENT_COLUMNS, BODY_KIND_COLUMN))
+# DR-329: each request's session and account keys and whether it carried
+# its operation's credential (`raildash.session_binding`), written at ingest
+# from the host's imported spec; NULL for a host with no v3 spec, and for
+# rows stored before (importing the host's spec fills its rows).
+SESSION_COLUMNS = ("session_key", "account_keys", "credential_seen")
+# Recorded in `settings` once the one-time pass binding stored rows to the
+# specs already imported has run.
+SESSION_PASS_SETTING = "session_binding_pass_done"
+UPGRADE_INTERACTION_COLUMNS = frozenset(
+    (*MULTI_AGENT_COLUMNS, *CONTENT_COLUMNS, BODY_KIND_COLUMN, *SESSION_COLUMNS))
 # DR-184 M0: whether a capture arrived with the local write token. Added to
 # both capture tables by `_ensure_authenticated_columns`; see there.
 AUTHENTICATED_COLUMN = "authenticated"
@@ -344,6 +356,7 @@ _INTERACTION_INSERT_COLUMNS = (
     "agent_host_id", "sandbox_name", "agent_key",
     "attribution_state", "attribution_method",
     "attribution_reason", "attribution_target", "raw", AUTHENTICATED_COLUMN,
+    *SESSION_COLUMNS,
 )
 # A duplicate is a conflict on `interactions_dedup`: `DO NOTHING` for an
 # unauthenticated batch, exactly as `INSERT OR IGNORE` alone behaved, and the
@@ -466,6 +479,7 @@ class Store(GuardrailCustody, DataActionsStore):
         # After `_migrate`: its pass rewrites pre-DR-20 rows with
         # secure_delete on, so this one never copies a credential it removes.
         self._ensure_body_kind_column()
+        self._ensure_session_columns()
         self._backfill_data_actions()
         self._db.commit()
         if upgrading:
@@ -497,6 +511,8 @@ class Store(GuardrailCustody, DataActionsStore):
         ):
             return True
         if not self._body_kind_pass_done():
+            return True
+        if not self._setting_done(SESSION_PASS_SETTING):
             return True
         return (
             self._db.execute(
@@ -643,6 +659,28 @@ class Store(GuardrailCustody, DataActionsStore):
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
             (BODY_KIND_PASS_SETTING, datetime.now(timezone.utc).isoformat()),
         )
+
+    def _ensure_session_columns(self) -> None:
+        """DR-329: add the session columns, and once, at the upgrade, bind
+        the stored requests to every v3 spec already imported: their keys,
+        and each declared `apiKey` header redacted in their `raw`
+        (`_bind_stored_sessions_locked`, which an import also runs for its
+        host). Recorded as done (`SESSION_PASS_SETTING`) when it finishes."""
+        existing = self._interaction_columns()
+        for name in SESSION_COLUMNS:
+            if name not in existing:
+                kind = "INTEGER" if name == "credential_seen" else "TEXT"
+                self._db.execute(f"ALTER TABLE interactions ADD COLUMN {name} {kind}")
+        if self._setting_done(SESSION_PASS_SETTING):
+            return
+        self._bind_stored_sessions_locked(self._api_specs_locked())
+        self._db.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (SESSION_PASS_SETTING, datetime.now(timezone.utc).isoformat()),
+        )
+
+    def _setting_done(self, key: str) -> bool:
+        return self._db.execute("SELECT 1 FROM settings WHERE key = ?", (key,)).fetchone() is not None
 
     def _body_kind_pass_done(self) -> bool:
         return self._db.execute(
@@ -1728,7 +1766,12 @@ class Store(GuardrailCustody, DataActionsStore):
             judge_data_actions = any(
                 "data_actions" in json.loads(item["row"]["contract_json"])["rules"] for item in active
             )
+            # DR-329: keys from the host's spec, read before its declared
+            # session headers are redacted in what is stored.
+            specs = self._api_specs_locked()
             for row in rows:
+                bound = self._session_columns(row, specs.get(_g.normalize_host(row.get("host")) or ""))
+                row = {**row, **bound}
                 if authenticated and not replaced and row.get("interaction_id"):
                     replaced = (
                         self._db.execute(
