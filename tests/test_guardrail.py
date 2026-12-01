@@ -930,6 +930,7 @@ def test_a_proposal_from_answered_declarations(store):
         "allowed_mcp_servers": ["ex_ample", "example"],
         "seeded_from_declared": {"hosts": ["api.openai.com", "mcp.example.com"],
                                  "mcp_servers": ["ex_ample", "example"]},
+        "model_calls_per_minute": g.MODEL_RATE_FLOOR,  # the window's few model calls, x3, under the floor
     }
     assert [(v["rule"], v["item"], v["evidence_class"]) for v in proposal["would_be_violations"]] == [
         ("service_ports", "tcp/127.0.0.1/8443", "observed"),

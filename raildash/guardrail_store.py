@@ -223,6 +223,18 @@ CREATE INDEX IF NOT EXISTS guardrail_parameters_bytes_window
 CREATE INDEX IF NOT EXISTS guardrail_parameters_bytes_age
     ON guardrail_parameters_bytes(identity_kind, identity_value, at);
 
+-- DR-327: each model call judged under a version that caps them
+-- (`out_of_spec_calls.model_calls_per_minute`), with its host, for the
+-- trailing-minute count. `at` is the capture time, as for the drip check.
+CREATE TABLE IF NOT EXISTS guardrail_model_calls (
+    identity_kind  TEXT NOT NULL,
+    identity_value TEXT NOT NULL,
+    at             TEXT NOT NULL,
+    host           TEXT
+);
+CREATE INDEX IF NOT EXISTS guardrail_model_calls_window
+    ON guardrail_model_calls(identity_kind, identity_value, at);
+
 CREATE TABLE IF NOT EXISTS guardrail_marks (
     identity_kind  TEXT NOT NULL,
     identity_value TEXT NOT NULL,
@@ -406,6 +418,13 @@ def _merged_detail(rule: str, old: Mapping[str, Any], new: Mapping[str, Any]) ->
         merged = dict(new)
         merged["undeclared"] = sorted({*(old.get("undeclared") or ()), *(new.get("undeclared") or ())})
         merged["from_undeclared"] = bool(old.get("from_undeclared") or new.get("from_undeclared"))
+        return merged
+    if rule == "out_of_spec_calls" and new.get("kind") == "model_rate" and old.get("kind") == "model_rate":
+        # DR-327: the busiest minute seen, so a later version re-checking
+        # the row can't be passed by a smaller burst after a larger one.
+        merged = dict(new)
+        if type(old.get("count")) is int and old["count"] > (new.get("count") or 0):
+            merged.update(count=old["count"], hosts=old.get("hosts") or [])
         return merged
     if rule != "uploads" or new.get("kind") != "host" or old.get("kind") != "host":
         return dict(new)
@@ -794,11 +813,52 @@ class GuardrailCustody:
         result = g.evaluate_request(contract, interaction, body_kind=body_kind, spec=spec)
         if not result["tool_calls"]["readable"]:
             self._mark(kind, value, MARK_TOOL_CALLS_UNREADABLE, now)
+        rate = self._model_rate_locked(kind, value, contract, interaction, now)
         self._record_violations(
             kind, value, version["guardrail_version_id"],
-            [*result["uploads"], *result["out_of_spec_calls"],
+            [*result["uploads"], *result["out_of_spec_calls"], *rate,
              *g.evaluate_data_actions(contract, calls, interaction)], now,
         )
+
+    def _model_rate_locked(
+        self, kind: str, value: str, contract: Mapping[str, Any], interaction: Mapping[str, Any], now: str,
+    ) -> list[dict[str, Any]]:
+        """DR-327: a model call under a version with
+        `out_of_spec_calls.model_calls_per_minute` is counted, and is a
+        `model_rate` row when the agent's model calls in the minute up to
+        its capture time (it included) are more than the cap. The capture
+        time is read as the drip check reads it (clamped to the last day and
+        to now), and rows older than any window that clamp allows are
+        pruned, so each check is one indexed range count. A version without the cap counts
+        nothing."""
+        cap = contract["rules"]["out_of_spec_calls"].get(g.MODEL_RATE_MEMBER)
+        if cap is None or not g.is_model_call(interaction):
+            return []
+        clock = _instant(now)
+        when = g._instant(interaction.get("timestamp"))
+        when = clock if when is None or when > clock else max(when, clock - timedelta(seconds=_bk.DAY_SECONDS))
+        at = self._receive_time(when)
+        self._db.execute(
+            "DELETE FROM guardrail_model_calls WHERE identity_kind = ? AND identity_value = ? AND at < ?",
+            (kind, value, self._receive_time(clock - timedelta(seconds=_bk.DAY_SECONDS) - g.MODEL_RATE_WINDOW)),
+        )
+        self._db.execute(
+            "INSERT INTO guardrail_model_calls (identity_kind, identity_value, at, host) VALUES (?, ?, ?, ?)",
+            (kind, value, at, g.normalize_host(interaction.get("host"))),
+        )
+        window = (kind, value, self._receive_time(when - g.MODEL_RATE_WINDOW), at)
+        count = self._db.execute(
+            "SELECT count(*) FROM guardrail_model_calls "
+            "WHERE identity_kind = ? AND identity_value = ? AND at > ? AND at <= ?", window,
+        ).fetchone()[0]
+        if count <= cap:
+            return []
+        hosts = [row[0] for row in self._db.execute(
+            "SELECT DISTINCT host FROM guardrail_model_calls "
+            "WHERE identity_kind = ? AND identity_value = ? AND at > ? AND at <= ? AND host IS NOT NULL "
+            "ORDER BY host LIMIT 8", window,
+        )]
+        return [g.model_rate_violation(interaction, count=count, cap=cap, hosts=hosts)]
 
     def _drip_check_locked(
         self, kind: str, value: str, contract: Mapping[str, Any], interaction: Mapping[str, Any],

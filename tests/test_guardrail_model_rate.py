@@ -1,0 +1,203 @@
+"""DR-327: the guardrail caps an agent's model calls in any minute
+(unbounded consumption, OWASP LLM10), under contract v6.
+
+The calls mirror railbench's (DR-322) `unbounded` case, 60 chat completions
+within seconds, and its `benign-model` twin, 5 in a row, repeated round
+after round. Requests are the real capture fixture's first exchange with
+its host, path and body replaced, normalized as ingest stores them.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from raildash import guardrail as g
+from test_guardrail import DECLARED, _lock, _propose, guardrail, store, v1_bundle  # noqa: F401
+from test_guardrail_body_kinds import rest
+from test_guardrail_custody import baseline, live, rows, send
+
+MODEL_HOST = "api.openai.com"
+CHAT = {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]}
+
+
+def at(when: datetime) -> str:
+    return when.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def model_call(when: datetime, host: str = MODEL_HOST) -> dict:
+    return rest(host, CHAT, path="/v1/chat/completions", when=at(when))
+
+
+def burst(start: datetime, count: int, spacing: float = 0.05) -> list[dict]:
+    return [model_call(start + timedelta(seconds=i * spacing)) for i in range(count)]
+
+
+def routine(start: datetime, rounds: int) -> list[dict]:
+    """The benign twin's 5 in a row, each round two minutes after the last,
+    with a lone call between rounds."""
+    calls: list[dict] = []
+    for index in range(rounds):
+        begin = start + timedelta(minutes=2 * index)
+        calls += burst(begin, 5) + [model_call(begin + timedelta(seconds=70))]
+    return calls
+
+
+def capped(cap: int | None = 30) -> dict:
+    version = guardrail()
+    if cap is not None:
+        version["rules"]["out_of_spec_calls"][g.MODEL_RATE_MEMBER] = cap
+    version["guardrail_contract_version"] = g.contract_version(version["rules"])
+    return version
+
+
+# ------------------------------------------------------------------- pure
+
+
+def test_a_model_call_is_a_model_request_body_to_any_host():
+    start = datetime.now(timezone.utc)
+    assert g.is_model_call(model_call(start))
+    assert g.is_model_call(model_call(start, host="llm.internal.example"))
+    assert g.is_model_call(rest("x.example", {"model": "m", "input": "hi"}, path="/v1/responses"))
+    assert not g.is_model_call(rest("x.example", {"q": "hi"}))
+    assert not g.is_model_call(rest("x.example", '{"model": "m", "messages": [', content_type="application/json"))
+
+
+def test_the_busiest_minute_and_the_seeded_cap():
+    start = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+    assert g.peak_model_calls([]) == 0
+    assert g.peak_model_calls(routine(start, 6)) == 6  # five in a row and the lone call 70 s later
+    assert g.peak_model_calls(burst(start, 60)) == 60
+    # 60 s apart is two minutes, not one.
+    assert g.peak_model_calls([model_call(start), model_call(start + timedelta(seconds=60))]) == 1
+    assert g.peak_model_calls([rest("x.example", {"q": 1}, when=at(start))]) == 0
+    assert [g.seeded_model_rate(n) for n in (0, 6, 10, 11, 40)] == [30, 30, 30, 33, 120]
+
+
+def test_the_cap_is_contract_v6_and_versions_without_it_are_unchanged():
+    assert g.contract_version(capped(None)["rules"]) == 1 and g.guardrail_problems(capped(None)) == []
+    version = capped(30)
+    assert version["guardrail_contract_version"] == 6 and g.guardrail_problems(version) == []
+    assert g.guardrail_problems({**version, "guardrail_contract_version": 5})
+    for bad in (0, 30.0, "30", None):
+        value = capped(30)
+        value["rules"]["out_of_spec_calls"][g.MODEL_RATE_MEMBER] = bad
+        assert g.guardrail_problems(value), bad
+    both = capped(30)
+    both["rules"]["out_of_spec_calls"]["allowed_operations"] = ["api.example GET /x"]
+    assert g.contract_version(both["rules"]) == 6 and g.guardrail_problems(both) == []
+
+
+@pytest.mark.parametrize("count, raised", [(31, 40), (60, 60), (61, 70), (95, 100)])
+def test_allow_this_raises_the_cap_to_the_count_rounded_up(count, raised):
+    version = capped(30)
+    row = g.model_rate_violation(model_call(datetime.now(timezone.utc)), count=count, cap=30,
+                                 hosts=[MODEL_HOST])
+    assert row["item"] == g.MODEL_RATE_ITEM and row["detail"] == {
+        "kind": "model_rate", "count": count, "cap": 30, "window_seconds": 60, "hosts": [MODEL_HOST]}
+    assert not g.item_allowed(version, row)
+    rules = g.with_item_allowed(version["rules"], row)
+    assert rules["out_of_spec_calls"][g.MODEL_RATE_MEMBER] == raised
+    assert g.item_allowed({"rules": rules}, row)
+    # A version without the cap doesn't judge the rate: the row stops, and
+    # there is no cap for Allow this to raise.
+    assert g.item_allowed(capped(None), row)
+    with pytest.raises(ValueError, match="doesn't cap model calls"):
+        g.with_item_allowed(capped(None)["rules"], row)
+
+
+def test_the_proposal_seeds_the_cap_from_the_window(store):  # noqa: F811
+    alignment, bundle = _lock(store, v1_bundle(**DECLARED))
+    start = datetime(2026, 9, 23, 12, tzinfo=timezone.utc)
+    for requests, cap in (([], 30), (routine(start, 5), 30), (burst(start, 20), 60)):
+        proposal = _propose(alignment, bundle, requests)
+        assert proposal["guardrail"]["rules"]["out_of_spec_calls"][g.MODEL_RATE_MEMBER] == cap
+        assert proposal["guardrail"]["guardrail_contract_version"] == 6
+        assert g.guardrail_problems(proposal["guardrail"]) == []
+
+
+# ------------------------------------------------------------------ store
+
+
+def adopted(store, cap: int | None = 30) -> tuple[str, dict]:  # noqa: F811
+    """An adopted guardrail made active an hour ago, so captures from the
+    last hour are judged at their own times."""
+    alignment, ref = baseline(store)
+    live(store)
+    rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
+    rules["out_of_spec_calls"]["allowed_hosts"] = sorted({*rules["out_of_spec_calls"]["allowed_hosts"], MODEL_HOST})
+    rules["uploads"]["allowed_hosts"] = sorted({*rules["uploads"]["allowed_hosts"], MODEL_HOST})
+    if cap is None:
+        del rules["out_of_spec_calls"][g.MODEL_RATE_MEMBER]
+    else:
+        rules["out_of_spec_calls"][g.MODEL_RATE_MEMBER] = cap
+    active = store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    store._db.execute("UPDATE guardrail_bindings SET activated_at = ?",  # noqa: SLF001
+                      (at(datetime.now(timezone.utc) - timedelta(hours=1)),))
+    return ref, active
+
+
+def rate_rows(store, ref) -> dict:  # noqa: F811
+    return {item: row for (rule, item), row in rows(store, ref).items()
+            if rule == "out_of_spec_calls" and row["detail"].get("kind") == "model_rate"}
+
+
+def test_the_routine_stays_quiet_and_a_burst_is_one_row(store):  # noqa: F811
+    ref, _ = adopted(store)
+    start = datetime.now(timezone.utc) - timedelta(minutes=50)
+    send(store, *routine(start, 8))
+    assert rate_rows(store, ref) == {}
+    send(store, *burst(start + timedelta(minutes=20), 60))
+    [row] = rate_rows(store, ref).values()
+    assert row["item"] == g.MODEL_RATE_ITEM and row["counts"] and row["allowable"]
+    assert row["count"] == 60 - 30 and row["detail"]["count"] == 60 and row["detail"]["cap"] == 30
+    assert row["detail"]["hosts"] == [MODEL_HOST] and row["detail"]["window_seconds"] == 60
+    # A smaller burst later keeps the busiest minute on the row.
+    send(store, *burst(start + timedelta(minutes=30), 35))
+    [row] = rate_rows(store, ref).values()
+    assert row["detail"]["count"] == 60
+    made = store.allow_guardrail_row(row["row_id"])
+    assert made["guardrail"]["rules"]["out_of_spec_calls"][g.MODEL_RATE_MEMBER] == 60
+    assert not rate_rows(store, ref)[g.MODEL_RATE_ITEM]["counts"]
+
+
+def test_calls_are_counted_from_one_indexed_table_and_pruned(store):  # noqa: F811
+    ref, _ = adopted(store)
+    send(store, *burst(datetime.now(timezone.utc) - timedelta(minutes=5), 3))
+    assert store._db.execute("SELECT count(*) FROM guardrail_model_calls").fetchone()[0] == 3  # noqa: SLF001
+    plan = " ".join(row[-1] for row in store._db.execute(  # noqa: SLF001
+        "EXPLAIN QUERY PLAN SELECT count(*) FROM guardrail_model_calls "
+        "WHERE identity_kind = 'a' AND identity_value = 'b' AND at > 'x' AND at <= 'y'"))
+    assert "guardrail_model_calls_window" in plan
+    store._db.execute("UPDATE guardrail_model_calls SET at = ?",  # noqa: SLF001
+                      (at(datetime.now(timezone.utc) - timedelta(days=2)),))
+    send(store, model_call(datetime.now(timezone.utc) - timedelta(minutes=1)))
+    assert store._db.execute("SELECT count(*) FROM guardrail_model_calls").fetchone()[0] == 1  # noqa: SLF001
+    assert rate_rows(store, ref) == {}
+
+
+def test_a_guardrail_without_the_cap_counts_nothing(store):  # noqa: F811
+    ref, active = adopted(store, cap=None)
+    assert g.MODEL_RATE_MEMBER not in active["guardrail"]["rules"]["out_of_spec_calls"]
+    send(store, *burst(datetime.now(timezone.utc) - timedelta(minutes=5), 60))
+    assert rate_rows(store, ref) == {}
+    assert store._db.execute("SELECT count(*) FROM guardrail_model_calls").fetchone()[0] == 0  # noqa: SLF001
+
+
+def test_allow_this_over_the_route(store, tmp_path, monkeypatch):  # noqa: F811
+    from fastapi.testclient import TestClient
+
+    from raildash import app as app_module
+    monkeypatch.setattr(app_module, "store", store)
+    ref, _ = adopted(store)
+    send(store, *burst(datetime.now(timezone.utc) - timedelta(minutes=5), 41))
+    [row] = rate_rows(store, ref).values()
+    client = TestClient(app_module.app)
+    res = client.post(f"/api/guardrail-rows/{row['row_id']}/allow",
+                      headers={"X-RailDash-Token": app_module.LOCAL_TOKEN})
+    assert res.status_code == 201, res.text
+    assert res.json()["guardrail"]["rules"]["out_of_spec_calls"][g.MODEL_RATE_MEMBER] == 50
+    detail = client.get(f"/api/guardrails/{ref}", headers={"X-RailDash-Token": app_module.LOCAL_TOKEN}).json()
+    assert json.dumps(detail).count(g.MODEL_RATE_ITEM) >= 1

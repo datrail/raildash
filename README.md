@@ -435,6 +435,19 @@ host is. A spec imported before RailDash checked operations and fields
 still marks uploads, but checks neither until it is imported again, as the
 panel says.
 
+**Model calls a minute.** Out-of-spec calls also caps how many model calls
+an agent makes in any 60 seconds (`out_of_spec_calls.model_calls_per_minute`):
+a model call is any captured request whose body is a model request (a
+`model` with `messages` or `input`), to any host. The proposal sets the cap
+to three times the most model calls the 24 hours before the lock held in
+one minute, and never under 30. A model call that takes the agent past the
+cap is one row, `model calls per minute`, counted on every call over it; the
+panel says, for example, "61 model calls in a minute; the guardrail allows
+30". **Allow this** raises the cap to the busiest minute the row saw,
+rounded up to a multiple of 10. A version with the cap is contract v6; a
+guardrail adopted before it has no cap and isn't checked for it, and
+**Edit** adds one.
+
 The proposal allows each written path of the baseline exactly, plus one
 glob it always shows: `**/__pycache__/*.pyc`, Python's bytecode caches.
 Any Python process writes those for the modules it imports, so without it
@@ -709,7 +722,8 @@ and `raildash/schemas/`.
 The Data Guardrail's contract is
 `raildash/schemas/guardrail-version-v1.schema.json` (v2 adds `data_actions`,
 v3 `egress_containment`, v4 the body-kind members of `uploads`, v5
-`out_of_spec_calls.allowed_operations`), and its pure evaluator
+`out_of_spec_calls.allowed_operations`, v6
+`out_of_spec_calls.model_calls_per_minute`), and its pure evaluator
 is `raildash.guardrail`. Its storage and the two ingest hooks that call it
 are `raildash.guardrail_store`, served by the routes under "HTTP: the Data
 Guardrail" above. The dashboard's Data Guardrail panel, beside the alignment

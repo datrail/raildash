@@ -139,7 +139,7 @@ def test_narrow_uploads_moves_the_host_and_a_file_to_it_then_counts(store):  # n
     made = store.narrow_uploads(ref, [SEARCH])
     uploads = made["guardrail"]["rules"]["uploads"]
     assert SEARCH not in uploads["allowed_hosts"] and uploads["parameters_only_hosts"] == [SEARCH]
-    assert made["guardrail"]["guardrail_contract_version"] == 4 and made["created_by"] == "narrow_uploads"
+    assert made["guardrail"]["guardrail_contract_version"] == 6 and made["created_by"] == "narrow_uploads"  # every proposal caps model calls (DR-327)
     assert store.guardrail_detail(ref)["narrow_uploads_offer"] is None
     # Nothing that didn't count before counts now.
     assert {key for key, row in rows(store, ref).items() if row["counts"]} == counting

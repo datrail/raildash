@@ -621,7 +621,7 @@ def test_the_store_judges_requests_by_the_spec_and_allow_this_stops_the_row(stor
     assert all(row["counts"] and row["allowable"] for row in found.values())
     first, *rest_ = found.values()
     made = store.allow_guardrail_row(first["row_id"])
-    assert made["guardrail"]["guardrail_contract_version"] == 5
+    assert made["guardrail"]["guardrail_contract_version"] == 6  # every proposal caps model calls (DR-327)
     assert made["guardrail"]["rules"]["out_of_spec_calls"]["allowed_operations"] == [first["item"]]
     assert not rows(store, ref)[("out_of_spec_calls", first["item"])]["counts"]
     made = store.allow_guardrail_rows(ref, [row["row_id"] for row in rest_])
