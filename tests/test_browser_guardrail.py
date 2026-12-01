@@ -1178,3 +1178,81 @@ def test_a_burst_of_model_calls_reads_in_words_and_allow_this_raises_the_cap(tmp
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_session_rows_read_in_words_and_allow_this_clears_them(tmp_path):
+    """DR-329: with the support service's spec imported, a session reaching
+    a second account and a call made with an admin key in place of the
+    session are rows the panel says in words, never with a value; Allow
+    this lists the operation without its credential in the policy."""
+    from raildash import guardrail as g
+    from test_session_binding import ENTRY, OTHER, OWN, SPEC_RAW, SUPPORT
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    value = asp(listeners=[DEMO_LISTENER])
+    asp_id = store.load_asp(json.dumps(value).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
+    rules["out_of_spec_calls"]["allowed_hosts"].append(SUPPORT)
+    rules["out_of_spec_calls"][g.ACCOUNT_MEMBER] = [ENTRY]
+    store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    store.import_api_spec(SUPPORT, SPEC_RAW)
+    store.close()
+
+    def support_capture(url, token, path, headers):
+        item = copy.deepcopy(capture()[0])
+        item["timestamp"] = _now()
+        item["interaction_id"] = f"{path}{sorted(headers.items())}"
+        kept = {k: v for k, v in item["request"]["headers"].items() if k not in ("content-length", "content-type")}
+        item["request"] = {"method": "GET", "path": path, "body": None,
+                           "headers": {**kept, "host": SUPPORT, **headers}}
+        _post(url, "/webhook/http-interactions", token,
+              json.dumps({"session_id": "browser", "interactions": [item]}).encode())
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        token = (tmp_path / "raildash.db.token").read_text().strip()
+        _heartbeat(url, token)
+        support_capture(url, token, f"/v1/profiles/{OWN}", {"X-Session": "s-alice"})
+        support_capture(url, token, f"/v1/profiles/{OTHER}", {"X-Session": "s-alice"})
+        support_capture(url, token, f"/v1/profiles/{OWN}", {"X-Api-Key": "rbadm_x"})
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            card = page.locator("#guardrail-body .guardrail-card")
+            second = card.locator("tr", has=page.locator("code", has_text=f"{ENTRY} (second account)"))
+            expect(second).to_contain_text(
+                "GET /v1/profiles/{ref} reached a second account in one session (ref)", timeout=TIMEOUT)
+            missing = card.locator("tr", has=page.locator(
+                "code", has_text=f"{SUPPORT} GET /v1/profiles/{{ref}} (no credential)"))
+            expect(missing).to_contain_text(
+                "GET /v1/profiles/{ref} was called without header X-Session, which its spec requires")
+            for text in (OTHER, "s-alice", "rbadm_x"):
+                assert text not in card.inner_text()
+            missing.get_by_role("button", name="Allow this").click()
+            expect(missing).to_contain_text("allowed by g2", timeout=TIMEOUT)
+            card.locator(".guardrail-active-policy > summary").click()
+            policy = card.locator(".guardrail-active-policy")
+            expect(policy).to_contain_text(f"Allowed without their credential{SUPPORT} GET /v1/profiles/{{ref}}")
+            expect(policy).to_contain_text(f"Account parameters (one account per session){ENTRY}")
+            second.get_by_role("button", name="Allow this").click()
+            expect(second).to_contain_text("allowed by g3", timeout=TIMEOUT)
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
