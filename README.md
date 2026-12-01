@@ -406,8 +406,15 @@ operation's bodies uploads.
 A host's spec also sets what out-of-spec calls checks for every request to
 the host, whether or not the host is one the agent may call. A request whose
 method and path match no operation in the spec is a row keyed `<host>
-<METHOD> <path>` (the path as sent, query dropped; a `HEAD` counts as its
-`GET`). A request matched to an operation whose JSON request schema lists
+<METHOD> <path>`, the query dropped and each path segment holding a digit
+(but an API version such as `v1`) or longer than 32 characters written `*`,
+so one row covers the call on every id (a `HEAD` counts as its `GET`).
+Operations are found under the base paths of the spec's `servers`, a path
+item's or an operation's own (a server variable read as its `default`), and
+through local path-item `$ref`s. When part of the spec can't be read that
+way (a variable with no default in a base path, a path item that can't be
+resolved), no request to the host is flagged as an undefined operation, and
+the spec's line in the panel says so. A request matched to an operation whose JSON request schema lists
 its properties is a row keyed `<host> <METHOD> <path template> <field>` for
 each top-level field of its JSON object body the schema marks `readOnly`,
 or doesn't list when the schema has no `additionalProperties` of true or a
@@ -422,7 +429,8 @@ whole JSON object. **Allow this** on such a row adds its key to
 v5. The proposal doesn't seed these: what the agent called outside the spec
 before the lock is listed among the would-be violations, as an undeclared
 host is. A spec imported before RailDash read fields is still used for the
-operation check; import it again to have fields checked too.
+operation check, and the panel says to import it again to have fields
+checked too.
 
 The proposal allows each written path of the baseline exactly, plus one
 glob it always shows: `**/__pycache__/*.pyc`, Python's bytecode caches.

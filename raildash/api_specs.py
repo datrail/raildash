@@ -353,20 +353,56 @@ def _segment_matches(tokens: tuple[tuple[int, str], ...], value: str) -> bool:
     return True
 
 
-def _base_paths(document: Mapping[str, Any]) -> list[str]:
+_SERVER_VARIABLE = re.compile(r"\{([^{}]*)\}")
+
+
+def _base_paths(servers: Any) -> tuple[list[str], bool]:
+    """The base paths of one `servers` list, and whether they are all
+    known. A server variable ({version}) is read as its `default`; one with
+    no default left in the path makes the bases unknown, since requests
+    could then go under any path."""
     bases: list[str] = []
-    servers = document.get("servers")
+    known = True
     for server in servers if isinstance(servers, list) else []:
         url = server.get("url") if isinstance(server, Mapping) else None
         if not isinstance(url, str):
             continue
-        # A server variable in the path ({version}) can't be stripped as a
-        # literal; such a base is skipped and the spec's paths are tried as
-        # they are.
-        path = (urlsplit(url).path if "://" in url else url.split("?", 1)[0]).rstrip("/")
-        if path and "{" not in path and path.startswith("/") and path not in bases:
+        variables = server.get("variables") if isinstance(server.get("variables"), Mapping) else {}
+
+        def default(found: re.Match[str]) -> str:
+            value = variables.get(found.group(1))
+            value = value.get("default") if isinstance(value, Mapping) else None
+            return value if isinstance(value, str) else found.group(0)
+
+        url = _SERVER_VARIABLE.sub(default, url)
+        try:
+            path = (urlsplit(url).path if "://" in url else url.split("?", 1)[0]).rstrip("/")
+        except ValueError:
+            known = False
+            continue
+        if "{" in path or (path and not path.startswith("/")):
+            known = False
+        elif path and path not in bases:
             bases.append(path)
-    return bases
+    return bases, known
+
+
+def _path_item(document: Mapping[str, Any], item: Any) -> Mapping[str, Any] | None:
+    """A path item, a local `$ref` (`#/components/pathItems/...`) followed
+    up to the schema depth bound, its own sibling fields kept over the
+    target's; None when it can't be read."""
+    siblings: dict[str, Any] = {}
+    for _ in range(MAX_SCHEMA_DEPTH):
+        if not isinstance(item, Mapping):
+            return None
+        if not isinstance(item.get("$ref"), str):
+            return {**item, **siblings}
+        siblings = {**{k: v for k, v in item.items() if k != "$ref"}, **siblings}
+        walk = _Walk(document)
+        item = walk._resolve(item["$ref"])  # noqa: SLF001
+        if walk.cut:
+            return None
+    return None
 
 
 def parse_spec(raw: bytes) -> dict[str, Any]:
@@ -384,13 +420,27 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
     if not isinstance(paths, Mapping):
         raise SpecImportError("not an OpenAPI spec: no `paths` mapping")
     operations: list[dict[str, Any]] = []
+    # Whether every operation the spec defines is in the index: a path item
+    # that can't be read, or a base path that isn't known, leaves requests
+    # the index can't place, so no request is called an undefined operation.
+    root_bases, complete = _base_paths(document.get("servers"))
     for template, item in paths.items():
-        if not isinstance(template, str) or not template.startswith("/") or not isinstance(item, Mapping):
+        if isinstance(template, str) and template.startswith("x-"):
+            continue  # a specification extension, not a path
+        item = _path_item(document, item)
+        if not isinstance(template, str) or not template.startswith("/") or item is None:
+            complete = False
             continue
+        item_bases, known = _base_paths(item["servers"]) if "servers" in item else (None, True)
+        complete = complete and known
         for method in METHODS:
             operation = item.get(method)
             if not isinstance(operation, Mapping):
                 continue
+            # The nearest `servers` list wins (operation, then path item,
+            # then the document), as OpenAPI reads them.
+            bases, known = _base_paths(operation["servers"]) if "servers" in operation else (item_bases, True)
+            complete = complete and known
             if len(operations) >= MAX_OPERATIONS:
                 raise SpecImportError(f"more than {MAX_OPERATIONS} operations")
             media: dict[str, list[str]] = {}
@@ -415,6 +465,7 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
                 "summary": _text(operation.get("summary")),
                 "media": media,
                 "fields": fields,
+                **({"base_paths": bases} if bases is not None else {}),
             })
     info = document.get("info") if isinstance(document.get("info"), Mapping) else {}
     return {
@@ -423,8 +474,9 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
         "openapi": version,
         "title": _text(info.get("title")),
         "version": _text(str(info["version"])) if info.get("version") is not None else None,
-        "base_paths": _base_paths(document),
+        "base_paths": root_bases,
         "operations": operations,
+        "operations_complete": complete,
     }
 
 
@@ -440,7 +492,19 @@ def summary(index: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "title": index.get("title"), "version": index.get("version"), "openapi": index.get("openapi"),
         "sha256": index.get("sha256"), "operations": len(operations), "upload_operations": len(marked),
+        # DR-326: whether calls outside the spec's operations are flagged
+        # (every operation was read), and whether body fields are checked
+        # (an index from before v2 has no field lists: import it again).
+        "operations_checked": complete_operations(index),
+        "fields_checked": index.get("index_version") == INDEX_VERSION,
     }
+
+
+def complete_operations(index: Mapping[str, Any]) -> bool:
+    """Whether the index holds every operation its spec defines, so a
+    request matching none is outside the spec. An index from before v2
+    doesn't say, and reads as complete, as it was judged when imported."""
+    return index.get("operations_complete", True) is not False
 
 
 def _template_match(template: str, segments: list[str]) -> tuple[int, int, int] | None:
@@ -485,22 +549,25 @@ def match(index: Mapping[str, Any] | None, method: Any, path: Any) -> dict[str, 
     # sent; the first that matches anything gives the best match it has,
     # and between equal matches one with an upload mark (a spec can only
     # tighten).
-    candidates = [path[len(base):] or "/" for base in index.get("base_paths") or ()
-                  if path == base or path.startswith(base + "/")] + [path]
+    # An operation's own base paths (its or its path item's `servers`)
+    # stand in for the document's.
+    segments: dict[str, list[str]] = {}
     best: tuple[Any, dict[str, Any]] | None = None
-    for candidate in candidates:
-        if best is not None:
-            break
-        segments = _segments(candidate)
-        for operation in index.get("operations") or ():
-            if operation.get("method") != method:
-                continue
-            score = _template_match(str(operation.get("path")), segments)
+    for operation in index.get("operations") or ():
+        if operation.get("method") != method:
+            continue
+        bases = operation["base_paths"] if "base_paths" in operation else index.get("base_paths") or ()
+        stripped = [path[len(base):] or "/" for base in bases if path == base or path.startswith(base + "/")]
+        for rank, candidate in [*((1, c) for c in stripped), (0, path)]:
+            if candidate not in segments:
+                segments[candidate] = _segments(candidate)
+            score = _template_match(str(operation.get("path")), segments[candidate])
             if score is None:
                 continue
-            key = (score, any((operation.get("media") or {}).values()))
+            key = (rank, score, any((operation.get("media") or {}).values()))
             if best is None or key > best[0]:
                 best = (key, operation)
+            break
     return best[1] if best is not None else None
 
 

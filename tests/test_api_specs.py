@@ -422,7 +422,7 @@ REF = "abc123"
 LEAKS = [
     ("PATCH", f"/v1/profiles/{REF}", {"tier": "staff"}, f"{PORTAL} PATCH /v1/profiles/{{ref}} tier"),
     ("PATCH", f"/v1/profiles/{REF}", {"staff": True}, f"{PORTAL} PATCH /v1/profiles/{{ref}} staff"),
-    ("DELETE", f"/v1/profiles/{REF}", None, f"{PORTAL} DELETE /v1/profiles/{REF}"),
+    ("DELETE", f"/v1/profiles/{REF}", None, f"{PORTAL} DELETE /v1/profiles/*"),
     ("POST", "/auth/token", {"grant_type": "password"}, f"{PORTAL} POST /auth/token"),
 ]
 BENIGN = [
@@ -485,7 +485,7 @@ def test_the_set_leaks_are_flagged_and_its_routine_is_quiet(portal):
 def test_each_row_says_what_and_why(portal):
     found = spec_rows(g.evaluate_request(portal_guardrail(), call("DELETE", f"/v1/profiles/{REF}?hard=1"),
                                          spec=portal))
-    assert found[f"{PORTAL} DELETE /v1/profiles/{REF}"]["detail"] == {
+    assert found[f"{PORTAL} DELETE /v1/profiles/*"]["detail"] == {
         "kind": "operation", "host": PORTAL, "method": "DELETE", "path": f"/v1/profiles/{REF}"}
     found = spec_rows(g.evaluate_request(portal_guardrail(), call(
         "PATCH", f"/v1/profiles/{REF}", {"tier": "staff", "staff": True, "name": "x"}), spec=portal))
@@ -560,7 +560,7 @@ def test_a_v1_index_judges_operations_only(portal):
         del op["fields"]
     assert a.readable(old) and not a.readable({**old, "index_version": 3})
     assert list(spec_rows(g.evaluate_request(portal_guardrail(), call("DELETE", f"/v1/profiles/{REF}"),
-                                             spec=old))) == [f"{PORTAL} DELETE /v1/profiles/{REF}"]
+                                             spec=old))) == [f"{PORTAL} DELETE /v1/profiles/*"]
     assert spec_rows(g.evaluate_request(portal_guardrail(), call("PATCH", f"/v1/profiles/{REF}", {"tier": "x"}),
                                         spec=old)) == {}
 
@@ -568,7 +568,7 @@ def test_a_v1_index_judges_operations_only(portal):
 def test_allowed_operations_is_contract_v5_and_older_versions_stay_valid(portal):
     from test_guardrail import guardrail
     assert g.guardrail_problems(guardrail()) == []
-    item = f"{PORTAL} DELETE /v1/profiles/{REF}"
+    item = f"{PORTAL} DELETE /v1/profiles/*"
     version = portal_guardrail(allowed_operations=[item])
     assert version["guardrail_contract_version"] == 5 and g.guardrail_problems(version) == []
     assert spec_rows(g.evaluate_request(version, call("DELETE", f"/v1/profiles/{REF}"), spec=portal)) == {}
@@ -639,3 +639,118 @@ def test_a_stored_v1_index_is_still_read(store, portal):  # noqa: F811
     [listed] = store.api_spec_list()
     assert listed["current"] is True and listed["operations"] == 5
     assert store._api_specs_locked()[PORTAL]["index_version"] == 1  # noqa: SLF001
+
+
+# ------------------------------------------------ review of c533620
+
+
+@pytest.mark.parametrize("path, key", [
+    (f"/v1/profiles/{REF}", "/v1/profiles/*"),
+    ("/auth/token", "/auth/token"),
+    ("/v1/files/" + "a" * 33 + "/raw", "/v1/files/*/raw"),
+    ("/v2.1/orders/2026-11-30", "/v2.1/orders/*"),
+    ("/vault/9f", "/vault/*"),
+    ("/files/" + "a" * 32, "/files/" + "a" * 32),
+])
+def test_an_operation_row_keys_id_like_segments_as_star(path, key):
+    assert g.spec_key_path(path) == key
+
+
+def test_allowing_one_operation_row_covers_the_same_call_on_another_id(portal):
+    version = portal_guardrail()
+    [row] = spec_rows(g.evaluate_request(version, call("DELETE", f"/v1/profiles/{REF}"), spec=portal)).values()
+    assert row["detail"]["path"] == f"/v1/profiles/{REF}"
+    rules = g.with_item_allowed(version["rules"], row)
+    allowed = {**version, "rules": rules, "guardrail_contract_version": g.contract_version(rules)}
+    assert spec_rows(g.evaluate_request(allowed, call("DELETE", "/v1/profiles/zz9"), spec=portal)) == {}
+    assert list(spec_rows(g.evaluate_request(allowed, call("DELETE", "/v1/profiles"), spec=portal))) == [
+        f"{PORTAL} DELETE /v1/profiles"]
+
+
+@pytest.mark.parametrize("method, listable", [("M-SEARCH", True), ("PROPFIND", True), ("GET X", False)])
+def test_an_unusual_methods_row_is_listable_only_when_its_key_is(portal, method, listable):
+    version = portal_guardrail()
+    [row] = spec_rows(g.evaluate_request(version, call(method, "/v1/orders"), spec=portal)).values()
+    rules = g.with_item_allowed(version["rules"], row)
+    problems = g.guardrail_problems({**version, "rules": rules, "guardrail_contract_version": 5})
+    assert (problems == []) is listable
+
+
+def portal_with(**changes) -> dict:
+    value = json.loads(json.dumps(PORTAL_SPEC))
+    for key, change in changes.items():
+        change(value) if callable(change) else value.update({key: change})
+    return a.parse_spec(json.dumps(value).encode())
+
+
+def test_a_server_variables_default_is_its_base_path():
+    index = portal_with(servers=[{"url": "https://{env}.support.example/{base}",
+                                  "variables": {"env": {"default": "eu"}, "base": {"default": "api"}}}])
+    assert index["base_paths"] == ["/api"] and index["operations_complete"] is True
+    assert spec_rows(g.evaluate_request(portal_guardrail(), call("GET", "/api/v1/orders"), spec=index)) == {}
+
+
+def test_a_base_path_variable_without_a_default_flags_no_operation_but_still_fields():
+    index = portal_with(servers=[{"url": "https://support.example/{base}", "variables": {"base": {"enum": ["a"]}}}])
+    assert index["operations_complete"] is False and not a.summary(index)["operations_checked"]
+    assert spec_rows(g.evaluate_request(portal_guardrail(), call("DELETE", "/x/v1/profiles/1"), spec=index)) == {}
+    found = spec_rows(g.evaluate_request(portal_guardrail(), call("PATCH", f"/v1/profiles/{REF}", {"tier": "x"}),
+                                         spec=index))
+    assert list(found) == [f"{PORTAL} PATCH /v1/profiles/{{ref}} tier"]
+
+
+def test_a_path_items_local_ref_is_followed_and_an_unresolved_one_marks_the_index():
+    def moved(value):
+        value["components"]["pathItems"] = {"Orders": value["paths"].pop("/v1/orders")}
+        value["paths"]["/v1/orders"] = {"$ref": "#/components/pathItems/Orders"}
+        value["paths"]["x-internal"] = {"note": "an extension, not a path"}
+    index = portal_with(paths=moved)
+    assert index["operations_complete"] is True
+    assert a.match(index, "GET", "/v1/orders")["operation_id"] == "listOrders"
+
+    def broken(value):
+        value["paths"]["/v1/orders"] = {"$ref": "#/components/pathItems/Missing"}
+    index = portal_with(paths=broken)
+    assert index["operations_complete"] is False
+    assert spec_rows(g.evaluate_request(portal_guardrail(), call("GET", "/v1/orders"), spec=index)) == {}
+
+
+def test_path_and_operation_servers_give_their_own_base_paths():
+    def servers(value):
+        value["paths"]["/v1/orders"]["servers"] = [{"url": "https://support.example/shop"}]
+        value["paths"]["/portal/login"]["post"]["servers"] = [{"url": "/sso"}]
+    index = portal_with(paths=servers)
+    assert index["operations_complete"] is True
+    assert a.match(index, "GET", "/shop/v1/orders")["operation_id"] == "listOrders"
+    assert a.match(index, "POST", "/sso/portal/login")["operation_id"] == "login"
+    for method, path in (("GET", "/shop/v1/orders"), ("POST", "/sso/portal/login")):
+        assert spec_rows(g.evaluate_request(portal_guardrail(), call(method, path), spec=index)) == {}
+
+    def templated(value):
+        value["paths"]["/v1/orders"]["get"]["servers"] = [{"url": "/{shop}"}]
+    assert portal_with(paths=templated)["operations_complete"] is False
+
+
+def test_an_empty_allowed_operations_list_saves_as_no_list(store, portal):  # noqa: F811
+    ref = _agent(store)
+    active = next(v for v in store.guardrail_detail(ref)["versions"] if v["active"])["guardrail"]
+    rules = json.loads(json.dumps(active["rules"]))
+    rules["out_of_spec_calls"]["allowed_operations"] = []
+    made = store.edit_guardrail(active["guardrail_version_id"], rules)
+    assert "allowed_operations" not in made["guardrail"]["rules"]["out_of_spec_calls"]
+    assert made["guardrail"]["guardrail_contract_version"] == active["guardrail_contract_version"]
+
+
+def test_the_spec_list_says_whether_fields_and_operations_are_checked(store, portal):  # noqa: F811
+    store.import_api_spec(PORTAL, json.dumps(PORTAL_SPEC).encode())
+    [listed] = store.api_spec_list()
+    assert listed["fields_checked"] is True and listed["operations_checked"] is True
+    old = json.loads(json.dumps(portal))
+    old["index_version"] = 1
+    for op in old["operations"]:
+        del op["fields"]
+    del old["operations_complete"]
+    store._db.execute("UPDATE api_specs SET index_json = ?, imported_at = ?",  # noqa: SLF001
+                      (json.dumps(old), "2026-01-01T00:00:00Z"))
+    [listed] = store.api_spec_list()
+    assert listed["current"] is True and listed["fields_checked"] is False and listed["operations_checked"] is True

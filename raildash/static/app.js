@@ -1628,7 +1628,10 @@ function renderApiSpecs(specs, refresh) {
     const name = [spec.title, spec.version].filter((part) => typeof part === "string" && part).join(" ");
     li.append(el("span", "muted", ` ${name ? `${name} · ` : ""}${fmtInt(spec.operations || 0)} operations, ` +
       `${fmtInt(spec.upload_operations || 0)} take files or content` +
-      (spec.current ? "" : " · from an older RailDash: import it again")));
+      (!spec.current ? " · from an older RailDash: import it again"
+        : spec.fields_checked === false ? " · body fields aren't checked: import it again"
+          : spec.operations_checked === false
+            ? " · calls outside its operations aren't flagged: some of the spec couldn't be read" : "")));
     li.append(guardrailButton("Remove", async () => {
       await tokenFetch(apiUrl(`/api/api-specs/${encodeURIComponent(spec.host)}`), { method: "DELETE" });
       refresh();
@@ -1956,6 +1959,9 @@ function guardrailRowAllowable(row, hasActive) {
     || (row.rule === "out_of_spec_calls" && !["mcp_server", ...SPEC_ROW_KINDS].includes(row.detail.kind));
   if (hostRow && row.item.includes("*")) return false;
   if (row.detail.kind === "mcp_server" && !row.detail.server) return false;
+  // A spec row's key holds the agent's own method and path: the server says
+  // whether it can be listed (an over-long path or an odd method can't).
+  if (SPEC_ROW_KINDS.includes(row.detail.kind) && row.allowable === false) return false;
   // A tool name is the agent's own: with a * it would allow as a glob, and
   // calls past the cap name no endpoint to allow them at.
   if (row.rule === "data_actions"

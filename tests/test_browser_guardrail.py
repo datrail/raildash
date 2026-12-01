@@ -1090,7 +1090,7 @@ def test_rows_outside_a_hosts_api_spec_read_in_words_and_allow_this_clears_them(
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(url)
             card = page.locator("#guardrail-body .guardrail-card")
-            delete = card.locator("tr", has=page.locator("code", has_text=f"{PORTAL} DELETE /v1/profiles/abc123"))
+            delete = card.locator("tr", has=page.locator("code", has_text=f"{PORTAL} DELETE /v1/profiles/*"))
             expect(delete).to_contain_text(f"DELETE /v1/profiles/abc123 isn't in {PORTAL}'s spec", timeout=TIMEOUT)
             tier = card.locator("tr", has=page.locator("code", has_text=f"{PORTAL} PATCH /v1/profiles/{{ref}} tier"))
             expect(tier).to_contain_text("PATCH /v1/profiles/{ref} sets tier, which the spec marks read-only")
@@ -1098,7 +1098,7 @@ def test_rows_outside_a_hosts_api_spec_read_in_words_and_allow_this_clears_them(
             expect(delete).to_contain_text("allowed by g2", timeout=TIMEOUT)
             card.locator(".guardrail-active-policy > summary").click()
             expect(card.locator(".guardrail-active-policy")).to_contain_text(
-                f"Allowed outside the API spec{PORTAL} DELETE /v1/profiles/abc123")
+                f"Allowed outside the API spec{PORTAL} DELETE /v1/profiles/*")
             assert errors == []
             browser.close()
     finally:

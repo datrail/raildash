@@ -1037,6 +1037,7 @@ class GuardrailCustody:
         ASP against it, and record the action. The caller holds the write
         transaction."""
         version_id = f"grd-{uuid.uuid4()}"
+        rules = g.without_empty_operations(rules)
         contract = {
             # DR-205: a version with the data_actions rule is a v2; one
             # without stays v1, exactly as before.

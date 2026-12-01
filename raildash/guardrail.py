@@ -240,6 +240,20 @@ def contract_version(rules: Mapping[str, Any]) -> int:
     if DATA_ACTIONS in rules:
         return GUARDRAIL_CONTRACT_VERSION_V2
     return GUARDRAIL_CONTRACT_VERSION
+
+
+def without_empty_operations(rules: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The rules with an empty `out_of_spec_calls.allowed_operations`
+    dropped, so an editor that clears the list saves the rule set's one
+    encoding (as Allow this drops an emptied `parameters_only_hosts`).
+    Anything else is returned as it is, for the contract check to judge."""
+    out_of_spec = rules.get("out_of_spec_calls") if isinstance(rules, Mapping) else None
+    if not isinstance(out_of_spec, Mapping) or out_of_spec.get("allowed_operations") != []:
+        return rules
+    trimmed = {key: value for key, value in out_of_spec.items() if key != "allowed_operations"}
+    return {**rules, "out_of_spec_calls": trimmed}
+
+
 LISTENERS_ATTRIBUTE = "observed_listeners"
 
 HELD, VIOLATED, UNVERIFIED = "held", "violated", "unverified"
@@ -1211,6 +1225,21 @@ def body_needs_upload_host(body: bool, kind: Mapping[str, Any] | None, host: str
 # `out_of_spec_calls` row kinds an imported API spec raises (DR-326); each
 # is allowed by its exact row key in `allowed_operations`.
 SPEC_ROW_KINDS = ("operation", "field")
+# An operation row keys its path with each segment that holds a digit, or
+# is longer than this, written `*`: ids and tokens would otherwise make a
+# row per object the agent touched. An API version segment (`v1`, `v2.1`)
+# is kept: it names the API, not an object.
+SPEC_KEY_SEGMENT_CHARS = 32
+_API_VERSION_SEGMENT = re.compile(r"v\d{1,3}(?:\.\d{1,3})?", re.IGNORECASE)
+
+
+def spec_key_path(path: str) -> str:
+    """The path an `operation` row is keyed by (`SPEC_KEY_SEGMENT_CHARS`)."""
+    return "/".join(
+        "*" if len(part) > SPEC_KEY_SEGMENT_CHARS
+        or (any(char.isdigit() for char in part) and not _API_VERSION_SEGMENT.fullmatch(part)) else part
+        for part in path.split("/")
+    )
 
 
 def spec_violations(
@@ -1219,8 +1248,11 @@ def spec_violations(
     """`out_of_spec_calls` against the host's imported API spec (DR-326).
 
     A request whose method and path match no operation of the spec is an
-    `operation` row keyed `<host> <METHOD> <path>`, the path as sent with
-    no query (a `HEAD` the spec doesn't list is read as its `GET`). A
+    `operation` row keyed `<host> <METHOD> <path>`, the path with no query
+    and each id-like segment written `*` (`spec_key_path`; the detail keeps
+    the path as sent). A `HEAD` the spec doesn't list is read as its `GET`,
+    and an index that couldn't place every operation of its spec
+    (`api_specs.complete_operations`) raises no operation row. A
     request matched to an operation whose JSON request schema lists its
     fields (`api_specs.body_fields`) gets a `field` row keyed `<host>
     <METHOD> <path template> <field>` for each top-level field of its JSON
@@ -1244,7 +1276,9 @@ def spec_violations(
     if operation is None and method == "HEAD":
         operation = api_specs.match(spec, "GET", path)
     if operation is None:
-        return [_violation("out_of_spec_calls", f"{host} {method} {path}", OBSERVED, source,
+        if not api_specs.complete_operations(spec):
+            return []
+        return [_violation("out_of_spec_calls", f"{host} {method} {spec_key_path(path)}", OBSERVED, source,
                            kind="operation", host=host, method=method, path=path)]
     if not _bk.request_carries_body(request):
         return []

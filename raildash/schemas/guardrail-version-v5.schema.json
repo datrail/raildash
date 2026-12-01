@@ -221,7 +221,7 @@
               }
             },
             "allowed_operations": {
-              "$comment": "Exact row keys: an exact host, a method, a path starting with / and, for a field, the field name. The host's normalized exact form is checked in code.",
+              "$comment": "Exact row keys: an exact host, the method (an HTTP token, upper-cased), a path starting with / (for an operation, each segment holding a digit or over 32 characters written *) and, for a field, the field name. The host's normalized exact form is checked in code.",
               "type": "array",
               "uniqueItems": true,
               "minItems": 1,
@@ -230,7 +230,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 2048,
-                "pattern": "^[^*\\s/\\[\\]]+ [A-Z]{1,16} /"
+                "pattern": "^[^*\\s/\\[\\]]+ [!#$%&'*+.^_`|~0-9A-Z-]{1,32} /"
               }
             }
           }
