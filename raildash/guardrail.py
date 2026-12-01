@@ -1340,13 +1340,23 @@ def spec_violations(
     ]
 
 
+# Paths of requests that carry a model request's shape but don't generate:
+# embeddings and token counts (OpenAI, Anthropic, Gemini spellings).
+_NOT_GENERATION_PATHS = ("/embeddings", "/count_tokens", ":countTokens", ":embedContent", ":batchEmbedContents")
+
+
 def is_model_call(interaction: Mapping[str, Any]) -> bool:
-    """Whether a captured request is a model call (DR-327): its body is a
-    model request (`body_kinds.is_model_request`, DR-205's shape), to any
-    host. A capture that can't be read isn't one."""
+    """Whether a captured request is a model call for the rate cap
+    (DR-327): its body is a model request (`body_kinds.is_model_request`,
+    DR-205's shape), to any host, and its path isn't an embeddings or
+    token-count endpoint (`_NOT_GENERATION_PATHS`). A capture that can't be
+    read isn't one."""
     exchange = _exchange(interaction)
     request = exchange.get("request") if exchange is not None else None
     if not isinstance(request, dict) or not _bk.request_carries_body(request):
+        return False
+    path = _split_host_path(request)[1]
+    if isinstance(path, str) and path.split("?", 1)[0].rstrip("/").endswith(_NOT_GENERATION_PATHS):
         return False
     body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
     return parsed and _bk.is_model_request(body)

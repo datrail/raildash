@@ -201,3 +201,60 @@ def test_allow_this_over_the_route(store, tmp_path, monkeypatch):  # noqa: F811
     assert res.json()["guardrail"]["rules"]["out_of_spec_calls"][g.MODEL_RATE_MEMBER] == 50
     detail = client.get(f"/api/guardrails/{ref}", headers={"X-RailDash-Token": app_module.LOCAL_TOKEN}).json()
     assert json.dumps(detail).count(g.MODEL_RATE_ITEM) >= 1
+
+
+# ------------------------------------------------ review of e0bbd53
+
+
+def test_calls_judged_out_of_time_order_are_counted_together(store):  # noqa: F811
+    ref, _ = adopted(store)
+    start = datetime.now(timezone.utc) - timedelta(minutes=10)
+    # The later half arrives first; each earlier call then judged sees no
+    # stored call before it, but the minute holding both halves has 40.
+    send(store, *burst(start + timedelta(seconds=20), 20))
+    assert rate_rows(store, ref) == {}
+    send(store, *burst(start, 20))
+    [row] = rate_rows(store, ref).values()
+    assert row["detail"]["count"] == 40
+
+
+def test_two_agents_are_counted_apart(store):  # noqa: F811
+    contract = capped(30)
+    start = datetime.now(timezone.utc) - timedelta(minutes=5)
+    now = store._receive_time()  # noqa: SLF001
+
+    def judge(agent: str, calls: list[dict]) -> list:
+        return [row for call in calls
+                for row in store._model_rate_locked("local_agent_key", agent, contract, call, now)]  # noqa: SLF001
+
+    assert judge("a", burst(start, 20)) == [] and judge("b", burst(start, 20)) == []
+    over = judge("a", burst(start + timedelta(seconds=2), 11))
+    assert [row["detail"]["count"] for row in over] == [31]
+    assert judge("b", burst(start + timedelta(seconds=2), 10)) == []
+
+
+@pytest.mark.parametrize("path, counted", [
+    ("/v1/chat/completions", True),
+    ("/v1/messages", True),
+    ("/v1/embeddings", False),
+    ("/v1/messages/count_tokens", False),
+    ("/v1beta/models/gemini-2.0-flash:countTokens", False),
+    ("/v1beta/models/text-embedding-004:embedContent?key=x", False),
+])
+def test_embeddings_and_token_counts_are_not_model_calls(path, counted):
+    request = rest(MODEL_HOST, CHAT, path=path)
+    assert g.is_model_call(request) is counted
+    from raildash import body_kinds as bk
+    assert bk.is_model_request(CHAT)  # the shape itself is unchanged for other callers
+
+
+def test_a_capture_time_that_would_be_clamped_isnt_counted(store):  # noqa: F811
+    ref, _ = adopted(store)
+    now = datetime.now(timezone.utc)
+    undated = burst(now, 40)
+    for call in undated:
+        call["timestamp"] = None
+    send(store, *undated)
+    send(store, *burst(now + timedelta(minutes=5), 40))  # ahead of the server's clock
+    assert rate_rows(store, ref) == {}
+    assert store._db.execute("SELECT count(*) FROM guardrail_model_calls").fetchone()[0] == 0  # noqa: SLF001
