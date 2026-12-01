@@ -17,7 +17,7 @@ from jsonschema import Draft202012Validator
 
 from raildash import guardrail as g
 from raildash.store import Store
-from test_guardrail import NOW, PREVIOUS, SCHEMAS, guardrail, stored, v1_bundle
+from test_guardrail import NOW, PREVIOUS, SCHEMAS, _file, guardrail, stored, v1_bundle
 from test_guardrail_custody import asp, baseline, live, load, rows
 
 EGRESS_METHOD = ("docker inspect of the container, its network-namespace owner, "
@@ -287,6 +287,52 @@ def test_only_an_agent_openshell_contains_gets_the_dns_entries(store):
     other["value"]["enforcer"] = None
     _, ref = baseline(store, asp(listeners=OPENSHELL_DNS, deployment="agent-other", egress_containment=other))
     assert store.guardrail_detail(ref)["proposal"]["guardrail"]["rules"]["service_ports"] == {"allowed": []}
+
+
+def _supervisor_start(tmp: str, ca: str) -> list[dict]:
+    """The files OpenShell's supervisor wrote on one start, as Kyle saw on
+    the demo VM (DR-335): a fresh `mktemp -d` folder each time, and the CA
+    material's temporary names."""
+    return [_file(f"/tmp/{tmp}/cert.pem"), _file(f"/tmp/{tmp}/key.pem"),
+            _file(f"/run/openshell-supervisor-ca/material/{ca}.tmp"),
+            _file("/run/openshell-supervisor-ca/material/ca-bundle.tmp"),
+            _file("/sandbox/notes.md")]
+
+
+def test_a_sandbox_restart_leaves_an_openshell_agent_held(store):
+    """DR-335: after a sandbox restart the supervisor's startup files have
+    new names. For an agent OpenShell contains they are allowed by glob, so
+    the unchanged agent stays Held; the agent's own new file is still a row."""
+    first = _supervisor_start("tmp.Ab3dE9xQ1z", "ca")
+    alignment, ref = baseline(store, asp(listeners=OPENSHELL_DNS, files=first,
+                                         egress_containment=egress("allow_list_enforced")))
+    proposal = store.guardrail_detail(ref)["proposal"]
+    allowed = [entry["path"] for entry in proposal["guardrail"]["rules"]["saved_files"]["allowed"]]
+    assert allowed[:4] == ["**/__pycache__/*.pyc", "/run/openshell-supervisor-ca/material/*",
+                           "/tmp/tmp.*/cert.pem", "/tmp/tmp.*/key.pem"]
+    # The supervisor's literal paths fold into the globs; the agent's own stays exact.
+    assert allowed[4:] == ["/sandbox/notes.md"]
+    assert g.guardrail_problems(proposal["guardrail"]) == []
+    store.adopt_guardrail(alignment["alignment_version_id"])
+    live(store)
+    load(store, asp(listeners=OPENSHELL_DNS, files=_supervisor_start("tmp.Zq7wR2kLp0", "ca-x9"),
+                    egress_containment=egress("allow_list_enforced")))
+    live(store)
+    assert store.guardrail_detail(ref)["state"] == g.STATE_HELD
+    assert {item for rule, item in rows(store, ref) if rule == "saved_files"} == set()
+    load(store, asp(listeners=OPENSHELL_DNS, files=[*first, _file("/sandbox/export.csv")],
+                    egress_containment=egress("allow_list_enforced")))
+    assert {item for rule, item in rows(store, ref) if rule == "saved_files"} == {"/sandbox/export.csv"}
+
+
+def test_only_an_agent_openshell_contains_gets_the_supervisor_globs(store):
+    # The same paths where nothing contains the agent are its own files.
+    _, ref = baseline(store, asp(files=_supervisor_start("tmp.Ab3dE9xQ1z", "ca"),
+                                 egress_containment=egress("open")))
+    allowed = [entry["path"] for entry in
+               store.guardrail_detail(ref)["proposal"]["guardrail"]["rules"]["saved_files"]["allowed"]]
+    assert not set(allowed) & {entry["path"] for entry in g.OPENSHELL_SUPERVISOR_FILE_ENTRIES}
+    assert "/tmp/tmp.Ab3dE9xQ1z/cert.pem" in allowed
 
 
 # ----------------------------------------------------------------- custody
