@@ -1256,3 +1256,61 @@ def test_session_rows_read_in_words_and_allow_this_clears_them(tmp_path):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_a_file_holding_new_served_fields_reads_in_words_and_allow_this_lists_them(tmp_path):
+    """DR-337 M2: a written file holding served fields its path's list
+    doesn't name is one Saved files row the panel says in words; Allow this
+    lists them, the policy names them, and a file RailMon couldn't read
+    again is named as unverified."""
+    from test_saved_file_fields import LEAKED, NOTE, REF, content_asp, written
+
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    asp_id = store.load_asp(json.dumps(content_asp(written(NOTE, [REF]))).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    store.adopt_guardrail(alignment["alignment_version_id"])
+    store.close()
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        token = (tmp_path / "raildash.db.token").read_text().strip()
+        _heartbeat(url, token)
+        _post(url, "/v1/evidence-bundles", token,
+              json.dumps(content_asp(written(NOTE, [REF, *LEAKED]))).encode())
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            card = page.locator("#guardrail-body .guardrail-card")
+            row = card.locator("tr", has=page.locator("code", has_text="(served fields)"))
+            expect(row).to_contain_text("ticket-note.md holds email, name, phone served by crm.example GET",
+                                        timeout=TIMEOUT)
+            row.get_by_role("button", name="Allow this").click()
+            expect(row).to_contain_text("allowed by g2", timeout=TIMEOUT)
+            card.locator(".guardrail-active-policy > summary").click()
+            expect(card.locator(".guardrail-active-policy")).to_contain_text(
+                f"Served fields in files{NOTE} (exact): email, name, phone, profiles[].ref served by crm.example GET")
+            _post(url, "/v1/evidence-bundles", token,
+                  json.dumps(content_asp(written(NOTE, [REF, *LEAKED], "gone"))).encode())
+            expect(card.locator(".guardrail-rule[data-rule='saved_files']")).to_contain_text(
+                "couldn't be read again", timeout=TIMEOUT)
+            expect(card).to_contain_text(f"not read again after holding served fields: {NOTE} (gone)")
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
