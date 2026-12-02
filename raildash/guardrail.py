@@ -29,7 +29,12 @@ such call made without it is out of spec); v8 gives `uploads` the optional
 `allowed_destinations` (DR-337, `raildash.upload_destinations`): an upload
 to a host whose imported API spec names where it goes (the owner and
 repository of GitHub's contents API, a bucket, a project) is a violation
-unless that destination, `<host> <name>=<value> ...`, is listed.
+unless that destination, `<host> <name>=<value> ...`, is listed; v9
+gives `saved_files` the optional `allowed_fields` (DR-337 M2): per written
+path, the served fields (RailMon's `served_fields` sources) a file there may
+hold, so a written file holding a field no entry for its path lists is a
+violation, and one RailMon couldn't read after it held served fields is
+Unverified.
 
 Like `raildash.asp`, this module has no database, HTTP or UI dependency and
 never reads the clock: every time it needs is an argument. Storage and the
@@ -72,7 +77,8 @@ and the pieces they are built from: `validate_guardrail`, `asp_is_stale`,
 `spec_violations`, `is_model_call`, `peak_model_calls`,
 `seeded_model_rate`, `model_rate_violation`, `credential_violations`,
 `second_account_violation`, `peak_session_calls`,
-`session_rate_violation`, `destination_violations`, and
+`session_rate_violation`, `destination_violations`, `served_source_key`,
+`allowed_field_sources`, `served_fields_text`, and
 for body kinds `body_kinds_on`, `upload_hosts`, `request_body_kind`,
 `body_counts` and `merge_row_bodies`.
 
@@ -212,6 +218,11 @@ SCHEMA_V7: dict[str, Any] = json.loads(SCHEMA_V7_PATH.read_text())
 # `allowed_destinations`.
 SCHEMA_V8_PATH = SCHEMA_PATH.with_name("guardrail-version-v8.schema.json")
 SCHEMA_V8: dict[str, Any] = json.loads(SCHEMA_V8_PATH.read_text())
+# DR-337 M2: v9 adds `saved_files.allowed_fields`, and has v8's
+# `uploads.allowed_destinations` optional. A version is v9 exactly when it
+# has `allowed_fields`.
+SCHEMA_V9_PATH = SCHEMA_PATH.with_name("guardrail-version-v9.schema.json")
+SCHEMA_V9: dict[str, Any] = json.loads(SCHEMA_V9_PATH.read_text())
 _VALIDATORS = {
     1: _VALIDATOR,
     2: Draft202012Validator(SCHEMA_V2, format_checker=FormatChecker()),
@@ -221,6 +232,7 @@ _VALIDATORS = {
     6: Draft202012Validator(SCHEMA_V6, format_checker=FormatChecker()),
     7: Draft202012Validator(SCHEMA_V7, format_checker=FormatChecker()),
     8: Draft202012Validator(SCHEMA_V8, format_checker=FormatChecker()),
+    9: Draft202012Validator(SCHEMA_V9, format_checker=FormatChecker()),
 }
 
 GUARDRAIL_CONTRACT_VERSION = SCHEMA["properties"]["guardrail_contract_version"]["const"]
@@ -231,6 +243,7 @@ GUARDRAIL_CONTRACT_VERSION_V5 = SCHEMA_V5["properties"]["guardrail_contract_vers
 GUARDRAIL_CONTRACT_VERSION_V6 = SCHEMA_V6["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V7 = SCHEMA_V7["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V8 = SCHEMA_V8["properties"]["guardrail_contract_version"]["const"]
+GUARDRAIL_CONTRACT_VERSION_V9 = SCHEMA_V9["properties"]["guardrail_contract_version"]["const"]
 _OPERATION_ENTRY = Draft202012Validator(
     SCHEMA_V5["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]["allowed_operations"]["items"]
 )
@@ -243,6 +256,20 @@ DESTINATION_MEMBER = "allowed_destinations"
 DESTINATION = "destination"
 _V8_UPLOADS = SCHEMA_V8["properties"]["rules"]["properties"]["uploads"]["properties"]
 _DESTINATION_ENTRY = Draft202012Validator(_V8_UPLOADS[DESTINATION_MEMBER]["items"])
+# DR-337 M2: v9's `saved_files` member, the served fields each written path
+# may hold, the row kind it judges, the suffix that keeps that row's key
+# apart from the path's own row (rows are one per rule and item), and the
+# Unverified reason for a file that held served fields and couldn't be
+# read again. `content_read` is RailMon's outcome of a file's latest read.
+FIELDS_MEMBER = "allowed_fields"
+SERVED_FIELDS = "served_fields"
+SERVED_FIELDS_ITEM_SUFFIX = " (served fields)"
+CONTENT_UNREAD = "CONTENT_UNREAD"
+CONTENT_READ = "read"
+# How many unverified paths a rule result names.
+MAX_UNVERIFIED_PATHS = 16
+_V9_FIELDS = SCHEMA_V9["properties"]["rules"]["properties"]["saved_files"]["properties"][FIELDS_MEMBER]
+_V9_FIELDS_ITEM = SCHEMA_V9["$defs"]["saved_file_fields"]
 UPLOADS_V4_MEMBERS = ("body_kind_overrides", "parameters_budget", "parameters_only_hosts")
 # DR-329: v7's three `out_of_spec_calls` members, the row kinds they
 # judge, and the session rate's row item. The session cap is seeded and
@@ -301,13 +328,16 @@ def contract_rules(contract: Mapping[str, Any] | None) -> tuple[str, ...]:
 
 
 def contract_version(rules: Mapping[str, Any]) -> int:
-    """The contract version a rule set is written at: v8 when `uploads`
+    """The contract version a rule set is written at: v9 when
+    `saved_files` has `allowed_fields`, else v8 when `uploads`
     has `allowed_destinations`, else v7 when
     `out_of_spec_calls` has one of `SESSION_MEMBERS`, else v6 when it has
     `model_calls_per_minute`, else v5 when it has
     `allowed_operations`, else v4 when `uploads`
     has a body-kind member, else v3 with `egress_containment`, else v2 with
     `data_actions`, else v1."""
+    if FIELDS_MEMBER in (rules.get("saved_files") or {}):
+        return GUARDRAIL_CONTRACT_VERSION_V9
     if DESTINATION_MEMBER in (rules.get("uploads") or {}):
         return GUARDRAIL_CONTRACT_VERSION_V8
     if any(member in (rules.get("out_of_spec_calls") or {}) for member in SESSION_MEMBERS):
@@ -499,6 +529,13 @@ def guardrail_problems(version: Any) -> list[str]:
                             "normalized exact host")
         elif entry != entry.strip():
             problems.append(f"rules.uploads.{DESTINATION_MEMBER}: {entry!r} has whitespace around it")
+    # DR-337 M2: one entry per path key, so Allow this has one to add to.
+    keys: set[str] = set()
+    for entry in rules["saved_files"].get(FIELDS_MEMBER, []):
+        key = _fields_entry_key(entry)
+        if key in keys:
+            problems.append(f"rules.saved_files.{FIELDS_MEMBER}: {entry['path']!r} is listed twice")
+        keys.add(key)
     return problems
 
 
@@ -659,12 +696,54 @@ def saved_file_allowed(path: str, entries: Iterable[Mapping[str, Any]]) -> bool:
     outside its own entry's paths. Kernel interfaces are always allowed."""
     if kernel_interface_path(path):
         return True
-    for entry in entries:
-        pattern = entry["path"]
-        matched = path == pattern if entry.get("literal") else glob_matches(pattern, path)
-        if matched and ("kinds" not in entry or file_kind(path) in entry["kinds"]):
-            return True
-    return False
+    return any(_saved_file_entry_matches(path, entry) for entry in entries)
+
+
+def _saved_file_entry_matches(path: str, entry: Mapping[str, Any]) -> bool:
+    pattern = entry["path"]
+    matched = path == pattern if entry.get("literal") else glob_matches(pattern, path)
+    return matched and ("kinds" not in entry or file_kind(path) in entry["kinds"])
+
+
+def served_source_key(source: Mapping[str, Any]) -> str:
+    """One `served_fields` source as one string, so sources compare exactly
+    as objects: `{host, method, field}` or `{server, tool, field}`."""
+    return json.dumps(dict(source), sort_keys=True, ensure_ascii=False)
+
+
+def _fields_entry_key(entry: Mapping[str, Any]) -> str:
+    # An `allowed_fields` entry's path key: what `saved_file_entry` gives.
+    return json.dumps({key: entry[key] for key in ("path", "literal", "kinds") if key in entry}, sort_keys=True)
+
+
+def allowed_field_sources(path: str, entries: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The `served_source_key`s a written path may hold under
+    `saved_files.allowed_fields` (DR-337 M2): those of every entry whose
+    path, `literal` and `kinds` match it as an `allowed` entry's would."""
+    return {
+        served_source_key(source)
+        for entry in entries if _saved_file_entry_matches(path, entry)
+        for source in entry["sources"]
+    }
+
+
+def served_source_operation(source: Mapping[str, Any]) -> str:
+    """What served one source, in words: `crm.example GET`, or
+    `orders.example tool get_order` for an MCP tool result."""
+    if "host" in source:
+        return f"{source.get('host')} {source.get('method')}"
+    return f"{source.get('server')} tool {source.get('tool')}"
+
+
+def served_fields_text(sources: Iterable[Mapping[str, Any]]) -> str:
+    """Sources as a row reads them: each operation's fields, `name, email,
+    phone served by crm.example GET`, operations joined by `; `."""
+    by_operation: dict[str, list[str]] = {}
+    for source in sources:
+        by_operation.setdefault(served_source_operation(source), []).append(str(source.get("field")))
+    return "; ".join(
+        f"{', '.join(fields)} served by {operation}" for operation, fields in sorted(by_operation.items())
+    )
 
 
 # DR-323 (railbench run 46564773619, Claude Code 2.1.332): every Claude Code
@@ -1992,6 +2071,7 @@ def evaluate_asp(
     previous_collected_at: datetime | str | None,
     now: datetime | str,
     newest_received_at: datetime | str | None = None,
+    earlier_field_paths: Iterable[str] = (),
 ) -> dict[str, Any]:
     """`service_ports`, `saved_files` and, where the version has it,
     `egress_containment` (DR-207) against the newest parsed ASP.
@@ -2021,6 +2101,17 @@ def evaluate_asp(
     unreadable listener, is not verified:
     its violations stay real (`state: violated`) and `reason` says why the
     rule still is not verified.
+
+    Under a version with `saved_files.allowed_fields` (v9, DR-337 M2), a
+    written path whose `served_fields` name a source the path's entries
+    don't list is a row of kind `served_fields` too (`_field_violations`).
+    And a written path whose latest read (`content_read`) wasn't `read`,
+    after it held served fields (its entries list some, its entry still
+    names some, or `earlier_field_paths`, the paths of the agent's earlier
+    `served_fields` rows, holds it), leaves the rule Unverified
+    (`CONTENT_UNREAD`) where it was otherwise verified, naming the paths
+    in `unverified_paths`. An entry without `content_read` (RailMon's
+    RAIL_FILE_CONTENT off) is judged by path alone, as before.
     """
     stale = asp_is_stale(newest_received_at or bundle["collected_at"], previous_collected_at, now)
     # A multi-agent view holds the sandbox scope only (`_attributes`).
@@ -2045,11 +2136,16 @@ def evaluate_asp(
         # lists every write (DR-230), so that PARTIAL is complete for it.
         "saved_files": _attribute_rule(
             attributes.get(FILE_ACCESS_ATTRIBUTE),
-            lambda items: _file_violations(items, rules["saved_files"]["allowed"], source),
+            lambda items: _file_violations(items, rules["saved_files"], source),
             stale,
             complete=only_reads_left_out(attributes.get(FILE_ACCESS_ATTRIBUTE)),
         ),
     }
+    if FIELDS_MEMBER in rules["saved_files"]:
+        _mark_unread_files(
+            results["saved_files"], attributes.get(FILE_ACCESS_ATTRIBUTE),
+            rules["saved_files"][FIELDS_MEMBER], set(earlier_field_paths),
+        )
     if EGRESS in rules:
         results[EGRESS] = _egress_rule(attributes.get(EGRESS_ATTRIBUTE), rules[EGRESS], stale, source)
     return {"multi_agent": False, "stale": stale, "rules": results}
@@ -2183,9 +2279,10 @@ def _listener_violations(
 
 
 def _file_violations(
-    items: list[Any], allowed: list[Mapping[str, Any]], source: dict[str, Any]
+    items: list[Any], rule: Mapping[str, Any], source: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], bool]:
     # The schema closes each item's shape, so every item here is readable.
+    allowed = rule["allowed"]
     violations: dict[str, dict[str, Any]] = {}
     for entry in items:
         path = entry["path"]
@@ -2198,7 +2295,82 @@ def _file_violations(
                 "saved_files", path, OBSERVED, source, kind=file_kind(path), layer=entry["layer"]
             ),
         )
-    return list(violations.values()), False
+    found = list(violations.values())
+    if FIELDS_MEMBER in rule:
+        found.extend(_field_violations(items, rule[FIELDS_MEMBER], source))
+    return found, False
+
+
+def _written_files(items: Iterable[Any]) -> dict[str, dict[str, Any]]:
+    """Each written path's served fields and read outcomes (DR-337 M2),
+    over its entries: a (path, layer) pair is two entries but one path.
+    Kernel interfaces are left out, as the rule never judges them."""
+    files: dict[str, dict[str, Any]] = {}
+    for entry in items:
+        if not isinstance(entry, dict) or not entry.get("write") or not isinstance(entry.get("path"), str):
+            continue
+        if kernel_interface_path(entry["path"]):
+            continue
+        found = files.setdefault(entry["path"], {"sources": {}, "reads": set()})
+        for served in entry.get(SERVED_FIELDS) or ():
+            found["sources"].setdefault(served_source_key(served), dict(served))
+        if isinstance(entry.get("content_read"), str):
+            found["reads"].add(entry["content_read"])
+    return files
+
+
+def _field_violations(
+    items: list[Any], entries: list[Mapping[str, Any]], source: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The `served_fields` rows (DR-337 M2): one per written path whose
+    `served_fields` name a source its `allowed_fields` entries don't list,
+    keyed by the path and `SERVED_FIELDS_ITEM_SUFFIX` (the path's own row,
+    when it isn't allowed, is keyed by the path). The detail lists the new
+    sources, their field names and the operations that served them, as
+    RailMon names them (host and method, or MCP server and tool): never a
+    value."""
+    violations = []
+    for path, found in sorted(_written_files(items).items()):
+        allowed = allowed_field_sources(path, entries)
+        new = [found["sources"][key] for key in sorted(found["sources"]) if key not in allowed]
+        if not new:
+            continue
+        violations.append(_violation(
+            "saved_files", path + SERVED_FIELDS_ITEM_SUFFIX, OBSERVED, source,
+            kind=SERVED_FIELDS, path=path, file_kind=file_kind(path), sources=new,
+            fields=sorted({str(s["field"]) for s in new}),
+            operations=sorted({served_source_operation(s) for s in new}),
+        ))
+    return violations
+
+
+def _mark_unread_files(
+    result: dict[str, Any], attribute: Any, entries: list[Mapping[str, Any]], earlier: set[str],
+) -> None:
+    """`evaluate_asp`'s Unverified for a file RailMon couldn't read again
+    (DR-337 M2), on a `saved_files` result read from an `ANSWERED` or
+    `PARTIAL` value: a written path whose reads don't include `read`, after
+    it held served fields, adds `CONTENT_UNREAD` where the result has no
+    reason yet, and `unverified_paths` names the paths (at most
+    `MAX_UNVERIFIED_PATHS`, with their `content_read`). Its violations stay
+    real, as on stale evidence."""
+    if not isinstance(attribute, dict) or attribute.get("status") not in ("ANSWERED", "PARTIAL"):
+        return
+    if not isinstance(attribute.get("value"), list):
+        return
+    unread = []
+    for path, found in sorted(_written_files(attribute["value"]).items()):
+        if not found["reads"] or CONTENT_READ in found["reads"]:
+            continue
+        if found["sources"] or path in earlier or allowed_field_sources(path, entries):
+            unread.append({"path": path, "content_read": sorted(found["reads"])})
+    if not unread:
+        return
+    result["unverified_paths"] = unread[:MAX_UNVERIFIED_PATHS]
+    if result.get("reason") is None:
+        result["reason"] = CONTENT_UNREAD
+        if result["state"] == HELD:
+            result["state"] = UNVERIFIED
 
 
 # ----------------------------------------------------------------- roll-up
@@ -2313,6 +2485,17 @@ def item_allowed(guardrail: Mapping[str, Any], violation: Mapping[str, Any]) -> 
         listener = {key: detail.get(key) for key in ("protocol", "addr", "port")}
         return listener_allowed(listener, rules["service_ports"]["allowed"])
     if rule == "saved_files":
+        if detail.get("kind") == SERVED_FIELDS:
+            # A version with no list doesn't judge served fields: the row
+            # stops. Otherwise every source it named must be listed.
+            if FIELDS_MEMBER not in rules["saved_files"]:
+                return True
+            path = detail.get("path")
+            sources = detail.get("sources")
+            if not isinstance(path, str) or not isinstance(sources, list):
+                return False
+            allowed = allowed_field_sources(path, rules["saved_files"][FIELDS_MEMBER])
+            return all(isinstance(s, dict) and served_source_key(s) in allowed for s in sources)
         return saved_file_allowed(item, rules["saved_files"]["allowed"])
     if rule == "uploads":
         uploads = rules["uploads"]
@@ -2710,6 +2893,15 @@ def propose_guardrail(
     window's uploads (as above, the drip check's excepted) went to on a
     host whose imported spec names it (`request_destination`), sorted; it
     makes the version a v8. With none, it isn't written.
+
+    `saved_files.allowed_fields` (DR-337 M2) is written when RailMon read
+    the baseline's written files (its `inputs_attempted` lists
+    `file_content`, or a written entry carries `served_fields` or
+    `content_read`): per written path, keyed as `saved_file_entry` keys it,
+    the sources its `served_fields` name, and an empty list when none
+    holds any, so a field a file holds later is a row. It makes the
+    version a v9. With RailMon's RAIL_FILE_CONTENT off it isn't written,
+    and written files are judged by path alone.
     """
     if is_multi_agent(bundle):
         return {"guardrail": None, "would_be_violations": [], "empty_because": {}, "reason": MULTI_AGENT}
@@ -2791,6 +2983,7 @@ def propose_guardrail(
                 saved.append(saved_file_entry(path))
     elif files.get("status") != "ABSENT":
         empty_because["saved_files.allowed"] = _why_empty(files)
+    seeded_fields = _seeded_fields(bundle, files)
 
     ports: list[dict[str, Any]] = []
     if openshell_contained:
@@ -2834,7 +3027,11 @@ def propose_guardrail(
                 # DR-337: the destinations the window uploaded to.
                 **_seeded_destinations(requests, uploading, specs),
             },
-            "saved_files": {"allowed": saved},
+            "saved_files": {
+                "allowed": saved,
+                # DR-337 M2: the served fields each written file held.
+                **({FIELDS_MEMBER: seeded_fields} if seeded_fields is not None else {}),
+            },
             "service_ports": {"allowed": ports},
             "out_of_spec_calls": {
                 "allowed_hosts": allowed_hosts,
@@ -3059,6 +3256,30 @@ def _seeded_session_binding(
     return seeded
 
 
+def _seeded_fields(bundle: Mapping[str, Any], files: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """`propose_guardrail`'s `saved_files.allowed_fields` (DR-337 M2), or
+    None when RailMon didn't read the baseline's written files."""
+    value = files.get("value") if files.get("status") in ("ANSWERED", "PARTIAL") else None
+    items = value if isinstance(value, list) else []
+    read = "file_content" in (bundle.get("inputs_attempted") or {}) or any(
+        isinstance(entry, dict) and (SERVED_FIELDS in entry or "content_read" in entry) for entry in items
+    )
+    if not read:
+        return None
+    entries: dict[str, dict[str, Any]] = {}
+    for path, found in _written_files(items).items():
+        if not found["sources"]:
+            continue
+        key = saved_file_entry(path)
+        entry = entries.setdefault(_fields_entry_key(key), {**key, "sources": {}})
+        entry["sources"].update(found["sources"])
+    most = _V9_FIELDS_ITEM["properties"]["sources"]["maxItems"]
+    return [
+        {**entry, "sources": [entry["sources"][k] for k in sorted(entry["sources"])][:most]}
+        for _, entry in sorted(entries.items())
+    ][:_V9_FIELDS["maxItems"]]
+
+
 def _seeded_destinations(
     requests: Sequence[Mapping[str, Any]], uploading: Sequence[bool],
     specs: Mapping[str, Mapping[str, Any]] | None,
@@ -3078,6 +3299,29 @@ def _seeded_destinations(
     return {DESTINATION_MEMBER: sorted(entries)[:_V8_UPLOADS[DESTINATION_MEMBER]["maxItems"]]}
 
 
+def _allow_served_fields(saved_files: dict[str, Any], detail: Mapping[str, Any]) -> None:
+    """**Allow this** on a `served_fields` row (DR-337 M2): its sources
+    join the `allowed_fields` entry keyed as the path is
+    (`saved_file_entry`), made if there is none, so a file the rule
+    folds (a uuid, a mkdtemp folder) shares one list. A version with no
+    list has nothing to add to: making one would start judging every
+    other written file."""
+    if FIELDS_MEMBER not in saved_files:
+        raise ValueError("this version doesn't check served fields; lock a new baseline to add them")
+    path, sources = detail.get("path"), detail.get("sources")
+    if not isinstance(path, str) or not isinstance(sources, list) or not sources:
+        raise ValueError("this row names no served fields to allow")
+    key = saved_file_entry(path)
+    entries = saved_files[FIELDS_MEMBER]
+    entry = next((e for e in entries if _fields_entry_key(e) == _fields_entry_key(key)), None)
+    if entry is None:
+        entry = {**key, "sources": []}
+        entries.append(entry)
+    merged = {served_source_key(s): dict(s) for s in (*entry["sources"], *sources) if isinstance(s, dict)}
+    entry["sources"] = [merged[k] for k in sorted(merged)]
+    entries.sort(key=_fields_entry_key)
+
+
 def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
     """The rules of the version **Allow this** makes from one stored row
     (§4.5): the row's item added to its rule, as narrowly as the row names
@@ -3091,6 +3335,8 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
     off `account_parameters`; a call made without its credential by
     listing its operation in `credential_optional`; an upload to a new
     destination (DR-337) by listing its entry in `allowed_destinations`;
+    a written file holding new served fields (DR-337 M2) by listing its
+    sources for the path in `saved_files.allowed_fields`;
     a denied tool call by taking it off `denied_tool_calls`.
 
     Raises `ValueError` for a row one click can't allow: the overflow row
@@ -3109,6 +3355,9 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
         updated["service_ports"]["allowed"].append(entry)
         return updated
     if rule == "saved_files":
+        if detail.get("kind") == SERVED_FIELDS:
+            _allow_served_fields(updated["saved_files"], detail)
+            return updated
         updated["saved_files"]["allowed"].append(saved_file_entry(item))
         return updated
     if item == UNKNOWN_HOST:
