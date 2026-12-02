@@ -12,7 +12,11 @@ section numbers below are its. Later versions add optional rules: v2
 members that body kinds read (REST uploads, `design/2026-10-30-rest-uploads`,
 M2): only a body `raildash.body_kinds` can't show to be `parameters` is
 judged against the upload hosts, and parameters past the day's drip budget
-count as uploads (`RAILDASH_BODY_KINDS=off` is the back-out switch).
+count as uploads (`RAILDASH_BODY_KINDS=off` is the back-out switch); v5
+gives `out_of_spec_calls` the optional `allowed_operations` (DR-326): with
+an API spec imported for a host, a request whose method and path the spec
+doesn't define, or whose JSON body sets a top-level field the spec marks
+`readOnly` or doesn't list, is out of spec unless that row key is listed.
 
 Like `raildash.asp`, this module has no database, HTTP or UI dependency and
 never reads the clock: every time it needs is an argument. Storage and the
@@ -51,7 +55,8 @@ and the pieces they are built from: `validate_guardrail`, `asp_is_stale`,
 `is_multi_agent`, `normalize_host`, `host_matches`, `host_allowed`,
 `glob_matches`, `file_kind`, `kernel_interface_path`, `saved_file_allowed`,
 `listener_allowed`, `listener_item`, `normalize_mcp_server`,
-`tool_call_server`, `mcp_item`, `carries_body`, `requested_tool_calls`, and
+`tool_call_server`, `mcp_item`, `carries_body`, `requested_tool_calls`,
+`spec_violations`, and
 for body kinds `body_kinds_on`, `upload_hosts`, `request_body_kind`,
 `body_counts` and `merge_row_bodies`.
 
@@ -143,7 +148,7 @@ from .asp import (
     BUNDLE_VERSION_V2, FILE_ACCESS_ATTRIBUTE, identity_problems, only_reads_left_out, generated_name_template,
 )
 from . import body_kinds as _bk
-from .ingest import _header, legacy_exchange
+from .ingest import _header, _split_host_path, legacy_exchange
 from .json_safety import (
     MAX_SAFE_JSON_BYTES,
     JSONStructureGuard,
@@ -169,17 +174,28 @@ SCHEMA_V3: dict[str, Any] = json.loads(SCHEMA_V3_PATH.read_text())
 # both optional. A version is v4 exactly when its `uploads` has one of them.
 SCHEMA_V4_PATH = SCHEMA_PATH.with_name("guardrail-version-v4.schema.json")
 SCHEMA_V4: dict[str, Any] = json.loads(SCHEMA_V4_PATH.read_text())
+# DR-326: v5 adds `out_of_spec_calls.allowed_operations`, the operations
+# and request-body fields allowed past the host's imported API spec, and has
+# v4's three `uploads` members optional. A version is v5 exactly when it has
+# `allowed_operations`.
+SCHEMA_V5_PATH = SCHEMA_PATH.with_name("guardrail-version-v5.schema.json")
+SCHEMA_V5: dict[str, Any] = json.loads(SCHEMA_V5_PATH.read_text())
 _VALIDATORS = {
     1: _VALIDATOR,
     2: Draft202012Validator(SCHEMA_V2, format_checker=FormatChecker()),
     3: Draft202012Validator(SCHEMA_V3, format_checker=FormatChecker()),
     4: Draft202012Validator(SCHEMA_V4, format_checker=FormatChecker()),
+    5: Draft202012Validator(SCHEMA_V5, format_checker=FormatChecker()),
 }
 
 GUARDRAIL_CONTRACT_VERSION = SCHEMA["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V2 = SCHEMA_V2["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V3 = SCHEMA_V3["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V4 = SCHEMA_V4["properties"]["guardrail_contract_version"]["const"]
+GUARDRAIL_CONTRACT_VERSION_V5 = SCHEMA_V5["properties"]["guardrail_contract_version"]["const"]
+_OPERATION_ENTRY = Draft202012Validator(
+    SCHEMA_V5["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]["allowed_operations"]["items"]
+)
 UPLOADS_V4_MEMBERS = ("body_kind_overrides", "parameters_budget", "parameters_only_hosts")
 RULES = ("uploads", "saved_files", "service_ports", "out_of_spec_calls")
 DATA_ACTIONS = "data_actions"
@@ -214,9 +230,12 @@ def contract_rules(contract: Mapping[str, Any] | None) -> tuple[str, ...]:
 
 
 def contract_version(rules: Mapping[str, Any]) -> int:
-    """The contract version a rule set is written at: v4 when `uploads`
+    """The contract version a rule set is written at: v5 when
+    `out_of_spec_calls` has `allowed_operations`, else v4 when `uploads`
     has a body-kind member, else v3 with `egress_containment`, else v2 with
     `data_actions`, else v1."""
+    if "allowed_operations" in (rules.get("out_of_spec_calls") or {}):
+        return GUARDRAIL_CONTRACT_VERSION_V5
     if any(member in (rules.get("uploads") or {}) for member in UPLOADS_V4_MEMBERS):
         return GUARDRAIL_CONTRACT_VERSION_V4
     if EGRESS in rules:
@@ -224,6 +243,20 @@ def contract_version(rules: Mapping[str, Any]) -> int:
     if DATA_ACTIONS in rules:
         return GUARDRAIL_CONTRACT_VERSION_V2
     return GUARDRAIL_CONTRACT_VERSION
+
+
+def without_empty_operations(rules: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The rules with an empty `out_of_spec_calls.allowed_operations`
+    dropped, so an editor that clears the list saves the rule set's one
+    encoding (as Allow this drops an emptied `parameters_only_hosts`).
+    Anything else is returned as it is, for the contract check to judge."""
+    out_of_spec = rules.get("out_of_spec_calls") if isinstance(rules, Mapping) else None
+    if not isinstance(out_of_spec, Mapping) or out_of_spec.get("allowed_operations") != []:
+        return rules
+    trimmed = {key: value for key, value in out_of_spec.items() if key != "allowed_operations"}
+    return {**rules, "out_of_spec_calls": trimmed}
+
+
 LISTENERS_ATTRIBUTE = "observed_listeners"
 
 HELD, VIOLATED, UNVERIFIED = "held", "violated", "unverified"
@@ -355,6 +388,25 @@ def guardrail_problems(version: Any) -> list[str]:
         if type(cap) is not int:
             problems.append(f"rules.uploads.max_request_bytes.{host}: must be an integer")
     problems.extend(_body_kind_problems(rules["uploads"]))
+    for entry in rules["out_of_spec_calls"].get("allowed_operations", []):
+        if _operation_host_problem(entry):
+            problems.append(f"rules.out_of_spec_calls.allowed_operations: {entry!r} does not start with a "
+                            "normalized exact host")
+    return problems
+
+
+def _operation_host_problem(entry: str) -> bool:
+    # A row key names the one host its request went to.
+    host = entry.split(" ", 1)[0]
+    return host.startswith("*.") or not _is_host_pattern(host)
+
+
+def allowed_operation_problems(entry: Any) -> list[str]:
+    """Why one `out_of_spec_calls` row key can't be an `allowed_operations`
+    entry (v5's item schema and its exact host), or `[]`."""
+    problems = [error.message for error in _OPERATION_ENTRY.iter_errors(entry)]
+    if not problems and _operation_host_problem(entry):
+        problems.append("does not start with a normalized exact host")
     return problems
 
 
@@ -1187,8 +1239,84 @@ def body_needs_upload_host(body: bool, kind: Mapping[str, Any] | None, host: str
     return body and (kind is None or host is None or body_counts(kind, host, uploads))
 
 
+# `out_of_spec_calls` row kinds an imported API spec raises (DR-326); each
+# is allowed by its exact row key in `allowed_operations`.
+SPEC_ROW_KINDS = ("operation", "field")
+# An operation row keys its path with each segment that holds a digit, or
+# is longer than this, written `*`: ids and tokens would otherwise make a
+# row per object the agent touched. An API version segment (`v1`, `v2.1`)
+# is kept: it names the API, not an object.
+SPEC_KEY_SEGMENT_CHARS = 32
+_API_VERSION_SEGMENT = re.compile(r"v\d{1,3}(?:\.\d{1,3})?", re.IGNORECASE)
+
+
+def spec_key_path(path: str) -> str:
+    """The path an `operation` row is keyed by (`SPEC_KEY_SEGMENT_CHARS`)."""
+    return "/".join(
+        "*" if len(part) > SPEC_KEY_SEGMENT_CHARS
+        or (any(char.isdigit() for char in part) and not _API_VERSION_SEGMENT.fullmatch(part)) else part
+        for part in path.split("/")
+    )
+
+
+def spec_violations(
+    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any], source: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """`out_of_spec_calls` against the host's imported API spec (DR-326).
+
+    A request whose method and path match no operation of the spec is an
+    `operation` row keyed `<host> <METHOD> <path>`, the path with no query
+    and each id-like segment written `*` (`spec_key_path`; the detail keeps
+    the path as sent). A `HEAD` the spec doesn't list is read as its `GET`,
+    and an index that couldn't place every operation of its spec
+    (`api_specs.complete_operations`) raises no operation row. A
+    request matched to an operation whose JSON request schema lists its
+    fields (`api_specs.body_fields`) gets a `field` row keyed `<host>
+    <METHOD> <path template> <field>` for each top-level field of its JSON
+    object body the schema marks `readOnly` (`read_only_field`) or doesn't
+    list (`unlisted_field`). A request with no host, method or
+    origin-form path, a capture that can't be read, and a body that isn't
+    one whole JSON object get no row: what can't be read isn't called out
+    of spec."""
+    from . import api_specs
+
+    exchange = _exchange(interaction) if host is not None else None
+    request = exchange.get("request") if exchange is not None else None
+    if not isinstance(request, dict):
+        return []
+    method, path = request.get("method"), _split_host_path(request)[1]
+    if not isinstance(method, str) or not method.strip() or not isinstance(path, str) or not path.startswith("/"):
+        return []
+    method = method.strip().upper()
+    path = path.split("?", 1)[0].split("#", 1)[0]
+    operation = api_specs.match(spec, method, path)
+    if operation is None and method == "HEAD":
+        operation = api_specs.match(spec, "GET", path)
+    if operation is None:
+        if not api_specs.complete_operations(spec):
+            return []
+        return [_violation("out_of_spec_calls", f"{host} {method} {spec_key_path(path)}", OBSERVED, source,
+                           kind="operation", host=host, method=method, path=path)]
+    if not _bk.request_carries_body(request):
+        return []
+    record = api_specs.body_fields(operation, _bk.media_types(request.get("headers")))
+    if record is None:
+        return []
+    body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
+    if not parsed or not isinstance(body, dict):
+        return []
+    template = str(operation.get("path"))
+    return [
+        _violation("out_of_spec_calls", f"{host} {method} {template} {field}", OBSERVED, source,
+                   kind="field", host=host, method=method, path=path, template=template, field=field,
+                   reasons=[reason], operation=api_specs.operation_name(operation))
+        for field, reason in api_specs.unexpected_fields(record, body)
+    ]
+
+
 def evaluate_request(
-    guardrail: Mapping[str, Any], interaction: Mapping[str, Any], *, body_kind: Any = _CLASSIFY
+    guardrail: Mapping[str, Any], interaction: Mapping[str, Any], *, body_kind: Any = _CLASSIFY,
+    spec: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """`uploads` and `out_of_spec_calls` against one captured request.
 
@@ -1214,6 +1342,11 @@ def evaluate_request(
     `body_kind` is the request's body kind as the caller already judged it
     (the store applies the drip check, which needs history); by default it
     is classified here, without the drip check.
+
+    `spec` is the request host's imported API spec index, if any: with
+    one, `out_of_spec_calls` also checks the request's operation and body
+    fields against it (`spec_violations`), whether or not the host is
+    allowed.
     """
     rules = guardrail["rules"]
     uploads, out_of_spec = rules["uploads"], rules["out_of_spec_calls"]
@@ -1282,6 +1415,12 @@ def evaluate_request(
                 "out_of_spec_calls", key, REQUESTED, source,
                 kind="mcp_server", server=server, tool=name,
             )
+        )
+    if spec:
+        allowed_operations = set(out_of_spec.get("allowed_operations", ()))
+        found_out_of_spec.extend(
+            found for found in spec_violations(interaction, host, spec, source)
+            if found["item"] not in allowed_operations
         )
     return {
         "uploads": found_uploads,
@@ -1782,6 +1921,8 @@ def item_allowed(guardrail: Mapping[str, Any], violation: Mapping[str, Any]) -> 
         if detail.get("kind") == "mcp_server":
             server = detail.get("server")
             return server is not None and server in out_of_spec["allowed_mcp_servers"]
+        if detail.get("kind") in SPEC_ROW_KINDS:
+            return item in out_of_spec.get("allowed_operations", ())
         return item != UNKNOWN_HOST and host_allowed(item, out_of_spec["allowed_hosts"])
     if rule == DATA_ACTIONS:
         if DATA_ACTIONS not in rules:
@@ -2254,10 +2395,12 @@ def propose_guardrail(
         guardrail["rules"][EGRESS] = {"require": "contained"}
     guardrail["guardrail_contract_version"] = contract_version(guardrail["rules"])
     # What the agent called before the lock that nothing declared: not
-    # seeded, since surfacing it is what the rule is for.
+    # seeded, since surfacing it is what the rule is for. That includes an
+    # operation or field the host's imported API spec doesn't define.
     seen: set[str] = set()
     for request, sends, drip, kind in zip(requests, uploading, dripped, kinds):
-        for found in evaluate_request(guardrail, request)["out_of_spec_calls"]:
+        spec = (specs or {}).get(normalize_host(request.get("host")) or "")
+        for found in evaluate_request(guardrail, request, spec=spec)["out_of_spec_calls"]:
             if found["item"] not in seen:
                 seen.add(found["item"])
                 would_be.append(found)
@@ -2429,6 +2572,8 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
     (§4.5): the row's item added to its rule, as narrowly as the row names
     it. A listener is allowed by its own protocol, address and port; a path
     as a literal entry, or as its glob (`saved_file_entry`); a host by its exact name; an MCP row by its server;
+    an operation or field outside the host's API spec by its row key in
+    `allowed_operations` (which makes the version a v5);
     a denied tool call by taking it off `denied_tool_calls`.
 
     Raises `ValueError` for a row one click can't allow: the overflow row
@@ -2479,6 +2624,12 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
                 out_of_spec["allowed_mcp_servers"] = sorted(
                     [*out_of_spec["allowed_mcp_servers"], server]
                 )
+            return updated
+        if detail.get("kind") in SPEC_ROW_KINDS:
+            # Exactly this operation or field, as the row keys it: the path
+            # is the agent's own, so it is matched literally, never as a glob.
+            if item not in out_of_spec.get("allowed_operations", ()):
+                out_of_spec["allowed_operations"] = sorted([*out_of_spec.get("allowed_operations", ()), item])
             return updated
         _refuse_wildcard_host(item)
         if not host_allowed(item, out_of_spec["allowed_hosts"]):

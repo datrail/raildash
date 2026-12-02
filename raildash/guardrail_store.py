@@ -267,9 +267,10 @@ CREATE INDEX IF NOT EXISTS openshell_policies_identity
     ON openshell_policies(identity_kind, identity_value, policy_id);
 
 -- REST uploads M3: an OpenAPI spec the user imported for one host, as
--- `raildash.api_specs.parse_spec` indexes it (operations and their upload
--- marks; the file itself isn't kept). Requests to the host are classified
--- with it from then on (step 3), for every agent.
+-- `raildash.api_specs.parse_spec` indexes it (operations, their upload
+-- marks and request fields; the file itself isn't kept). Requests to the
+-- host are classified with it from then on (step 3), and `out_of_spec_calls`
+-- checks their operation and fields against it (DR-326), for every agent.
 CREATE TABLE IF NOT EXISTS api_specs (
     host        TEXT PRIMARY KEY,
     sha256      TEXT NOT NULL,
@@ -370,7 +371,9 @@ def _allowed_by_one_click(contract: Mapping[str, Any], row: Mapping[str, Any]) -
     a captured Host header is the agent's own text, and one too long or
     with a `/` or a space in it can't be listed."""
     rules = g.with_item_allowed(contract["rules"], row)
-    g.validate_guardrail({**contract, "rules": rules})
+    # Checked at the contract version the new version will be written at
+    # (`_create_version_locked`): allowing an operation makes it a v5.
+    g.validate_guardrail({**contract, "rules": rules, "guardrail_contract_version": g.contract_version(rules)})
     return rules
 
 
@@ -783,14 +786,12 @@ class GuardrailCustody:
         if g.DATA_ACTIONS in contract["rules"]:
             self._queue_not_offered_locked(kind, value, interaction, calls, now)
         body_kind = None
+        spec = self._api_specs_locked().get(g.normalize_host(interaction.get("host")) or "")
         if g.body_kinds_on() and g.carries_body(interaction):
             uploads = contract["rules"]["uploads"]
-            body_kind = g.request_body_kind(
-                interaction, uploads.get("body_kind_overrides", ()),
-                self._api_specs_locked().get(g.normalize_host(interaction.get("host")) or ""),
-            )
+            body_kind = g.request_body_kind(interaction, uploads.get("body_kind_overrides", ()), spec)
             body_kind = self._drip_check_locked(kind, value, contract, interaction, body_kind, now)
-        result = g.evaluate_request(contract, interaction, body_kind=body_kind)
+        result = g.evaluate_request(contract, interaction, body_kind=body_kind, spec=spec)
         if not result["tool_calls"]["readable"]:
             self._mark(kind, value, MARK_TOOL_CALLS_UNREADABLE, now)
         self._record_violations(
@@ -1036,6 +1037,7 @@ class GuardrailCustody:
         ASP against it, and record the action. The caller holds the write
         transaction."""
         version_id = f"grd-{uuid.uuid4()}"
+        rules = g.without_empty_operations(rules)
         contract = {
             # DR-205: a version with the data_actions rule is a v2; one
             # without stays v1, exactly as before.
@@ -1671,9 +1673,10 @@ class GuardrailCustody:
                 index = json.loads(row["index_json"])
             except ValueError:
                 continue
-            # An index another RailDash version wrote is read as no spec:
-            # the panel says to import it again.
-            if isinstance(index, dict) and index.get("index_version") == api_specs.INDEX_VERSION:
+            # An index of a version this RailDash doesn't read is read as no
+            # spec: the panel says to import it again. A v1 index is read
+            # for its upload marks only: it checks no operation or field.
+            if isinstance(index, dict) and api_specs.readable(index):
                 specs[row["host"]] = index
         self.__dict__["_api_specs_cache"] = (stamp, specs)
         return specs
@@ -2161,6 +2164,11 @@ class GuardrailCustody:
             in_force = json.loads(active["contract_json"]) if active is not None else None
             for row in rows:
                 row["allowable"] = _one_click_allowable(in_force, row)
+                if (row["rule"] == "out_of_spec_calls" and not row["overflow"]
+                        and (row.get("detail") or {}).get("kind") in g.SPEC_ROW_KINDS):
+                    # Whether Allow this can list the row's key at all,
+                    # counting or not (`allowable` is Allow all's answer).
+                    row["key_listable"] = g.allowed_operation_problems(row["item"]) == []
             versions = [
                 self._version_view(row, active=active is not None
                                    and row["guardrail_version_id"] == active["guardrail_version_id"])

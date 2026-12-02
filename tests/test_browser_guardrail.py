@@ -1039,3 +1039,72 @@ def test_an_api_spec_is_imported_for_a_host_and_listed(tmp_path):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_rows_outside_a_hosts_api_spec_read_in_words_and_allow_this_clears_them(tmp_path):
+    """DR-326: with a spec imported, an operation it doesn't define and a
+    field it marks read-only are out-of-spec rows the panel says in words;
+    Allow this lists the operation in the version's policy."""
+    from test_api_specs import PORTAL, PORTAL_SPEC
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    value = asp(listeners=[DEMO_LISTENER])
+    asp_id = store.load_asp(json.dumps(value).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
+    rules["out_of_spec_calls"]["allowed_hosts"].append(PORTAL)
+    store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    store.import_api_spec(PORTAL, json.dumps(PORTAL_SPEC).encode())
+    store.close()
+
+    def portal_capture(url, token, method, path, body=None):
+        item = copy.deepcopy(capture()[0])
+        item["timestamp"] = _now()
+        item["interaction_id"] = f"{method}{path}"
+        headers = {k: v for k, v in item["request"]["headers"].items()
+                   if k not in ("content-length", "content-type")}
+        headers["host"] = PORTAL
+        if body is not None:
+            headers.update({"content-type": "application/json", "content-length": str(len(json.dumps(body)))})
+        item["request"] = {"method": method, "path": path, "headers": headers, "body": body}
+        _post(url, "/webhook/http-interactions", token,
+              json.dumps({"session_id": "browser", "interactions": [item]}).encode())
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        token = (tmp_path / "raildash.db.token").read_text().strip()
+        _heartbeat(url, token)
+        portal_capture(url, token, "DELETE", "/v1/profiles/abc123")
+        portal_capture(url, token, "PATCH", "/v1/profiles/abc123", {"tier": "staff"})
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            card = page.locator("#guardrail-body .guardrail-card")
+            delete = card.locator("tr", has=page.locator("code", has_text=f"{PORTAL} DELETE /v1/profiles/*"))
+            expect(delete).to_contain_text(f"DELETE /v1/profiles/abc123 isn't in {PORTAL}'s spec", timeout=TIMEOUT)
+            tier = card.locator("tr", has=page.locator("code", has_text=f"{PORTAL} PATCH /v1/profiles/{{ref}} tier"))
+            expect(tier).to_contain_text("PATCH /v1/profiles/{ref} sets tier, which the spec marks read-only")
+            delete.get_by_role("button", name="Allow this").click()
+            expect(delete).to_contain_text("allowed by g2", timeout=TIMEOUT)
+            card.locator(".guardrail-active-policy > summary").click()
+            expect(card.locator(".guardrail-active-policy")).to_contain_text(
+                f"Allowed outside the API spec{PORTAL} DELETE /v1/profiles/*")
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)

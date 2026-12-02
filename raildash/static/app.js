@@ -1347,6 +1347,9 @@ function renderGuardrailPolicy(rules, openshell = false) {
   add("Service ports", listOrNone(rules.service_ports.allowed, (entry) => describePort(entry, openshell)));
   add("Hosts it may call", listOrNone(rules.out_of_spec_calls.allowed_hosts));
   add("MCP servers", listOrNone(rules.out_of_spec_calls.allowed_mcp_servers));
+  // DR-326 (a v5 version only): operations and fields allowed past a host's API spec.
+  const operations = rules.out_of_spec_calls.allowed_operations || [];
+  if (operations.length) add("Allowed outside the API spec", operations.join("; "));
   // DR-205: what each MCP tool may do with data (a v2 version only).
   const actions = rules.data_actions;
   if (actions) {
@@ -1637,7 +1640,11 @@ function renderApiSpecs(specs, refresh) {
     const name = [spec.title, spec.version].filter((part) => typeof part === "string" && part).join(" ");
     li.append(el("span", "muted", ` ${name ? `${name} · ` : ""}${fmtInt(spec.operations || 0)} operations, ` +
       `${fmtInt(spec.upload_operations || 0)} take files or content` +
-      (spec.current ? "" : " · from an older RailDash: import it again")));
+      (!spec.current ? " · from an older RailDash: import it again"
+        : spec.fields_checked === false
+          ? " · from an older RailDash: import it again to check its operations and body fields"
+          : spec.operations_checked === false
+            ? " · calls outside its operations aren't flagged: some of the spec couldn't be read" : "")));
     li.append(guardrailButton("Remove", async () => {
       await tokenFetch(apiUrl(`/api/api-specs/${encodeURIComponent(spec.host)}`), { method: "DELETE" });
       refresh();
@@ -1938,6 +1945,20 @@ function renderRulesEditor(rules, buttonLabel, basis, onSave) {
   return details;
 }
 
+// DR-326: `out_of_spec_calls` rows an imported API spec raises, allowed by
+// their exact item (`allowed_operations`), and a line saying what they are.
+const SPEC_ROW_KINDS = ["operation", "field"];
+const SPEC_FIELD_REASONS = {
+  read_only_field: "which the spec marks read-only",
+  unlisted_field: "which the spec doesn't list",
+};
+
+function describeSpecRow(detail) {
+  if (detail.kind === "operation") return `${detail.method} ${detail.path} isn't in ${detail.host}'s spec`;
+  const reason = SPEC_FIELD_REASONS[(detail.reasons || [])[0]] || "which the spec doesn't allow";
+  return `${detail.method} ${detail.template} sets ${detail.field}, ${reason}`;
+}
+
 // Whether **Allow this** can work on a row: the server refuses the overflow
 // row, a request with no host, a wildcard host (the agent's own Host header)
 // and a tool name with no MCP server, and nothing is allowed without an
@@ -1948,9 +1969,13 @@ function guardrailRowAllowable(row, hasActive) {
   // Not being contained is lifted by an edit that stops requiring it.
   if (row.rule === "egress_containment") return false;
   const hostRow = row.detail.kind === "host"
-    || (row.rule === "out_of_spec_calls" && row.detail.kind !== "mcp_server");
+    || (row.rule === "out_of_spec_calls" && !["mcp_server", ...SPEC_ROW_KINDS].includes(row.detail.kind));
   if (hostRow && row.item.includes("*")) return false;
   if (row.detail.kind === "mcp_server" && !row.detail.server) return false;
+  // A spec row's key holds the agent's own method and path: the server says
+  // whether it can be listed (an over-long path or an odd method can't),
+  // whether or not the row counts.
+  if (SPEC_ROW_KINDS.includes(row.detail.kind) && row.key_listable === false) return false;
   // A tool name is the agent's own: with a * it would allow as a glob, and
   // calls past the cap name no endpoint to allow them at.
   if (row.rule === "data_actions"
@@ -2130,6 +2155,9 @@ function renderGuardrailRow(row, refresh, hasActive, active = null) {
     const bodies = renderBodyKinds(row, active, refresh);
     if (bodies) item.append(bodies);
   }
+  if (!row.overflow && row.rule === "out_of_spec_calls" && SPEC_ROW_KINDS.includes(row.detail.kind)) {
+    item.append(el("div", "muted", describeSpecRow(row.detail)));
+  }
   // The server's own verdict: a row counts only while unacknowledged and
   // disallowed by the version in force, so none counts with no guardrail.
   const status = row.allowed_by
@@ -2250,6 +2278,9 @@ function renderGuardrailProposal(proposal, refresh) {
       const item = el("li");
       item.append(el("code", null, violation.item),
         el("span", "muted", ` ${GUARDRAIL_RULE_LABELS[violation.rule] || violation.rule}, ${violation.evidence_class}`));
+      if (violation.rule === "out_of_spec_calls" && SPEC_ROW_KINDS.includes(violation.detail.kind)) {
+        item.append(el("span", "muted", ` · ${describeSpecRow(violation.detail)}`));
+      }
       list.append(item);
     });
     section.append(list);

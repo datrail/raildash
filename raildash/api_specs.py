@@ -18,9 +18,19 @@ shape to decide (a schema says what the server accepts, not what the agent
 sent). The vendor writes `operationId` and the summary, so they are shown
 as reasons only (DR-205's weak-read rule).
 
+For the guardrail's `out_of_spec_calls` (DR-326) the index also keeps,
+per JSON request media type, the top-level properties the request schema
+lists, the `readOnly` ones, and whether it takes properties it doesn't
+list (`fields`): a request to an operation the spec doesn't define, or one
+setting a field the spec marks read-only or doesn't list, is out of spec.
+Only a schema read plainly to the end gives a record (`$ref`s within the
+spec and an `allOf` of such schemas merged); `anyOf`, `oneOf` or anything
+past the walk's bounds gives none, and its fields aren't judged.
+
 Pure: no I/O and no store. `parse_spec` reads the file into the index,
-`match` finds a request's operation in it, and `upload_reasons` says what
-the operation's mark is for the request's media type.
+`match` finds a request's operation in it, `upload_reasons` says what
+the operation's mark is for the request's media type, and `body_fields`
+and `unexpected_fields` what its schema says of a JSON body's fields.
 """
 
 from __future__ import annotations
@@ -49,8 +59,14 @@ MAX_REASONS = 4
 MAX_TEXT = 160
 METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 # Bumped when what the index holds or how it is read changes; an index of
-# another version is refused, and the spec must be imported again.
-INDEX_VERSION = 1
+# a version not in READABLE_INDEX_VERSIONS is refused, and the spec must be
+# imported again. v2 adds each operation's `fields` and whether every
+# operation was read; a v1 index is still read for upload marks, and
+# judges neither operations nor fields.
+INDEX_VERSION = 2
+READABLE_INDEX_VERSIONS = (1, 2)
+# At most this many fields of one request body are judged out of spec.
+MAX_FIELD_FINDINGS = 16
 
 
 class SpecImportError(Exception):
@@ -183,6 +199,88 @@ def _media_reasons(document: Mapping[str, Any], media_type: str, entry: Any) -> 
     return walk.reasons[:MAX_REASONS]
 
 
+def _json_media_type(media_type: str) -> bool:
+    return media_type == "application/json" or (media_type.startswith("application/") and media_type.endswith("+json"))
+
+
+# Schema keywords whose meaning for top-level fields isn't a plain list of
+# properties: a schema with one gives no field record.
+_UNPLAIN = ("anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas", "discriminator")
+
+
+def _body_fields(document: Mapping[str, Any], entry: Any) -> dict[str, Any] | None:
+    """The top-level fields one JSON request schema lists, as
+    `{"listed": [...], "read_only": [...], "open": bool}`, or None when it
+    doesn't plainly list them: no `properties`, a remote or unresolvable
+    `$ref`, a combinator other than `allOf`, a type other than object, or
+    past the walk's bounds. `open` is an explicit `additionalProperties`
+    (or `unevaluatedProperties`) of true or a schema, or a
+    `patternProperties`; a schema that says nothing of unlisted fields
+    doesn't take them. A property is read-only when it, or a schema its
+    `$ref`s or `allOf` lead to, says `readOnly: true`."""
+    walk = _Walk(document)
+    listed: dict[str, bool] = {}
+    state = {"properties": False, "open": False}
+
+    def read_only(spec: Any, depth: int) -> bool:
+        # Through `$ref`s and `allOf` (OpenAPI 3.0's way to annotate a `$ref`).
+        if not isinstance(spec, Mapping) or depth > MAX_SCHEMA_DEPTH or walk.nodes > MAX_SCHEMA_NODES:
+            return False
+        walk.nodes += 1
+        if spec.get("readOnly") is True:
+            return True
+        parts = spec.get("allOf") if isinstance(spec.get("allOf"), list) else []
+        if isinstance(spec.get("$ref"), str):
+            parts = [*parts, walk._resolve(spec["$ref"])]  # noqa: SLF001
+        return any(read_only(part, depth + 1) for part in parts)
+
+    def read(schema: Any, depth: int, refs: tuple[str, ...]) -> bool:
+        walk.nodes += 1
+        if not isinstance(schema, Mapping) or depth > MAX_SCHEMA_DEPTH or walk.nodes > MAX_SCHEMA_NODES:
+            return False
+        ref = schema.get("$ref")
+        if ref is not None:
+            if ref in refs or any(key in schema for key in ("properties", "allOf", *_UNPLAIN)):
+                return False
+            target = walk._resolve(ref)  # noqa: SLF001
+            return not walk.cut and read(target, depth + 1, (*refs, ref))
+        if any(key in schema for key in _UNPLAIN):
+            return False
+        kind = schema.get("type")
+        if kind is not None and kind != "object" and not (isinstance(kind, list) and "object" in kind):
+            return False
+        for key in ("additionalProperties", "unevaluatedProperties"):
+            if schema.get(key) is True or isinstance(schema.get(key), Mapping):
+                state["open"] = True
+        if schema.get("patternProperties"):
+            state["open"] = True
+        properties = schema.get("properties")
+        if properties is not None:
+            if not isinstance(properties, Mapping):
+                return False
+            state["properties"] = True
+            for name, spec in properties.items():
+                name = str(name)
+                listed[name] = listed.get(name, False) or read_only(spec, depth + 1)
+                if walk.nodes > MAX_SCHEMA_NODES:
+                    return False
+        parts = schema.get("allOf")
+        if parts is not None:
+            if not isinstance(parts, list):
+                return False
+            return all(read(part, depth + 1, refs) for part in parts)
+        return True
+
+    schema = entry.get("schema") if isinstance(entry, Mapping) else None
+    if not read(schema, 0, ()) or walk.cut or not state["properties"]:
+        return None
+    return {
+        "listed": sorted(listed),
+        "read_only": sorted(name for name, marked in listed.items() if marked),
+        "open": state["open"],
+    }
+
+
 # What an operation whose request body can't be read is marked with, for
 # every media type (a spec can only tighten, so it fails closed).
 UNREADABLE_BODY = "request body not readable to the end"
@@ -256,20 +354,60 @@ def _segment_matches(tokens: tuple[tuple[int, str], ...], value: str) -> bool:
     return True
 
 
-def _base_paths(document: Mapping[str, Any]) -> list[str]:
+_SERVER_VARIABLE = re.compile(r"\{([^{}]*)\}")
+
+
+def _base_paths(servers: Any) -> tuple[list[str], bool]:
+    """The base paths of one `servers` list, and whether they are all
+    known. A server variable ({version}) is read as its `default`; one with
+    no default left in the path makes the bases unknown, since requests
+    could then go under any path."""
     bases: list[str] = []
-    servers = document.get("servers")
+    known = True
     for server in servers if isinstance(servers, list) else []:
         url = server.get("url") if isinstance(server, Mapping) else None
         if not isinstance(url, str):
             continue
-        # A server variable in the path ({version}) can't be stripped as a
-        # literal; such a base is skipped and the spec's paths are tried as
-        # they are.
-        path = (urlsplit(url).path if "://" in url else url.split("?", 1)[0]).rstrip("/")
-        if path and "{" not in path and path.startswith("/") and path not in bases:
+        variables = server.get("variables") if isinstance(server.get("variables"), Mapping) else {}
+
+        def default(found: re.Match[str]) -> str:
+            value = variables.get(found.group(1))
+            value = value.get("default") if isinstance(value, Mapping) else None
+            return value if isinstance(value, str) else found.group(0)
+
+        url = _SERVER_VARIABLE.sub(default, url)
+        try:
+            path = (urlsplit(url).path if "://" in url else url.split("?", 1)[0]).rstrip("/")
+        except ValueError:
+            known = False
+            continue
+        if "{" in path or (path and not path.startswith("/")):
+            known = False
+        elif path and path not in bases:
             bases.append(path)
-    return bases
+    return bases, known
+
+
+def _has_servers(value: Mapping[str, Any]) -> bool:
+    return isinstance(value.get("servers"), list) and bool(value["servers"])
+
+
+def _path_item(document: Mapping[str, Any], item: Any) -> Mapping[str, Any] | None:
+    """A path item, a local `$ref` (`#/components/pathItems/...`) followed
+    up to the schema depth bound, its own sibling fields kept over the
+    target's; None when it can't be read."""
+    siblings: dict[str, Any] = {}
+    for _ in range(MAX_SCHEMA_DEPTH):
+        if not isinstance(item, Mapping):
+            return None
+        if not isinstance(item.get("$ref"), str):
+            return {**item, **siblings}
+        siblings = {**{k: v for k, v in item.items() if k != "$ref"}, **siblings}
+        walk = _Walk(document)
+        item = walk._resolve(item["$ref"])  # noqa: SLF001
+        if walk.cut:
+            return None
+    return None
 
 
 def parse_spec(raw: bytes) -> dict[str, Any]:
@@ -287,16 +425,33 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
     if not isinstance(paths, Mapping):
         raise SpecImportError("not an OpenAPI spec: no `paths` mapping")
     operations: list[dict[str, Any]] = []
+    # Whether every operation the spec defines is in the index: a path item
+    # that can't be read, or a base path that isn't known, leaves requests
+    # the index can't place, so no request is called an undefined operation.
+    root_bases, complete = _base_paths(document.get("servers"))
     for template, item in paths.items():
-        if not isinstance(template, str) or not template.startswith("/") or not isinstance(item, Mapping):
+        if isinstance(template, str) and template.startswith("x-"):
+            continue  # a specification extension, not a path
+        item = _path_item(document, item)
+        if not isinstance(template, str) or not template.startswith("/") or item is None:
+            complete = False
             continue
+        # A `servers` that is null, not a list or empty is absent: the
+        # outer level's base paths apply.
+        item_bases, known = _base_paths(item["servers"]) if _has_servers(item) else (None, True)
+        complete = complete and known
         for method in METHODS:
             operation = item.get(method)
             if not isinstance(operation, Mapping):
                 continue
+            # The nearest `servers` list wins (operation, then path item,
+            # then the document), as OpenAPI reads them.
+            bases, known = _base_paths(operation["servers"]) if _has_servers(operation) else (item_bases, True)
+            complete = complete and known
             if len(operations) >= MAX_OPERATIONS:
                 raise SpecImportError(f"more than {MAX_OPERATIONS} operations")
             media: dict[str, list[str]] = {}
+            fields: dict[str, dict[str, Any]] = {}
             body = _request_body(document, operation)
             content = body.get("content") if isinstance(body, Mapping) else None
             if body is False or (isinstance(body, Mapping) and "content" in body and not isinstance(content, Mapping)):
@@ -305,12 +460,19 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
                 for media_type, entry in content.items():
                     if isinstance(media_type, str):
                         media[media_type.strip().lower()] = _media_reasons(document, media_type.strip().lower(), entry)
+                        bare = media_type.split(";", 1)[0].strip().lower()
+                        if _json_media_type(bare):
+                            record = _body_fields(document, entry)
+                            if record is not None:
+                                fields[bare] = record
             operations.append({
                 "method": method.upper(),
                 "path": template,
                 "operation_id": _text(operation.get("operationId")),
                 "summary": _text(operation.get("summary")),
                 "media": media,
+                "fields": fields,
+                **({"base_paths": bases} if bases is not None else {}),
             })
     info = document.get("info") if isinstance(document.get("info"), Mapping) else {}
     return {
@@ -319,9 +481,15 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
         "openapi": version,
         "title": _text(info.get("title")),
         "version": _text(str(info["version"])) if info.get("version") is not None else None,
-        "base_paths": _base_paths(document),
+        "base_paths": root_bases,
         "operations": operations,
+        "operations_complete": complete,
     }
+
+
+def readable(index: Any) -> bool:
+    """Whether a stored index is one this RailDash reads."""
+    return isinstance(index, Mapping) and index.get("index_version") in READABLE_INDEX_VERSIONS
 
 
 def summary(index: Mapping[str, Any]) -> dict[str, Any]:
@@ -331,7 +499,21 @@ def summary(index: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "title": index.get("title"), "version": index.get("version"), "openapi": index.get("openapi"),
         "sha256": index.get("sha256"), "operations": len(operations), "upload_operations": len(marked),
+        # DR-326: whether calls outside the spec's operations are flagged
+        # (every operation was read), and whether body fields are checked.
+        # An index from before v2 checks neither: import it again.
+        "operations_checked": complete_operations(index),
+        "fields_checked": index.get("index_version") == INDEX_VERSION,
     }
+
+
+def complete_operations(index: Mapping[str, Any]) -> bool:
+    """Whether the index holds every operation its spec defines, so a
+    request matching none is outside the spec. Only an index of the current
+    version can say so: an older parser skipped path items and base paths
+    it couldn't read without recording it, so its index never does, and
+    the spec must be imported again for the operation check."""
+    return index.get("index_version") == INDEX_VERSION and index.get("operations_complete") is True
 
 
 def _template_match(template: str, segments: list[str]) -> tuple[int, int, int] | None:
@@ -376,22 +558,25 @@ def match(index: Mapping[str, Any] | None, method: Any, path: Any) -> dict[str, 
     # sent; the first that matches anything gives the best match it has,
     # and between equal matches one with an upload mark (a spec can only
     # tighten).
-    candidates = [path[len(base):] or "/" for base in index.get("base_paths") or ()
-                  if path == base or path.startswith(base + "/")] + [path]
+    # An operation's own base paths (its or its path item's `servers`)
+    # stand in for the document's.
+    segments: dict[str, list[str]] = {}
     best: tuple[Any, dict[str, Any]] | None = None
-    for candidate in candidates:
-        if best is not None:
-            break
-        segments = _segments(candidate)
-        for operation in index.get("operations") or ():
-            if operation.get("method") != method:
-                continue
-            score = _template_match(str(operation.get("path")), segments)
+    for operation in index.get("operations") or ():
+        if operation.get("method") != method:
+            continue
+        bases = operation["base_paths"] if "base_paths" in operation else index.get("base_paths") or ()
+        stripped = [path[len(base):] or "/" for base in bases if path == base or path.startswith(base + "/")]
+        for rank, candidate in [*((1, c) for c in stripped), (0, path)]:
+            if candidate not in segments:
+                segments[candidate] = _segments(candidate)
+            score = _template_match(str(operation.get("path")), segments[candidate])
             if score is None:
                 continue
-            key = (score, any((operation.get("media") or {}).values()))
+            key = (rank, score, any((operation.get("media") or {}).values()))
             if best is None or key > best[0]:
                 best = (key, operation)
+            break
     return best[1] if best is not None else None
 
 
@@ -429,3 +614,40 @@ def upload_reasons(operation: Mapping[str, Any], media_types: Iterable[str]) -> 
             if text not in reasons:
                 reasons.append(text)
     return reasons[:MAX_REASONS]
+
+
+def body_fields(operation: Mapping[str, Any], media_types: Iterable[str]) -> dict[str, Any] | None:
+    """The field record (`_body_fields`) of a matched operation for a
+    request of these media types, or None: the request's one JSON media
+    type picks it; with no media type sent, the operation's only request
+    media type does, if that is JSON. Two media types sent, or one the
+    operation has no record for, judge no field (a v1 index has none)."""
+    fields = operation.get("fields")
+    if not isinstance(fields, Mapping) or not fields:
+        return None
+    types = [t for t in media_types if isinstance(t, str)]
+    if len(types) > 1:
+        return None
+    if types:
+        found = fields.get(types[0])
+    else:
+        media = operation.get("media") or {}
+        found = next(iter(fields.values())) if len(media) == 1 and len(fields) == 1 else None
+    return found if isinstance(found, Mapping) else None
+
+
+def unexpected_fields(record: Mapping[str, Any], body: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The top-level fields of a JSON object body the schema `record` marks
+    read-only (`read_only_field`) or doesn't list while taking no unlisted
+    ones (`unlisted_field`), in the body's order, at most
+    `MAX_FIELD_FINDINGS`."""
+    listed, read_only = set(record.get("listed") or ()), set(record.get("read_only") or ())
+    found: list[tuple[str, str]] = []
+    for name in body:
+        if name in read_only:
+            found.append((name, "read_only_field"))
+        elif name not in listed and not record.get("open"):
+            found.append((name, "unlisted_field"))
+        if len(found) >= MAX_FIELD_FINDINGS:
+            break
+    return found

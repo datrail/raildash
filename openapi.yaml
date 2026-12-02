@@ -297,7 +297,10 @@ paths:
         §4.4 proposal while the agent has a baseline and no guardrail.
         Each row says whether it `counts`, which version allows it
         (`allowed_by`), and whether it is a counting row Allow this alone
-        could allow (`allowable`), the rows Allow all takes (DR-202).
+        could allow (`allowable`), the rows Allow all takes (DR-202). An
+        `out_of_spec_calls` row of kind `operation` or `field` also says
+        whether its key can be listed in `allowed_operations` at all,
+        counting or not (`key_listable`, DR-326).
         `openshell_policy` is the agent's newest OpenShell policy, imported or
         from railmon openshell, or null (DR-248, DR-249), and a proposal seeded
         from it carries `openshell`. Its `beyond_guardrail` lists, as
