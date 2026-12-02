@@ -2565,7 +2565,7 @@ class GuardrailCustody:
                 rules, (row["rule"] for row in counting), overflow_rule=OVERFLOW_RULE, rules=names,
             ),
             # DR-337 M2: the written files RailMon couldn't read again after
-            # they held served fields. Paths, so only the token-gated detail
+            # they held served fields, or read with no tap. Paths, so only the token-gated detail
             # shows them (`guardrail_agents` drops the key).
             "unverified_files": list(rules.get("saved_files", {}).get("unverified_paths", [])),
         }

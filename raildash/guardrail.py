@@ -33,8 +33,8 @@ unless that destination, `<host> <name>=<value> ...`, is listed; v9
 gives `saved_files` the optional `allowed_fields` (DR-337 M2): per written
 path, the served fields (RailMon's `served_fields` sources) a file there may
 hold, so a written file holding a field no entry for its path lists is a
-violation, and one RailMon couldn't read after it held served fields is
-Unverified.
+violation, and one RailMon couldn't read after it held served fields, or
+any written file read with no tap on the agent, is Unverified.
 
 Like `raildash.asp`, this module has no database, HTTP or UI dependency and
 never reads the clock: every time it needs is an argument. Storage and the
@@ -260,7 +260,7 @@ _DESTINATION_ENTRY = Draft202012Validator(_V8_UPLOADS[DESTINATION_MEMBER]["items
 # may hold, the row kind it judges, the suffix that keeps that row's key
 # apart from the path's own row (rows are one per rule and item), and the
 # Unverified reason for a file that held served fields and couldn't be
-# read again. `content_read` is RailMon's outcome of a file's latest read.
+# read again, or any written file read with no tap (`no_tap`). `content_read` is RailMon's outcome of a file's latest read.
 FIELDS_MEMBER = "allowed_fields"
 SERVED_FIELDS = "served_fields"
 SERVED_FIELDS_ITEM_SUFFIX = " (served fields)"
