@@ -661,7 +661,7 @@ def _bundle_changes(
     baseline_attributes, current_attributes = _window_attributes(
         _comparison_attributes(baseline["attributes"]),
         _comparison_attributes(current["attributes"]),
-        implied=V1_WINDOW_LISTS,
+        implied=_V1_IMPLIED_WINDOWS,
     )
     changes.extend(
         _map_changes(
@@ -770,6 +770,24 @@ V1_WINDOW_LISTS: dict[str, dict[str, list[str]]] = {
     "observed_listeners": {},
     "observed_ingress_peers": {},
     "observed_file_access": {"union": ["exec", "read", "write"]},
+}
+# RailMon's `WINDOW_IGNORE_WHEN_PRESENT` beside it (DR-337): item keys its
+# composer adds to a window's `ignore` only when an item carries them. A
+# written file's `served_fields` and `content_read` (RAIL_FILE_CONTENT on)
+# say what a read of the file found, not which file it is, so they are
+# never window drift; the guardrail's `saved_files` rule reads them. A v1
+# comparison ignores them always, which for an item without them is the
+# same comparison as before.
+V1_WINDOW_IGNORE_WHEN_PRESENT: dict[str, list[str]] = {
+    "observed_file_access": ["content_read", "served_fields"],
+}
+_V1_IMPLIED_WINDOWS: dict[str, dict[str, list[str]]] = {
+    name: {
+        **window,
+        **({"ignore": sorted({*window.get("ignore", ()), *V1_WINDOW_IGNORE_WHEN_PRESENT[name]})}
+           if name in V1_WINDOW_IGNORE_WHEN_PRESENT else {}),
+    }
+    for name, window in V1_WINDOW_LISTS.items()
 }
 
 

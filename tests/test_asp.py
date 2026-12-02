@@ -20,6 +20,7 @@ from raildash.asp import (
     MAX_DRIFT_PAGE_SIZE,
     MAX_DRIFT_RESULT_BYTES,
     SCHEMA,
+    V1_WINDOW_IGNORE_WHEN_PRESENT,
     V1_WINDOW_LISTS,
     BundleValidationError,
     IdentityRequiredError,
@@ -1255,6 +1256,46 @@ def test_something_newly_seen_in_a_v1_window_is_still_drift():
     fewer_mounts = copy.deepcopy(baseline)
     fewer_mounts["attributes"]["mounts"]["value"] = []
     assert ("ATTRIBUTE_CHANGED", "mounts", ["value"]) in _v1_window_drift(baseline, fewer_mounts)
+
+
+def test_a_v1_written_files_served_fields_and_content_read_are_not_drift():
+    # DR-337: RailMon adds both to a v2 window's `ignore` when an item has
+    # them; a v1 comparison reads them the same way, so a file read again,
+    # or holding a new field, is the guardrail's to judge, not drift.
+    note = _file("/work/ticket-note.md", write=True)
+    baseline = _windowed_v1([_destination("a.example")], [note])
+    read = {**note, "content_read": "read",
+            "served_fields": [{"host": "crm.example", "method": "GET", "field": "email"}]}
+    assert _v1_window_drift(baseline, _windowed_v1([_destination("a.example")], [read])) == []
+    gone = {**read, "content_read": "gone"}
+    assert _v1_window_drift(_windowed_v1([_destination("a.example")], [read]),
+                            _windowed_v1([_destination("a.example")], [gone])) == []
+    # A newly written file still is.
+    assert _v1_window_drift(baseline, _windowed_v1(
+        [_destination("a.example")], [read, _file("/work/other.md", write=True)],
+    )) == [("ATTRIBUTE_CHANGED", "observed_file_access", ["value"])]
+
+
+def test_the_v1_window_ignore_when_present_table_is_railmons():
+    schemas = _railmon_schema("evidence-bundle-v2.schema.json")
+    composer = (
+        None if schemas is None
+        else schemas.parents[1] / "tools" / "scan" / "compose_evidence_bundle_v2.py"
+    )
+    if composer is None or not composer.is_file():
+        message = "no RailMon checkout with tools/scan -- can't check V1_WINDOW_IGNORE_WHEN_PRESENT"
+        if _running_in_ci():
+            pytest.fail(message + "; CI must check RailMon's tools/scan out")
+        pytest.skip(message)
+    table = next(
+        (node.value
+         for node in ast.parse(composer.read_text()).body
+         if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", None) == "WINDOW_IGNORE_WHEN_PRESENT"),
+        None,
+    )
+    if table is None:
+        pytest.skip("RailMon's composer predates DR-337's WINDOW_IGNORE_WHEN_PRESENT")
+    assert ast.literal_eval(table) == V1_WINDOW_IGNORE_WHEN_PRESENT
 
 
 def test_the_v1_window_table_is_railmons():
