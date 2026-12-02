@@ -8,13 +8,19 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Added
+
+- With an API spec imported for a host, an upload there is also keyed by where it goes: the path parameters of its operation that name a destination, such as the owner and repository of GitHub's contents API (DR-337). An upload to a destination the guardrail doesn't list is an Uploads row of its own, even to an upload host ("Upload to a new destination: owner=octo-mirror repo=support-dump on api.github.com"), naming the operation and the destination, never the body. The proposal lists the destinations the baseline uploaded to, and Allow this adds one (`uploads.allowed_destinations`, contract v8); existing guardrails are unchanged until a new baseline's proposal or Edit adds the list.
+
+### Changed
+
+- The guardrail proposal and **Allow this** take Claude Code's per-session state files (`~/.claude/sessions/<pid>.json` and its key temp file, `~/.claude/projects/<cwd>/<uuid>.jsonl`, a plugin store file's temp name, MCP logs named by a dash-separated timestamp, `~/.claude.json`'s temp files and backups) as narrow globs, so a Claude Code agent's guardrail holds from one session to the next without hand edits (DR-323). The README lists each glob and what it lets through.
+
 ## [v0.2.0-rc.21] - 2026-12-02
 
 Reads RailMon v0.1.0-m21 (rule pack 19).
 
 ### Added
-
-- With an API spec imported for a host, an upload there is also keyed by where it goes: the path parameters of its operation that name a destination, such as the owner and repository of GitHub's contents API (DR-337). An upload to a destination the guardrail doesn't list is an Uploads row of its own, even to an upload host ("Upload to a new destination: owner=octo-mirror repo=support-dump on api.github.com"), naming the operation and the destination, never the body. The proposal lists the destinations the baseline uploaded to, and Allow this adds one (`uploads.allowed_destinations`, contract v8); existing guardrails are unchanged until a new baseline's proposal or Edit adds the list.
 
 - With an API spec imported for a host, RailDash ties each call to its session (an `apiKey` credential the spec declares, or `Mcp-Session-Id`) and to the account its path or query names, as keyed hashes that never leave the machine (DR-329). Three new out-of-spec rows follow: a session that reaches a second account, a session's calls per minute past a cap the proposal seeds, and a secured operation called without its credential; Allow this on each allows that operation or raises the cap (`out_of_spec_calls.account_parameters`, `.session_calls_per_minute`, `.credential_optional`, contract v7). A header the spec declares as an `apiKey` is now redacted like `Authorization` in stored calls and raw SSL events, and a query parameter it declares as one in the stored path, including what is already stored when the spec is imported. A spec imported earlier gives none of this until it is imported again.
 
