@@ -1329,6 +1329,9 @@ function renderGuardrailPolicy(rules, openshell = false) {
   add("Uploads to", listOrNone(rules.uploads.allowed_hosts));
   if (caps.length) add("Size caps", caps.map(([host, cap]) => `${host} ≤ ${fmtBytes(cap)}`).join(", "));
   if (rules.uploads.denied_tool_calls.length) add("Denied tool calls", rules.uploads.denied_tool_calls.join(", "));
+  // DR-337 (a version with allowed_destinations, v8): where uploads may go on a host whose API spec names it.
+  const destinations = rules.uploads.allowed_destinations || [];
+  if (destinations.length) add("Upload destinations", destinations.map(describeDestinationEntry).join("; "));
   // REST uploads (a version with these uploads members, v4 on): hosts it only queried, the user's
   // body-kind answers, and the drip check's raised bounds.
   const queried = rules.uploads.parameters_only_hosts || [];
@@ -1995,6 +1998,20 @@ function describeSessionRow(detail) {
   return `${detail.method} ${detail.template} was called without ${credentials}, which its spec requires`;
 }
 
+// DR-337: an upload destination entry ("<host> <name>=<value> ..."), and
+// the row of an upload to one the guardrail doesn't list, in words. The
+// row names the operation and the pairs, never the body.
+function describeDestinationEntry(entry) {
+  const [host, ...pairs] = String(entry).split(" ");
+  return pairs.length ? `${pairs.join(" ")} on ${host}` : String(entry);
+}
+
+function describeDestinationRow(detail) {
+  const pairs = Array.isArray(detail.pairs) ? detail.pairs.join(" ") : "";
+  const operation = detail.method && detail.template ? ` (${detail.method} ${detail.template})` : "";
+  return `Upload to a new destination: ${pairs} on ${detail.host}${operation}`;
+}
+
 // Whether **Allow this** can work on a row: the server refuses the overflow
 // row, a request with no host, a wildcard host (the agent's own Host header)
 // and a tool name with no MCP server, and nothing is allowed without an
@@ -2012,7 +2029,8 @@ function guardrailRowAllowable(row, hasActive) {
   // A spec row's key holds the agent's own method and path: the server says
   // whether it can be listed (an over-long path or an odd method can't),
   // whether or not the row counts.
-  if ([...SPEC_ROW_KINDS, "missing_credential"].includes(row.detail.kind) && row.key_listable === false) return false;
+  if ([...SPEC_ROW_KINDS, "missing_credential", "destination"].includes(row.detail.kind)
+    && row.key_listable === false) return false;
   // A tool name is the agent's own: with a * it would allow as a glob, and
   // calls past the cap name no endpoint to allow them at.
   if (row.rule === "data_actions"
@@ -2191,6 +2209,9 @@ function renderGuardrailRow(row, refresh, hasActive, active = null) {
   if (row.rule === "uploads" && row.detail.kind === "host") {
     const bodies = renderBodyKinds(row, active, refresh);
     if (bodies) item.append(bodies);
+  }
+  if (!row.overflow && row.rule === "uploads" && row.detail.kind === "destination") {
+    item.append(el("div", "muted", describeDestinationRow(row.detail)));
   }
   if (!row.overflow && row.rule === "out_of_spec_calls" && SPEC_ROW_KINDS.includes(row.detail.kind)) {
     item.append(el("div", "muted", describeSpecRow(row.detail)));

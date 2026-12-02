@@ -313,6 +313,11 @@ paths:
         credential)`, with the `credentials` its spec requires, and
         `key_listable` as above for `credential_optional`). No row carries
         a session or account value, only keyed hashes.
+        DR-337 adds an `uploads` kind, `destination` (item `<host>
+        <name>=<value> ...`, the path parameters of the host's spec
+        operation that name where the upload goes, with its `entry`,
+        `pairs`, `method`, `template` and `operation`, and `key_listable`
+        for `uploads.allowed_destinations`). It never carries the body.
         `openshell_policy` is the agent's newest OpenShell policy, imported or
         from railmon openshell, or null (DR-248, DR-249), and a proposal seeded
         from it carries `openshell`. Its `beyond_guardrail` lists, as

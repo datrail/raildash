@@ -504,6 +504,43 @@ of these rows until it is imported again, as the panel says. A session
 carried in `Authorization` or a cookie isn't read in this version: RailMon
 removes those headers before RailDash sees them.
 
+**Upload destinations.** With a spec imported for a host, an upload there
+is also keyed by where it goes on the host: the values the call's path gave
+the matched operation's path parameters that name a destination, by the
+parameter's name or the collection segment before it (`/buckets/{id}`;
+camelCase and dashes read as snake_case, singular or plural): `owner`,
+`org`, `organization`, `namespace`, `group`, `repo`, `repository`,
+`project`, `bucket`, `container` or `workspace`, and `org_id`,
+`group_id`, `repository_id`, `project_id`, `repo_name`, `repo_slug`,
+`bucket_name`, `container_name` or `workspace_id` (`/repositories/{id}`
+counts too). On GitHub's `PUT /repos/{owner}/{repo}/contents/{path}`
+that is the owner and the repository, not the file's path, so a
+destination reads `api.github.com owner=acme-support repo=help-center`,
+the pairs in path order (whitespace, `%` and non-ASCII characters in a
+value percent-encoded), and every operation on that repository is the same
+destination. A path with `.` or `..` segments (`%2e%2e` too) is keyed
+every way a server may read it: resolved, as most do, so
+`/repos/acme-support/help-center/contents/../../../octo-mirror/support-dump/contents/x.md`
+is keyed `owner=octo-mirror repo=support-dump`; resolved with `//` kept,
+as browsers do; as sent; and, where that makes a climb, with `%2f`,
+`%5c`, `\` and `..;` read as separators and climbs. Each reading's
+destination the list doesn't hold is a row, so a climb into the allowed
+repository from another one is caught too; the proposal keys the resolved
+reading only. A body judged an upload (as above: an upload or unknown body,
+or any body with body kinds off) to a destination not listed in
+`uploads.allowed_destinations` is an Uploads row of its own, keyed by the
+destination, beside any row for the host and whether or not the host is in
+**Uploads to**: "Upload to a new destination: owner=octo-mirror
+repo=support-dump on api.github.com (PUT
+/repos/{owner}/{repo}/contents/{path})". The row names the operation and
+the pairs, never the body. A host with no spec, an operation with no such
+parameter, and a parameters body aren't judged. The proposal lists each
+destination the agent uploaded to in the 24 hours before the lock; **Allow
+this** adds the row's destination to the list. A version with the list is
+contract v8; a guardrail adopted before it has none and isn't checked for
+destinations until a new baseline's proposal or **Edit** adds one, and
+**Edit** that empties the list stops the check.
+
 The proposal allows each written path of the baseline exactly, plus one
 glob it always shows: `**/__pycache__/*.pyc`, Python's bytecode caches.
 Any Python process writes those for the modules it imports, so without it
@@ -780,7 +817,8 @@ The Data Guardrail's contract is
 v3 `egress_containment`, v4 the body-kind members of `uploads`, v5
 `out_of_spec_calls.allowed_operations`, v6
 `out_of_spec_calls.model_calls_per_minute`, v7 its `account_parameters`,
-`session_calls_per_minute` and `credential_optional`), and its pure evaluator
+`session_calls_per_minute` and `credential_optional`, v8
+`uploads.allowed_destinations`), and its pure evaluator
 is `raildash.guardrail`. Its storage and the two ingest hooks that call it
 are `raildash.guardrail_store`, served by the routes under "HTTP: the Data
 Guardrail" above. The dashboard's Data Guardrail panel, beside the alignment

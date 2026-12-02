@@ -2589,6 +2589,12 @@ class GuardrailCustody:
                     detail = row["detail"]
                     entry = f"{detail.get('host')} {detail.get('method')} {detail.get('template')}"
                     row["key_listable"] = g.allowed_operation_problems(entry, g.CREDENTIAL_MEMBER) == []
+                if (row["rule"] == "uploads" and not row["overflow"]
+                        and (row.get("detail") or {}).get("kind") == g.DESTINATION):
+                    # DR-337: whether its destination can be listed in
+                    # `allowed_destinations`.
+                    entry = row["detail"].get("entry", row["item"])
+                    row["key_listable"] = g.allowed_operation_problems(entry, g.DESTINATION_MEMBER) == []
             versions = [
                 self._version_view(row, active=active is not None
                                    and row["guardrail_version_id"] == active["guardrail_version_id"])
