@@ -10,6 +10,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Changed
 
+- The proposal for an agent OpenShell contains allows the files OpenShell's supervisor writes on every start (DR-335): its CA material under `/run/openshell-supervisor-ca/material/`, and a `cert.pem` and `key.pem` in a new `/tmp/tmp.*` folder. A sandbox restart gave them new names, so an unchanged agent's guardrail went Violated on Saved files. A guardrail adopted before this doesn't have them: **Edit** adds them, or lock a new baseline.
 - The guardrail proposal and **Allow this** take Claude Code's per-session state files (`~/.claude/sessions/<pid>.json` and its key temp file, `~/.claude/projects/<cwd>/<uuid>.jsonl`, a plugin store file's temp name, MCP logs named by a dash-separated timestamp, `~/.claude.json`'s temp files and backups) as narrow globs, so a Claude Code agent's guardrail holds from one session to the next without hand edits (DR-323). The README lists each glob and what it lets through.
 
 ## [v0.2.0-rc.20] - 2026-12-01
