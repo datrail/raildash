@@ -318,6 +318,13 @@ paths:
         operation that name where the upload goes, with its `entry`,
         `pairs`, `method`, `template` and `operation`, and `key_listable`
         for `uploads.allowed_destinations`). It never carries the body.
+        DR-337 M2 adds a `saved_files` kind, `served_fields` (item `<path>
+        (served fields)`, with the written `path`, its `file_kind`, the new
+        `sources` RailMon named in it, their `fields` and the `operations`
+        that served them). It names fields, never a value.
+        `unverified_files` lists, as `{path, content_read}`, the written
+        files that held served fields and RailMon couldn't read again,
+        which keep `saved_files` Unverified (`CONTENT_UNREAD`).
         `openshell_policy` is the agent's newest OpenShell policy, imported or
         from railmon openshell, or null (DR-248, DR-249), and a proposal seeded
         from it carries `openshell`. Its `beyond_guardrail` lists, as

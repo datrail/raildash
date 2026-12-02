@@ -592,6 +592,25 @@ so an agent could keep data, unflagged, in a file it names that way in that
 folder: any `.json` file in `~/.claude/sessions`, say. Any other name there,
 and the same shape anywhere else, is judged as before.
 
+**Served fields in a written file.** With RailMon's `RAIL_FILE_CONTENT` on,
+a written file's entry names the served fields RailMon found in it
+(`served_fields`: each the host, method and JSON field of a response, or
+an MCP server, tool and field, never a value) and the outcome of its
+latest read (`content_read`). When the baseline carries them, the proposal
+adds `saved_files.allowed_fields`: for each written path, keyed as its
+`allowed` entry is (exact, or with `*` where a run mints a name), the
+fields it held; an empty list when none held any. A written file holding a
+field its path's list doesn't name, matched exactly by host, method and
+field (or server, tool and field), is a Saved files row of its own beside
+any row for the path: "ticket-note.md holds email, name, phone served by
+crm.example GET". **Allow this** adds those fields to the path's list. A
+file that held served fields (its list names some, its entry still does,
+or an earlier row found some) whose latest read wasn't `read` (gone, too
+large, no tap on the agent's TLS, and so on) leaves the rule Unverified,
+and the panel names the file. A version with the list is contract v9; one
+adopted before it, or a bundle without the fields, is judged by path as
+before.
+
 **Egress containment.** Each agent's panel has an
 **Egress** line read from RailMon's `egress_containment`, an observed level:
 - Contained: an OpenShell sandbox's enforced allow-list, no network, or
@@ -838,7 +857,8 @@ v3 `egress_containment`, v4 the body-kind members of `uploads`, v5
 `out_of_spec_calls.allowed_operations`, v6
 `out_of_spec_calls.model_calls_per_minute`, v7 its `account_parameters`,
 `session_calls_per_minute` and `credential_optional`, v8
-`uploads.allowed_destinations`), and its pure evaluator
+`uploads.allowed_destinations`, v9 `saved_files.allowed_fields`), and its
+pure evaluator
 is `raildash.guardrail`. Its storage and the two ingest hooks that call it
 are `raildash.guardrail_store`, served by the routes under "HTTP: the Data
 Guardrail" above. The dashboard's Data Guardrail panel, beside the alignment
