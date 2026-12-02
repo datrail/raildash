@@ -12,6 +12,10 @@ Each PR adds its line under `## Unreleased`.
 
 - With an API spec imported for a host, out-of-spec calls also flags a request whose method and path the spec doesn't define, and a JSON body field the spec marks read-only or doesn't list (DR-326). Allow this on such a row allows that operation or field (`out_of_spec_calls.allowed_operations`, contract v5); existing guardrails are unchanged. A spec imported earlier still marks uploads but checks neither operations nor fields until it is imported again, as the panel says.
 
+### Changed
+
+- The proposal for an agent OpenShell contains allows the files OpenShell's supervisor writes on every start (DR-335): its CA material under `/run/openshell-supervisor-ca/material/`, and a `cert.pem` and `key.pem` in a new `/tmp/tmp.*` folder. A sandbox restart gave them new names, so an unchanged agent's guardrail went Violated on Saved files. A guardrail adopted before this doesn't have them: **Edit** adds them, or lock a new baseline.
+
 ## [v0.2.0-rc.20] - 2026-12-01
 
 Reads RailMon v0.1.0-m21 (rule pack 19).

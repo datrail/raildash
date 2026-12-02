@@ -1302,11 +1302,20 @@ function openshellEnforced(reading) {
 
 // The glob every proposal seeds (raildash.guardrail.BYTECODE_CACHE_ENTRY).
 const BYTECODE_CACHE_PATH = "**/__pycache__/*.pyc";
+// The globs a proposal for an agent in an OpenShell sandbox seeds
+// (raildash.guardrail.OPENSHELL_SUPERVISOR_FILE_ENTRIES): the files OpenShell's
+// supervisor writes on every start. Named so only for an agent OpenShell
+// contains.
+const OPENSHELL_SUPERVISOR_PATHS = [
+  "/run/openshell-supervisor-ca/material/*", "/tmp/tmp.*/cert.pem", "/tmp/tmp.*/key.pem",
+];
 
-function describeSavedFile(entry) {
+function describeSavedFile(entry, openshell = false) {
   const kinds = entry.kinds ? ` (${entry.kinds.join(", ")})` : "";
   const bytecode = !entry.literal && entry.path === BYTECODE_CACHE_PATH ? " (Python bytecode caches)" : "";
-  return `${entry.path}${entry.literal ? " (exact)" : ""}${kinds}${bytecode}`;
+  const supervisor = openshell && !entry.literal && OPENSHELL_SUPERVISOR_PATHS.includes(entry.path)
+    ? " (OpenShell's supervisor)" : "";
+  return `${entry.path}${entry.literal ? " (exact)" : ""}${kinds}${bytecode}${supervisor}`;
 }
 
 // What a version allows, rule by rule, in words.
@@ -1331,7 +1340,7 @@ function renderGuardrailPolicy(rules, openshell = false) {
     if (budget.agent !== undefined) parts.push(`the agent ${fmtBytes(budget.agent)}`);
     add("Parameters a day", parts.join(", "));
   }
-  add("Saved files", listOrNone(rules.saved_files.allowed, describeSavedFile));
+  add("Saved files", listOrNone(rules.saved_files.allowed, (entry) => describeSavedFile(entry, openshell)));
   add("Service ports", listOrNone(rules.service_ports.allowed, (entry) => describePort(entry, openshell)));
   add("Hosts it may call", listOrNone(rules.out_of_spec_calls.allowed_hosts));
   add("MCP servers", listOrNone(rules.out_of_spec_calls.allowed_mcp_servers));

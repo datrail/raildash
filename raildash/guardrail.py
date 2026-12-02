@@ -2090,6 +2090,23 @@ OPENSHELL_DNS_ENTRIES: tuple[dict[str, Any], ...] = (
     {"protocol": "tcp", "addr": "127.0.0.53", "port": 53},
     {"protocol": "udp", "addr": "127.0.0.53", "port": 53},
 )
+# DR-335: OpenShell's supervisor writes its sandbox CA afresh on every start,
+# inside the agent's container: under /run/openshell-supervisor-ca/material/
+# (SUPERVISOR_CA_RUNTIME_DIR in OpenShell's sandbox backend; each file goes
+# through a temporary name first), and, as seen on the demo VM after a
+# restart, a cert.pem and key.pem in a new `mktemp -d` folder under /tmp.
+# The baseline holds one start's names, so after a sandbox restart the new
+# ones were saved_files rows on an unchanged agent. Like OpenShell's DNS
+# listeners these are the enforcer's, not the agent's, so the proposal for
+# an agent OpenShell contains allows them; app.js labels them "OpenShell's
+# supervisor". The price: under OpenShell, a file the agent writes in the
+# material folder (the sandbox identity may be able to), or its own cert.pem
+# or key.pem in a /tmp/tmp.* folder, isn't flagged.
+OPENSHELL_SUPERVISOR_FILE_ENTRIES: tuple[dict[str, Any], ...] = (
+    {"path": "/run/openshell-supervisor-ca/material/*"},
+    {"path": "/tmp/tmp.*/cert.pem"},
+    {"path": "/tmp/tmp.*/key.pem"},
+)
 
 
 def window_body_kinds(
@@ -2220,7 +2237,8 @@ def propose_guardrail(
     it called) is listed for the user to allow with one click, and a
     declared list left empty says why. `saved_files` is the baseline's
     written paths, each exact, after `BYTECODE_CACHE_ENTRY`, the one fixed
-    glob; a path holding a name a run mints afresh is seeded as its glob
+    glob every proposal has, and for an agent OpenShell contains
+    `OPENSHELL_SUPERVISOR_FILE_ENTRIES`; a path holding a name a run mints afresh is seeded as its glob
     (`saved_file_entry`), and a written path an earlier entry already allows
     isn't listed again. A
     multi-agent baseline gets no proposal (`reason: MULTI_AGENT`).
@@ -2309,6 +2327,10 @@ def propose_guardrail(
 
     files = attributes.get(FILE_ACCESS_ATTRIBUTE) or {}
     saved: list[dict[str, Any]] = [dict(BYTECODE_CACHE_ENTRY)]
+    openshell_contained = (egress is not None and egress["level"] == "allow_list_enforced"
+                           and egress.get("enforcer") == "openshell")
+    if openshell_contained:
+        saved.extend(dict(entry) for entry in OPENSHELL_SUPERVISOR_FILE_ENTRIES)
     if files.get("status") in ("ANSWERED", "PARTIAL") and isinstance(files.get("value"), list):
         for path in sorted({entry["path"] for entry in files["value"] if entry["write"]}):
             if not kernel_interface_path(path) and not saved_file_allowed(path, saved):
@@ -2317,7 +2339,7 @@ def propose_guardrail(
         empty_because["saved_files.allowed"] = _why_empty(files)
 
     ports: list[dict[str, Any]] = []
-    if egress is not None and egress["level"] == "allow_list_enforced" and egress.get("enforcer") == "openshell":
+    if openshell_contained:
         ports = [dict(entry) for entry in OPENSHELL_DNS_ENTRIES]
     listeners = attributes.get(LISTENERS_ATTRIBUTE) or {}
     if listeners.get("status") in ("ANSWERED", "PARTIAL") and isinstance(listeners.get("value"), list):
