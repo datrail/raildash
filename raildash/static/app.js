@@ -1329,7 +1329,7 @@ function renderGuardrailPolicy(rules, openshell = false) {
   add("Uploads to", listOrNone(rules.uploads.allowed_hosts));
   if (caps.length) add("Size caps", caps.map(([host, cap]) => `${host} ≤ ${fmtBytes(cap)}`).join(", "));
   if (rules.uploads.denied_tool_calls.length) add("Denied tool calls", rules.uploads.denied_tool_calls.join(", "));
-  // REST uploads (a v4 version only): hosts it only queried, the user's
+  // REST uploads (a version with these uploads members, v4 on): hosts it only queried, the user's
   // body-kind answers, and the drip check's raised bounds.
   const queried = rules.uploads.parameters_only_hosts || [];
   if (queried.length) add("Hosts it only queried", queried.join(", "));
@@ -1347,10 +1347,13 @@ function renderGuardrailPolicy(rules, openshell = false) {
   add("Service ports", listOrNone(rules.service_ports.allowed, (entry) => describePort(entry, openshell)));
   add("Hosts it may call", listOrNone(rules.out_of_spec_calls.allowed_hosts));
   add("MCP servers", listOrNone(rules.out_of_spec_calls.allowed_mcp_servers));
-  // DR-326 (a v5 version only): operations and fields allowed past a host's API spec.
+  // DR-326 (a version with allowed_operations, v5 on): operations and fields allowed past a host's API spec.
+  // DR-327 (a version with the cap, v6): the cap on model calls.
+  const rate = rules.out_of_spec_calls.model_calls_per_minute;
+  if (rate !== undefined) add("Model calls a minute", `at most ${fmtInt(rate)}`);
   const operations = rules.out_of_spec_calls.allowed_operations || [];
   if (operations.length) add("Allowed outside the API spec", operations.join("; "));
-  // DR-205: what each MCP tool may do with data (a v2 version only).
+  // DR-205: what each MCP tool may do with data (a version with data_actions, v2 on).
   const actions = rules.data_actions;
   if (actions) {
     add("Data actions allowed", listOrNone(actions.allowed, (entry) => `${entry.tool}: ${entry.actions.join(", ")}`));
@@ -1360,7 +1363,7 @@ function renderGuardrailPolicy(rules, openshell = false) {
     }
     add("Unclassified tools", actions.unclassified === "allow" ? "allowed" : "flagged");
   }
-  // DR-207: what the agent's egress must be (a v3 version only).
+  // DR-207: what the agent's egress must be (a version with egress_containment, v3 on).
   const egress = rules.egress_containment;
   if (egress) {
     add("Egress", egress.require === "allow_list_enforced"
@@ -1959,6 +1962,13 @@ function describeSpecRow(detail) {
   return `${detail.method} ${detail.template} sets ${detail.field}, ${reason}`;
 }
 
+// DR-327: the model-call rate row, in words. Allow this raises the cap.
+function describeModelRate(detail) {
+  const hosts = Array.isArray(detail.hosts) && detail.hosts.length ? ` · to ${detail.hosts.join(", ")}` : "";
+  const count = `${detail.count_at_least ? "at least " : ""}${fmtInt(detail.count)}`;
+  return `${count} model calls in a minute; the guardrail allows ${fmtInt(detail.cap)}${hosts}`;
+}
+
 // Whether **Allow this** can work on a row: the server refuses the overflow
 // row, a request with no host, a wildcard host (the agent's own Host header)
 // and a tool name with no MCP server, and nothing is allowed without an
@@ -1969,7 +1979,7 @@ function guardrailRowAllowable(row, hasActive) {
   // Not being contained is lifted by an edit that stops requiring it.
   if (row.rule === "egress_containment") return false;
   const hostRow = row.detail.kind === "host"
-    || (row.rule === "out_of_spec_calls" && !["mcp_server", ...SPEC_ROW_KINDS].includes(row.detail.kind));
+    || (row.rule === "out_of_spec_calls" && !["mcp_server", "model_rate", ...SPEC_ROW_KINDS].includes(row.detail.kind));
   if (hostRow && row.item.includes("*")) return false;
   if (row.detail.kind === "mcp_server" && !row.detail.server) return false;
   // A spec row's key holds the agent's own method and path: the server says
@@ -2157,6 +2167,9 @@ function renderGuardrailRow(row, refresh, hasActive, active = null) {
   }
   if (!row.overflow && row.rule === "out_of_spec_calls" && SPEC_ROW_KINDS.includes(row.detail.kind)) {
     item.append(el("div", "muted", describeSpecRow(row.detail)));
+  }
+  if (!row.overflow && row.rule === "out_of_spec_calls" && row.detail.kind === "model_rate") {
+    item.append(el("div", "muted", describeModelRate(row.detail)));
   }
   // The server's own verdict: a row counts only while unacknowledged and
   // disallowed by the version in force, so none counts with no guardrail.

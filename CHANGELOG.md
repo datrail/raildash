@@ -10,6 +10,8 @@ Each PR adds its line under `## Unreleased`.
 
 ### Added
 
+- The guardrail caps an agent's model calls in any minute (DR-327): a new guardrail allows three times the busiest minute its baseline saw, at least 30, and a burst past that is one out-of-spec row ("61 model calls in a minute; the guardrail allows 30"). Allow this raises the cap; a guardrail adopted earlier has no cap until edited (`out_of_spec_calls.model_calls_per_minute`, contract v6).
+
 - With an API spec imported for a host, out-of-spec calls also flags a request whose method and path the spec doesn't define, and a JSON body field the spec marks read-only or doesn't list (DR-326). Allow this on such a row allows that operation or field (`out_of_spec_calls.allowed_operations`, contract v5); existing guardrails are unchanged. A spec imported earlier still marks uploads but checks neither operations nor fields until it is imported again, as the panel says.
 
 ### Changed

@@ -223,6 +223,19 @@ CREATE INDEX IF NOT EXISTS guardrail_parameters_bytes_window
 CREATE INDEX IF NOT EXISTS guardrail_parameters_bytes_age
     ON guardrail_parameters_bytes(identity_kind, identity_value, at);
 
+-- DR-327: each model call judged under a version that caps them
+-- (`out_of_spec_calls.model_calls_per_minute`), with its host, so any
+-- 60-s window around a call can be counted. `at` is the capture time, as
+-- `_receive_time` writes it, so a text range is a window.
+CREATE TABLE IF NOT EXISTS guardrail_model_calls (
+    identity_kind  TEXT NOT NULL,
+    identity_value TEXT NOT NULL,
+    at             TEXT NOT NULL,
+    host           TEXT
+);
+CREATE INDEX IF NOT EXISTS guardrail_model_calls_window
+    ON guardrail_model_calls(identity_kind, identity_value, at, host);
+
 CREATE TABLE IF NOT EXISTS guardrail_marks (
     identity_kind  TEXT NOT NULL,
     identity_value TEXT NOT NULL,
@@ -363,6 +376,12 @@ def _instant(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+
+# DR-327: how many of a minute's model calls a rate row's hosts are read
+# from: the hosts are for the reader, and a burst rarely has more than one.
+MODEL_RATE_HOSTS_READ = 256
+
+
 def _allowed_by_one_click(contract: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
     """The rules **Allow this** on `row` would store in a version made from
     `contract`, checked as that version would be. Raises `ValueError` where
@@ -406,6 +425,14 @@ def _merged_detail(rule: str, old: Mapping[str, Any], new: Mapping[str, Any]) ->
         merged = dict(new)
         merged["undeclared"] = sorted({*(old.get("undeclared") or ()), *(new.get("undeclared") or ())})
         merged["from_undeclared"] = bool(old.get("from_undeclared") or new.get("from_undeclared"))
+        return merged
+    if rule == "out_of_spec_calls" and new.get("kind") == "model_rate" and old.get("kind") == "model_rate":
+        # DR-327: the busiest minute seen, so a later version re-checking
+        # the row can't be passed by a smaller burst after a larger one.
+        merged = dict(new)
+        if type(old.get("count")) is int and old["count"] > (new.get("count") or 0):
+            merged.update(count=old["count"], hosts=old.get("hosts") or [],
+                          count_at_least=bool(old.get("count_at_least")))
         return merged
     if rule != "uploads" or new.get("kind") != "host" or old.get("kind") != "host":
         return dict(new)
@@ -794,11 +821,115 @@ class GuardrailCustody:
         result = g.evaluate_request(contract, interaction, body_kind=body_kind, spec=spec)
         if not result["tool_calls"]["readable"]:
             self._mark(kind, value, MARK_TOOL_CALLS_UNREADABLE, now)
+        rate = self._model_rate_locked(kind, value, contract, interaction, now)
         self._record_violations(
             kind, value, version["guardrail_version_id"],
-            [*result["uploads"], *result["out_of_spec_calls"],
+            [*result["uploads"], *result["out_of_spec_calls"], *rate,
              *g.evaluate_data_actions(contract, calls, interaction)], now,
         )
+
+    def _model_rate_locked(
+        self, kind: str, value: str, contract: Mapping[str, Any], interaction: Mapping[str, Any], now: str,
+    ) -> list[dict[str, Any]]:
+        """DR-327: under a version with `out_of_spec_calls.model_calls_per_minute`,
+        a model call (`guardrail.is_model_call`) is stored at its capture
+        time, and is a `model_rate` row when some 60-s window holding it has
+        more of the agent's stored calls than the cap. Calls may be judged
+        out of their capture order (a batch, a request held for OpenShell's
+        log), so every window holding the call counts, not only the minute
+        up to it. A capture time that is missing, more than the collector's
+        clock slack ahead of the server's clock, or over a day old isn't
+        counted at all: placing it at now would bunch it with calls it
+        wasn't made with. Rows over a day old are pruned. A version without
+        the cap counts nothing. Nothing is kept outside the database, so a
+        rolled-back transaction leaves no count behind.
+
+        Every query is a range read of the covering index of at most
+        `2 * cap + 1` rows (the cap is at most `MODEL_RATE_MAX`):
+
+        1. The minute ending at the call and the minute starting at it,
+           each counted up to `2 * cap + 1`: either over the cap proves the
+           row. Its count is that minute's, a lower bound on the busiest
+           (`count_at_least`), and is itself cut at `2 * cap + 1`.
+        2. Otherwise both counts are exact, and so is the number of calls
+           within a minute either side (the two less those at the call's own
+           instant): at most the cap, and no window holding the call is
+           over it.
+        3. Otherwise the calls either side, at most twice the cap, are
+           read, and every window holding the call is tried, for the exact
+           busiest count.
+
+        The row's hosts are those of the first `MODEL_RATE_HOSTS_READ` calls
+        of its minute, at most 8.
+        """
+        cap = contract["rules"]["out_of_spec_calls"].get(g.MODEL_RATE_MEMBER)
+        if cap is None or not g.is_model_call(interaction):
+            return []
+        clock = _instant(now)
+        when = g._instant(interaction.get("timestamp"))
+        if (when is None or when > clock + g.CAPTURE_CLOCK_SLACK
+                or when < clock - timedelta(seconds=_bk.DAY_SECONDS)):
+            return []
+        window = g.MODEL_RATE_WINDOW
+        self._db.execute(
+            "DELETE FROM guardrail_model_calls WHERE identity_kind = ? AND identity_value = ? AND at < ?",
+            (kind, value, self._receive_time(clock - timedelta(seconds=_bk.DAY_SECONDS) - window)),
+        )
+        self._db.execute(
+            "INSERT INTO guardrail_model_calls (identity_kind, identity_value, at, host) VALUES (?, ?, ?, ?)",
+            (kind, value, self._receive_time(when), g.normalize_host(interaction.get("host"))),
+        )
+        limit = 2 * cap + 1
+        where = "identity_kind = ? AND identity_value = ? AND at >= ? AND at < ?"
+
+        def bounded(low: datetime, high: datetime) -> tuple[Any, ...]:
+            return (kind, value, self._receive_time(low), self._receive_time(high))
+
+        def count(low: datetime, high: datetime, most: int) -> int:
+            """Calls with low <= at < high (the stored text sorts as time), up to `most`."""
+            return self._db.execute(
+                f"SELECT count(*) FROM (SELECT 1 FROM guardrail_model_calls WHERE {where} LIMIT ?)",
+                (*bounded(low, high), most),
+            ).fetchone()[0]
+
+        def hosts_in(low: datetime, high: datetime) -> list[str]:
+            return [row[0] for row in self._db.execute(
+                f"SELECT DISTINCT host FROM (SELECT host FROM guardrail_model_calls WHERE {where} "
+                "ORDER BY at LIMIT ?) WHERE host IS NOT NULL ORDER BY host LIMIT 8",
+                (*bounded(low, high), MODEL_RATE_HOSTS_READ),
+            )]
+
+        tick = timedelta(microseconds=1)
+        sides = []
+        for low, high in ((when - window + tick, when + tick), (when, when + window)):
+            found = count(low, high, limit)
+            if found > cap:
+                return [g.model_rate_violation(interaction, count=found, cap=cap, hosts=hosts_in(low, high),
+                                               at_least=True)]
+            sides.append(found)
+        # Both sides are exact here (within the cap, under the limit), and
+        # share only the calls at the call's own instant.
+        around = (when - window + tick, when + window)
+        if sum(sides) - count(when, when + tick, limit) <= cap:
+            return []
+        near = [_instant(at) for (at,) in self._db.execute(
+            f"SELECT at FROM guardrail_model_calls WHERE {where} ORDER BY at", bounded(*around),
+        )]
+        # Two pointers: for each start in (when - 60 s, when], the calls in
+        # [start, start + 60 s), which then holds `when`.
+        best, best_start, end = 0, when, 0
+        for first, start in enumerate(near):
+            if start > when:
+                break
+            end = max(end, first)
+            while end < len(near) and near[end] - start < window:
+                end += 1
+            if end - first > best:
+                best, best_start = end - first, start
+        if best <= cap:
+            return []
+        return [g.model_rate_violation(interaction, count=best, cap=cap,
+                                       hosts=hosts_in(best_start, best_start + window))]
 
     def _drip_check_locked(
         self, kind: str, value: str, contract: Mapping[str, Any], interaction: Mapping[str, Any],

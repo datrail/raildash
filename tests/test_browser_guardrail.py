@@ -1108,3 +1108,73 @@ def test_rows_outside_a_hosts_api_spec_read_in_words_and_allow_this_clears_them(
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_a_burst_of_model_calls_reads_in_words_and_allow_this_raises_the_cap(tmp_path):
+    """DR-327: more model calls in a minute than the version allows is one
+    out-of-spec row the panel says in words; Allow this raises the cap."""
+    from datetime import datetime, timedelta, timezone
+
+    from raildash import guardrail as g
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    value = asp(listeners=[DEMO_LISTENER])
+    asp_id = store.load_asp(json.dumps(value).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
+    for rule in ("uploads", "out_of_spec_calls"):
+        rules[rule]["allowed_hosts"] = sorted({*rules[rule]["allowed_hosts"], "api.openai.com"})
+    assert rules["out_of_spec_calls"][g.MODEL_RATE_MEMBER] == 30
+    store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    start = datetime.now(timezone.utc) - timedelta(minutes=5)
+    store._db.execute("UPDATE guardrail_bindings SET activated_at = ?",  # noqa: SLF001
+                      ((start - timedelta(minutes=5)).isoformat().replace("+00:00", "Z"),))
+    store._db.commit()  # noqa: SLF001
+    store.close()
+
+    calls = []
+    for index in range(41):
+        item = copy.deepcopy(capture()[0])
+        item["timestamp"] = (start + timedelta(seconds=index * 0.1)).isoformat().replace("+00:00", "Z")
+        item["interaction_id"] = f"chat-{index}"
+        body = {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]}
+        item["request"] = {"method": "POST", "path": "/v1/chat/completions", "body": body, "headers": {
+            **item["request"]["headers"], "host": "api.openai.com", "content-type": "application/json",
+            "content-length": str(len(json.dumps(body)))}}
+        calls.append(item)
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        token = (tmp_path / "raildash.db.token").read_text().strip()
+        _heartbeat(url, token)
+        _post(url, "/webhook/http-interactions", token,
+              json.dumps({"session_id": "browser", "interactions": calls}).encode())
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            card = page.locator("#guardrail-body .guardrail-card")
+            row = card.locator("tr", has=page.locator("code", has_text="model calls per minute"))
+            expect(row).to_contain_text("41 model calls in a minute; the guardrail allows 30", timeout=TIMEOUT)
+            row.get_by_role("button", name="Allow this").click()
+            expect(row).to_contain_text("allowed by g2", timeout=TIMEOUT)
+            card.locator(".guardrail-active-policy > summary").click()
+            expect(card.locator(".guardrail-active-policy")).to_contain_text("Model calls a minuteat most 50")
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)

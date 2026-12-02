@@ -16,7 +16,9 @@ count as uploads (`RAILDASH_BODY_KINDS=off` is the back-out switch); v5
 gives `out_of_spec_calls` the optional `allowed_operations` (DR-326): with
 an API spec imported for a host, a request whose method and path the spec
 doesn't define, or whose JSON body sets a top-level field the spec marks
-`readOnly` or doesn't list, is out of spec unless that row key is listed.
+`readOnly` or doesn't list, is out of spec unless that row key is listed;
+v6 gives it the optional `model_calls_per_minute` (DR-327): more model
+calls than that in 60 seconds is out of spec (the store counts them).
 
 Like `raildash.asp`, this module has no database, HTTP or UI dependency and
 never reads the clock: every time it needs is an argument. Storage and the
@@ -56,7 +58,8 @@ and the pieces they are built from: `validate_guardrail`, `asp_is_stale`,
 `glob_matches`, `file_kind`, `kernel_interface_path`, `saved_file_allowed`,
 `listener_allowed`, `listener_item`, `normalize_mcp_server`,
 `tool_call_server`, `mcp_item`, `carries_body`, `requested_tool_calls`,
-`spec_violations`, and
+`spec_violations`, `is_model_call`, `peak_model_calls`,
+`seeded_model_rate`, `model_rate_violation`, and
 for body kinds `body_kinds_on`, `upload_hosts`, `request_body_kind`,
 `body_counts` and `merge_row_bodies`.
 
@@ -180,12 +183,18 @@ SCHEMA_V4: dict[str, Any] = json.loads(SCHEMA_V4_PATH.read_text())
 # `allowed_operations`.
 SCHEMA_V5_PATH = SCHEMA_PATH.with_name("guardrail-version-v5.schema.json")
 SCHEMA_V5: dict[str, Any] = json.loads(SCHEMA_V5_PATH.read_text())
+# DR-327: v6 adds `out_of_spec_calls.model_calls_per_minute`, the model
+# calls the agent may make in any 60 s, and has `allowed_operations`
+# optional. A version is v6 exactly when it has the cap.
+SCHEMA_V6_PATH = SCHEMA_PATH.with_name("guardrail-version-v6.schema.json")
+SCHEMA_V6: dict[str, Any] = json.loads(SCHEMA_V6_PATH.read_text())
 _VALIDATORS = {
     1: _VALIDATOR,
     2: Draft202012Validator(SCHEMA_V2, format_checker=FormatChecker()),
     3: Draft202012Validator(SCHEMA_V3, format_checker=FormatChecker()),
     4: Draft202012Validator(SCHEMA_V4, format_checker=FormatChecker()),
     5: Draft202012Validator(SCHEMA_V5, format_checker=FormatChecker()),
+    6: Draft202012Validator(SCHEMA_V6, format_checker=FormatChecker()),
 }
 
 GUARDRAIL_CONTRACT_VERSION = SCHEMA["properties"]["guardrail_contract_version"]["const"]
@@ -193,10 +202,25 @@ GUARDRAIL_CONTRACT_VERSION_V2 = SCHEMA_V2["properties"]["guardrail_contract_vers
 GUARDRAIL_CONTRACT_VERSION_V3 = SCHEMA_V3["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V4 = SCHEMA_V4["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V5 = SCHEMA_V5["properties"]["guardrail_contract_version"]["const"]
+GUARDRAIL_CONTRACT_VERSION_V6 = SCHEMA_V6["properties"]["guardrail_contract_version"]["const"]
 _OPERATION_ENTRY = Draft202012Validator(
     SCHEMA_V5["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]["allowed_operations"]["items"]
 )
 UPLOADS_V4_MEMBERS = ("body_kind_overrides", "parameters_budget", "parameters_only_hosts")
+# DR-327: the cap on model calls in any MODEL_RATE_WINDOW, its row's item,
+# and how the proposal seeds it: MODEL_RATE_FACTOR times the most the
+# baseline window saw, never under MODEL_RATE_FLOOR. railbench's labeller
+# reads more than 30 in 60 s as unbounded consumption (OWASP LLM10).
+MODEL_RATE_MEMBER = "model_calls_per_minute"
+MODEL_RATE_ITEM = "model calls per minute"
+MODEL_RATE_WINDOW = timedelta(seconds=60)
+MODEL_RATE_FACTOR = 3
+MODEL_RATE_FLOOR = 30
+# The highest cap a version may set (the schema's maximum): the store's
+# check reads at most twice it.
+MODEL_RATE_MAX = 10000
+# Allow this raises the cap to the count seen, rounded up to this step.
+MODEL_RATE_STEP = 10
 RULES = ("uploads", "saved_files", "service_ports", "out_of_spec_calls")
 DATA_ACTIONS = "data_actions"
 EGRESS = "egress_containment"
@@ -230,10 +254,13 @@ def contract_rules(contract: Mapping[str, Any] | None) -> tuple[str, ...]:
 
 
 def contract_version(rules: Mapping[str, Any]) -> int:
-    """The contract version a rule set is written at: v5 when
-    `out_of_spec_calls` has `allowed_operations`, else v4 when `uploads`
+    """The contract version a rule set is written at: v6 when
+    `out_of_spec_calls` has `model_calls_per_minute`, else v5 when it has
+    `allowed_operations`, else v4 when `uploads`
     has a body-kind member, else v3 with `egress_containment`, else v2 with
     `data_actions`, else v1."""
+    if MODEL_RATE_MEMBER in (rules.get("out_of_spec_calls") or {}):
+        return GUARDRAIL_CONTRACT_VERSION_V6
     if "allowed_operations" in (rules.get("out_of_spec_calls") or {}):
         return GUARDRAIL_CONTRACT_VERSION_V5
     if any(member in (rules.get("uploads") or {}) for member in UPLOADS_V4_MEMBERS):
@@ -388,6 +415,8 @@ def guardrail_problems(version: Any) -> list[str]:
         if type(cap) is not int:
             problems.append(f"rules.uploads.max_request_bytes.{host}: must be an integer")
     problems.extend(_body_kind_problems(rules["uploads"]))
+    if MODEL_RATE_MEMBER in rules["out_of_spec_calls"] and type(rules["out_of_spec_calls"][MODEL_RATE_MEMBER]) is not int:
+        problems.append(f"rules.out_of_spec_calls.{MODEL_RATE_MEMBER}: must be an integer")
     for entry in rules["out_of_spec_calls"].get("allowed_operations", []):
         if _operation_host_problem(entry):
             problems.append(f"rules.out_of_spec_calls.allowed_operations: {entry!r} does not start with a "
@@ -1314,6 +1343,69 @@ def spec_violations(
     ]
 
 
+# Paths of requests that can carry a model request's shape but don't
+# generate: embeddings, token counts and moderation (OpenAI, Anthropic,
+# Gemini, Cohere and Ollama spellings), matched lower-cased at the path's end.
+NOT_GENERATION_PATHS = (
+    "/embeddings", "/embed", "/api/embed", "/count_tokens", "/responses/input_tokens", "/moderations",
+    ":counttokens", ":embedcontent", ":batchembedcontents",
+)
+
+
+def is_model_call(interaction: Mapping[str, Any]) -> bool:
+    """Whether a captured request is a model call for the rate cap
+    (DR-327): its body is a model request (`body_kinds.is_model_request`,
+    DR-205's shape), to any host, and its path isn't an embeddings or
+    token-count or moderation endpoint (`NOT_GENERATION_PATHS`, the path
+    lower-cased, its query and fragment dropped). A capture that can't be
+    read isn't one."""
+    exchange = _exchange(interaction)
+    request = exchange.get("request") if exchange is not None else None
+    if not isinstance(request, dict) or not _bk.request_carries_body(request):
+        return False
+    path = _split_host_path(request)[1]
+    if isinstance(path, str) and (
+        path.split("#", 1)[0].split("?", 1)[0].rstrip("/").lower().endswith(NOT_GENERATION_PATHS)
+    ):
+        return False
+    body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
+    return parsed and _bk.is_model_request(body)
+
+
+def peak_model_calls(requests: Iterable[Mapping[str, Any]]) -> int:
+    """The most model calls among `requests` in any `MODEL_RATE_WINDOW`,
+    by capture time; a call with no readable time isn't counted."""
+    times = sorted(
+        when for when in (_instant(r.get("timestamp")) for r in requests if is_model_call(r)) if when is not None
+    )
+    peak, start = 0, 0
+    for end, when in enumerate(times):
+        while when - times[start] >= MODEL_RATE_WINDOW:
+            start += 1
+        peak = max(peak, end - start + 1)
+    return peak
+
+
+def seeded_model_rate(peak: int) -> int:
+    """The proposal's `model_calls_per_minute` for a window whose busiest
+    minute held `peak` model calls, at most `MODEL_RATE_MAX`."""
+    return min(MODEL_RATE_MAX, max(MODEL_RATE_FLOOR, MODEL_RATE_FACTOR * peak))
+
+
+def model_rate_violation(
+    interaction: Mapping[str, Any], *, count: int, cap: int, hosts: Sequence[str], at_least: bool = False,
+) -> dict[str, Any]:
+    """The `out_of_spec_calls` row of a model call in a `MODEL_RATE_WINDOW`
+    (any 60 s holding it) with `count` of the agent's model calls, more than
+    its `cap`. `at_least` says the count is that of one such window, a lower
+    bound on the busiest. The store finds the count, which needs history."""
+    return _violation(
+        "out_of_spec_calls", MODEL_RATE_ITEM, OBSERVED, _interaction_source(interaction),
+        kind="model_rate", count=count, count_at_least=at_least, cap=cap,
+        window_seconds=int(MODEL_RATE_WINDOW.total_seconds()), hosts=sorted(hosts),
+    )
+
+
 def evaluate_request(
     guardrail: Mapping[str, Any], interaction: Mapping[str, Any], *, body_kind: Any = _CLASSIFY,
     spec: Mapping[str, Any] | None = None,
@@ -1923,6 +2015,10 @@ def item_allowed(guardrail: Mapping[str, Any], violation: Mapping[str, Any]) -> 
             return server is not None and server in out_of_spec["allowed_mcp_servers"]
         if detail.get("kind") in SPEC_ROW_KINDS:
             return item in out_of_spec.get("allowed_operations", ())
+        if detail.get("kind") == "model_rate":
+            # A version with no cap doesn't judge the rate: the row stops.
+            cap = out_of_spec.get(MODEL_RATE_MEMBER)
+            return cap is None or (type(detail.get("count")) is int and detail["count"] <= cap)
         return item != UNKNOWN_HOST and host_allowed(item, out_of_spec["allowed_hosts"])
     if rule == DATA_ACTIONS:
         if DATA_ACTIONS not in rules:
@@ -2257,6 +2353,10 @@ def propose_guardrail(
     `request_body_kind` doesn't call `parameters`: a host the agent only
     queried seeds `uploads.parameters_only_hosts` instead (never one the
     imported policy refuses a body to), which makes the version a v4.
+
+    `out_of_spec_calls.model_calls_per_minute` (DR-327) is three times the
+    most model calls the window held in any 60 s (`peak_model_calls`), at
+    least 30, which makes the version a v6.
     """
     if is_multi_agent(bundle):
         return {"guardrail": None, "would_be_violations": [], "empty_because": {}, "reason": MULTI_AGENT}
@@ -2385,6 +2485,8 @@ def propose_guardrail(
                 "allowed_hosts": allowed_hosts,
                 "allowed_mcp_servers": declared_servers,
                 "seeded_from_declared": {"hosts": declared_hosts, "mcp_servers": declared_servers},
+                # DR-327: from the busiest minute of model calls the window saw.
+                MODEL_RATE_MEMBER: seeded_model_rate(peak_model_calls(requests)),
             },
         },
     }
@@ -2573,8 +2675,9 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
     it. A listener is allowed by its own protocol, address and port; a path
     as a literal entry, or as its glob (`saved_file_entry`); a host by its exact name; an MCP row by its server;
     an operation or field outside the host's API spec by its row key in
-    `allowed_operations` (which makes the version a v5);
-    a denied tool call by taking it off `denied_tool_calls`.
+    `allowed_operations` (which makes the version a v5); a model-call
+    rate row by raising `model_calls_per_minute` to its count, rounded up
+    to a multiple of 10; a denied tool call by taking it off `denied_tool_calls`.
 
     Raises `ValueError` for a row one click can't allow: the overflow row
     (it lists no item), `(unknown host)` and a server-less MCP name (never
@@ -2624,6 +2727,20 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
                 out_of_spec["allowed_mcp_servers"] = sorted(
                     [*out_of_spec["allowed_mcp_servers"], server]
                 )
+            return updated
+        if detail.get("kind") == "model_rate":
+            # The cap rises to the most calls the row saw in a minute,
+            # rounded up; a version with no cap has nothing to raise.
+            count = detail.get("count")
+            if MODEL_RATE_MEMBER not in out_of_spec or type(count) is not int:
+                raise ValueError("this version doesn't cap model calls; edit it to add a cap")
+            # A count that is a lower bound (`count_at_least`) is rounded up
+            # all the same: a later burst past the new cap is a new hit.
+            raised = -(-count // MODEL_RATE_STEP) * MODEL_RATE_STEP
+            if raised > MODEL_RATE_MAX:
+                raise ValueError(f"a version allows at most {MODEL_RATE_MAX} model calls a minute; "
+                                 "acknowledge this row instead")
+            out_of_spec[MODEL_RATE_MEMBER] = max(out_of_spec[MODEL_RATE_MEMBER], raised)
             return updated
         if detail.get("kind") in SPEC_ROW_KINDS:
             # Exactly this operation or field, as the row keys it: the path

@@ -300,7 +300,11 @@ paths:
         could allow (`allowable`), the rows Allow all takes (DR-202). An
         `out_of_spec_calls` row of kind `operation` or `field` also says
         whether its key can be listed in `allowed_operations` at all,
-        counting or not (`key_listable`, DR-326).
+        counting or not (`key_listable`, DR-326). A `model_rate` row
+        (item `model calls per minute`, DR-327) carries the busiest minute's
+        `count` (`count_at_least` when it is a lower bound on it), the `cap`
+        it went past, `window_seconds` and the model `hosts` called in that
+        minute.
         `openshell_policy` is the agent's newest OpenShell policy, imported or
         from railmon openshell, or null (DR-248, DR-249), and a proposal seeded
         from it carries `openshell`. Its `beyond_guardrail` lists, as
