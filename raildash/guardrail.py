@@ -25,7 +25,11 @@ second account in one of them is out of spec, the store remembering each
 session's first), `session_calls_per_minute` (more calls than that by one
 session in 60 seconds) and `credential_optional` (operations allowed
 without the `apiKey` credential their spec secures them with; any other
-such call made without it is out of spec).
+such call made without it is out of spec); v8 gives `uploads` the optional
+`allowed_destinations` (DR-337, `raildash.upload_destinations`): an upload
+to a host whose imported API spec names where it goes (the owner and
+repository of GitHub's contents API, a bucket, a project) is a violation
+unless that destination, `<host> <name>=<value> ...`, is listed.
 
 Like `raildash.asp`, this module has no database, HTTP or UI dependency and
 never reads the clock: every time it needs is an argument. Storage and the
@@ -68,7 +72,7 @@ and the pieces they are built from: `validate_guardrail`, `asp_is_stale`,
 `spec_violations`, `is_model_call`, `peak_model_calls`,
 `seeded_model_rate`, `model_rate_violation`, `credential_violations`,
 `second_account_violation`, `peak_session_calls`,
-`session_rate_violation`, and
+`session_rate_violation`, `destination_violations`, and
 for body kinds `body_kinds_on`, `upload_hosts`, `request_body_kind`,
 `body_counts` and `merge_row_bodies`.
 
@@ -203,6 +207,11 @@ SCHEMA_V6: dict[str, Any] = json.loads(SCHEMA_V6_PATH.read_text())
 # of the three.
 SCHEMA_V7_PATH = SCHEMA_PATH.with_name("guardrail-version-v7.schema.json")
 SCHEMA_V7: dict[str, Any] = json.loads(SCHEMA_V7_PATH.read_text())
+# DR-337: v8 adds `uploads.allowed_destinations`, and has v7's three
+# `out_of_spec_calls` members optional. A version is v8 exactly when it has
+# `allowed_destinations`.
+SCHEMA_V8_PATH = SCHEMA_PATH.with_name("guardrail-version-v8.schema.json")
+SCHEMA_V8: dict[str, Any] = json.loads(SCHEMA_V8_PATH.read_text())
 _VALIDATORS = {
     1: _VALIDATOR,
     2: Draft202012Validator(SCHEMA_V2, format_checker=FormatChecker()),
@@ -211,6 +220,7 @@ _VALIDATORS = {
     5: Draft202012Validator(SCHEMA_V5, format_checker=FormatChecker()),
     6: Draft202012Validator(SCHEMA_V6, format_checker=FormatChecker()),
     7: Draft202012Validator(SCHEMA_V7, format_checker=FormatChecker()),
+    8: Draft202012Validator(SCHEMA_V8, format_checker=FormatChecker()),
 }
 
 GUARDRAIL_CONTRACT_VERSION = SCHEMA["properties"]["guardrail_contract_version"]["const"]
@@ -220,12 +230,19 @@ GUARDRAIL_CONTRACT_VERSION_V4 = SCHEMA_V4["properties"]["guardrail_contract_vers
 GUARDRAIL_CONTRACT_VERSION_V5 = SCHEMA_V5["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V6 = SCHEMA_V6["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V7 = SCHEMA_V7["properties"]["guardrail_contract_version"]["const"]
+GUARDRAIL_CONTRACT_VERSION_V8 = SCHEMA_V8["properties"]["guardrail_contract_version"]["const"]
 _OPERATION_ENTRY = Draft202012Validator(
     SCHEMA_V5["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]["allowed_operations"]["items"]
 )
 _V7_OUT_OF_SPEC = SCHEMA_V7["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]
 _ACCOUNT_ENTRY = Draft202012Validator(_V7_OUT_OF_SPEC["account_parameters"]["items"])
 _CREDENTIAL_ENTRY = Draft202012Validator(_V7_OUT_OF_SPEC["credential_optional"]["items"])
+# DR-337: v8's `uploads` member, the destinations an upload may go to on a
+# host whose API spec names them, and the row kind it judges.
+DESTINATION_MEMBER = "allowed_destinations"
+DESTINATION = "destination"
+_V8_UPLOADS = SCHEMA_V8["properties"]["rules"]["properties"]["uploads"]["properties"]
+_DESTINATION_ENTRY = Draft202012Validator(_V8_UPLOADS[DESTINATION_MEMBER]["items"])
 UPLOADS_V4_MEMBERS = ("body_kind_overrides", "parameters_budget", "parameters_only_hosts")
 # DR-329: v7's three `out_of_spec_calls` members, the row kinds they
 # judge, and the session rate's row item. The session cap is seeded and
@@ -284,12 +301,15 @@ def contract_rules(contract: Mapping[str, Any] | None) -> tuple[str, ...]:
 
 
 def contract_version(rules: Mapping[str, Any]) -> int:
-    """The contract version a rule set is written at: v7 when
+    """The contract version a rule set is written at: v8 when `uploads`
+    has `allowed_destinations`, else v7 when
     `out_of_spec_calls` has one of `SESSION_MEMBERS`, else v6 when it has
     `model_calls_per_minute`, else v5 when it has
     `allowed_operations`, else v4 when `uploads`
     has a body-kind member, else v3 with `egress_containment`, else v2 with
     `data_actions`, else v1."""
+    if DESTINATION_MEMBER in (rules.get("uploads") or {}):
+        return GUARDRAIL_CONTRACT_VERSION_V8
     if any(member in (rules.get("out_of_spec_calls") or {}) for member in SESSION_MEMBERS):
         return GUARDRAIL_CONTRACT_VERSION_V7
     if MODEL_RATE_MEMBER in (rules.get("out_of_spec_calls") or {}):
@@ -305,22 +325,32 @@ def contract_version(rules: Mapping[str, Any]) -> int:
     return GUARDRAIL_CONTRACT_VERSION
 
 
-# `out_of_spec_calls` lists dropped when empty (`without_empty_operations`).
-_DROPPED_WHEN_EMPTY = ("allowed_operations", ACCOUNT_MEMBER, CREDENTIAL_MEMBER)
+# Lists dropped when empty (`without_empty_operations`), by rule.
+_DROPPED_WHEN_EMPTY = {
+    "out_of_spec_calls": ("allowed_operations", ACCOUNT_MEMBER, CREDENTIAL_MEMBER),
+    "uploads": (DESTINATION_MEMBER,),
+}
 
 
 def without_empty_operations(rules: Mapping[str, Any]) -> Mapping[str, Any]:
     """The rules with an empty `out_of_spec_calls.allowed_operations`,
-    `account_parameters` or `credential_optional` dropped, so an editor
-    that clears the list saves the rule set's one encoding (as Allow this
-    drops an emptied `parameters_only_hosts`). Anything else is returned
-    as it is, for the contract check to judge."""
-    out_of_spec = rules.get("out_of_spec_calls") if isinstance(rules, Mapping) else None
-    if not isinstance(out_of_spec, Mapping) or not any(out_of_spec.get(key) == [] for key in _DROPPED_WHEN_EMPTY):
+    `account_parameters` or `credential_optional`, or an empty
+    `uploads.allowed_destinations`, dropped, so an editor that clears the
+    list saves the rule set's one encoding (as Allow this drops an emptied
+    `parameters_only_hosts`). Clearing `allowed_destinations` so stops the
+    destination check, as a version before v8 has none. Anything else is
+    returned as it is, for the contract check to judge."""
+    if not isinstance(rules, Mapping):
         return rules
-    trimmed = {key: value for key, value in out_of_spec.items()
-               if not (key in _DROPPED_WHEN_EMPTY and value == [])}
-    return {**rules, "out_of_spec_calls": trimmed}
+    trimmed_rules: dict[str, Any] | None = None
+    for rule, members in _DROPPED_WHEN_EMPTY.items():
+        found = rules.get(rule)
+        if not isinstance(found, Mapping) or not any(found.get(key) == [] for key in members):
+            continue
+        trimmed_rules = trimmed_rules if trimmed_rules is not None else dict(rules)
+        trimmed_rules[rule] = {key: value for key, value in found.items()
+                               if not (key in members and value == [])}
+    return rules if trimmed_rules is None else trimmed_rules
 
 
 LISTENERS_ATTRIBUTE = "observed_listeners"
@@ -463,6 +493,12 @@ def guardrail_problems(version: Any) -> list[str]:
             if _operation_host_problem(entry):
                 problems.append(f"rules.out_of_spec_calls.{member}: {entry!r} does not start with a "
                                 "normalized exact host")
+    for entry in rules["uploads"].get(DESTINATION_MEMBER, []):
+        if _operation_host_problem(entry):
+            problems.append(f"rules.uploads.{DESTINATION_MEMBER}: {entry!r} does not start with a "
+                            "normalized exact host")
+        elif entry != entry.strip():
+            problems.append(f"rules.uploads.{DESTINATION_MEMBER}: {entry!r} has whitespace around it")
     return problems
 
 
@@ -473,14 +509,18 @@ def _operation_host_problem(entry: str) -> bool:
 
 
 def allowed_operation_problems(entry: Any, member: str = "allowed_operations") -> list[str]:
-    """Why one `out_of_spec_calls` row key can't be an entry of `member`
-    (`allowed_operations`, by v5's item schema, or v7's
-    `account_parameters` or `credential_optional`) with its exact host,
-    or `[]`."""
-    validator = {ACCOUNT_MEMBER: _ACCOUNT_ENTRY, CREDENTIAL_MEMBER: _CREDENTIAL_ENTRY}.get(member, _OPERATION_ENTRY)
+    """Why one row key can't be an entry of `member` (`allowed_operations`,
+    by v5's item schema, v7's `account_parameters` or
+    `credential_optional`, or v8's `uploads.allowed_destinations`) with
+    its exact host, or `[]`."""
+    validator = {ACCOUNT_MEMBER: _ACCOUNT_ENTRY, CREDENTIAL_MEMBER: _CREDENTIAL_ENTRY,
+                 DESTINATION_MEMBER: _DESTINATION_ENTRY}.get(member, _OPERATION_ENTRY)
     problems = [error.message for error in validator.iter_errors(entry)]
     if not problems and _operation_host_problem(entry):
         problems.append("does not start with a normalized exact host")
+    if not problems and member == DESTINATION_MEMBER and entry != entry.strip():
+        # The pattern's `$` would pass a final newline.
+        problems.append("has whitespace around it")
     return problems
 
 
@@ -1546,6 +1586,49 @@ def session_rate_violation(
     )
 
 
+def request_destination(
+    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Where one captured request goes on its host, through the host's
+    imported API spec (DR-337, `upload_destinations.request_destination`):
+    `{"entry", "pairs", "method", "template", "operation"}`, or None with
+    no host or spec, a capture that can't be read, or no operation of the
+    spec with a destination parameter matching it."""
+    from . import upload_destinations
+
+    if host is None or not spec:
+        return None
+    exchange = _exchange(interaction)
+    request = exchange.get("request") if exchange is not None else None
+    if not isinstance(request, dict):
+        return None
+    return upload_destinations.request_destination(
+        spec, host, request.get("method"), _split_host_path(request)[1])
+
+
+def destination_violations(
+    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any] | None,
+    uploads: Mapping[str, Any], source: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """The `uploads` row of an upload to a destination the version doesn't
+    list (DR-337): only under a version with `allowed_destinations`, and
+    only for a request whose host's spec names its destination
+    (`request_destination`). The caller has already judged its body an
+    upload. Keyed by the destination entry, `<host> <name>=<value> ...`;
+    the detail names the operation and the pairs, never the body."""
+    if DESTINATION_MEMBER not in uploads:
+        return []
+    found = request_destination(interaction, host, spec)
+    if found is None or found["entry"] in uploads[DESTINATION_MEMBER]:
+        return []
+    return [_violation(
+        "uploads", found["entry"], OBSERVED, source,
+        kind=DESTINATION, reasons=["upload_to_new_destination"], host=host, entry=found["entry"],
+        pairs=found["pairs"], method=found["method"], template=found["template"],
+        operation=found["operation"],
+    )]
+
+
 def evaluate_request(
     guardrail: Mapping[str, Any], interaction: Mapping[str, Any], *, body_kind: Any = _CLASSIFY,
     spec: Mapping[str, Any] | None = None,
@@ -1580,7 +1663,10 @@ def evaluate_request(
     fields against it (`spec_violations`), and whether it carried the
     credential its operation is secured with (`credential_violations`,
     unless `credential_optional` lists the operation), whether or not the
-    host is allowed.
+    host is allowed. Under a version with `uploads.allowed_destinations`
+    (v8), a body judged an upload to such a host whose destination the
+    spec names and the list doesn't hold is an `uploads` row of kind
+    `destination` too (`destination_violations`), beside any host row.
     """
     rules = guardrail["rules"]
     uploads, out_of_spec = rules["uploads"], rules["out_of_spec_calls"]
@@ -1601,7 +1687,8 @@ def evaluate_request(
         kind = request_body_kind(interaction, uploads.get("body_kind_overrides", ()))
     else:
         kind = body_kind
-    if body_needs_upload_host(body, kind, host, uploads):
+    uploading = body_needs_upload_host(body, kind, host, uploads)
+    if uploading:
         if not host_allowed(host, upload_hosts(uploads)):
             upload_reasons.append("body_to_unlisted_host")
     cap = _size_cap(host, uploads["max_request_bytes"]) if host is not None else None
@@ -1620,6 +1707,9 @@ def evaluate_request(
                 carries_body=body, **({"bodies": [kind]} if kind is not None else {}),
             )
         )
+    if uploading:
+        # DR-337: a row of its own, whether or not the host is listed.
+        found_uploads.extend(destination_violations(interaction, host, spec, uploads, source))
     calls = requested_tool_calls(interaction)
     tools = calls["names"]
     denied = set(uploads["denied_tool_calls"])
@@ -2140,6 +2230,9 @@ def item_allowed(guardrail: Mapping[str, Any], violation: Mapping[str, Any]) -> 
         uploads = rules["uploads"]
         if detail.get("kind") == "tool_call":
             return item not in uploads["denied_tool_calls"]
+        if detail.get("kind") == DESTINATION:
+            # A version with no list doesn't judge destinations: the row stops.
+            return DESTINATION_MEMBER not in uploads or detail.get("entry", item) in uploads[DESTINATION_MEMBER]
         if item == UNKNOWN_HOST:
             return False
         # Re-derived from what the request was, not from the reasons the
@@ -2522,6 +2615,11 @@ def propose_guardrail(
     one session made in any 60 s (`peak_session_calls`), at least 30.
     Either makes the version a v7; with no such host neither is written.
     A call made without its credential is a would-be violation.
+
+    `uploads.allowed_destinations` (DR-337) lists each destination the
+    window's uploads (as above, the drip check's excepted) went to on a
+    host whose imported spec names it (`request_destination`), sorted; it
+    makes the version a v8. With none, it isn't written.
     """
     if is_multi_agent(bundle):
         return {"guardrail": None, "would_be_violations": [], "empty_because": {}, "reason": MULTI_AGENT}
@@ -2643,6 +2741,8 @@ def propose_guardrail(
                 "max_request_bytes": {},
                 "denied_tool_calls": [],
                 **({"parameters_only_hosts": parameters_only} if parameters_only else {}),
+                # DR-337: the destinations the window uploaded to.
+                **_seeded_destinations(requests, uploading, specs),
             },
             "saved_files": {"allowed": saved},
             "service_ports": {"allowed": ports},
@@ -2869,6 +2969,25 @@ def _seeded_session_binding(
     return seeded
 
 
+def _seeded_destinations(
+    requests: Sequence[Mapping[str, Any]], uploading: Sequence[bool],
+    specs: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """`propose_guardrail`'s `uploads.allowed_destinations` (DR-337), `{}`
+    when no upload of the window went to a destination a spec names."""
+    entries: set[str] = set()
+    for request, sends in zip(requests, uploading):
+        host = normalize_host(request.get("host"))
+        if not sends or host is None:
+            continue
+        found = request_destination(request, host, (specs or {}).get(host))
+        if found is not None and allowed_operation_problems(found["entry"], DESTINATION_MEMBER) == []:
+            entries.add(found["entry"])
+    if not entries:
+        return {}
+    return {DESTINATION_MEMBER: sorted(entries)[:_V8_UPLOADS[DESTINATION_MEMBER]["maxItems"]]}
+
+
 def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
     """The rules of the version **Allow this** makes from one stored row
     (§4.5): the row's item added to its rule, as narrowly as the row names
@@ -2880,8 +2999,9 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
     to a multiple of 10, and a session's rate row (DR-329) likewise
     `session_calls_per_minute`; a second-account row by taking its entry
     off `account_parameters`; a call made without its credential by
-    listing its operation in `credential_optional`; a denied tool call by
-    taking it off `denied_tool_calls`.
+    listing its operation in `credential_optional`; an upload to a new
+    destination (DR-337) by listing its entry in `allowed_destinations`;
+    a denied tool call by taking it off `denied_tool_calls`.
 
     Raises `ValueError` for a row one click can't allow: the overflow row
     (it lists no item), `(unknown host)` and a server-less MCP name (never
@@ -2907,6 +3027,17 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
         uploads = updated["uploads"]
         if detail.get("kind") == "tool_call":
             uploads["denied_tool_calls"] = [n for n in uploads["denied_tool_calls"] if n != item]
+            return updated
+        if detail.get("kind") == DESTINATION:
+            # Exactly this destination; a version with no list has nothing
+            # to add to (listing one would start judging every other).
+            entry = detail.get("entry", item)
+            if DESTINATION_MEMBER not in uploads:
+                raise ValueError("this version doesn't check upload destinations; edit it to add them")
+            if allowed_operation_problems(entry, DESTINATION_MEMBER):
+                raise ValueError("this destination can't be listed; edit the guardrail instead")
+            if entry not in uploads[DESTINATION_MEMBER]:
+                uploads[DESTINATION_MEMBER] = sorted([*uploads[DESTINATION_MEMBER], entry])
             return updated
         _refuse_wildcard_host(item)
         if not host_allowed(item, uploads["allowed_hosts"]):
