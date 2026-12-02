@@ -8,6 +8,10 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+## [v0.2.0-rc.21] - 2026-12-02
+
+Reads RailMon v0.1.0-m21 (rule pack 19).
+
 ### Added
 
 - With an API spec imported for a host, RailDash ties each call to its session (an `apiKey` credential the spec declares, or `Mcp-Session-Id`) and to the account its path or query names, as keyed hashes that never leave the machine (DR-329). Three new out-of-spec rows follow: a session that reaches a second account, a session's calls per minute past a cap the proposal seeds, and a secured operation called without its credential; Allow this on each allows that operation or raises the cap (`out_of_spec_calls.account_parameters`, `.session_calls_per_minute`, `.credential_optional`, contract v7). A header the spec declares as an `apiKey` is now redacted like `Authorization` in stored calls and raw SSL events, and a query parameter it declares as one in the stored path, including what is already stored when the spec is imported. A spec imported earlier gives none of this until it is imported again.
@@ -20,6 +24,7 @@ Each PR adds its line under `## Unreleased`.
 
 - The proposal for an agent OpenShell contains allows the files OpenShell's supervisor writes on every start (DR-335): its CA material under `/run/openshell-supervisor-ca/material/`, and a `cert.pem` and `key.pem` in a new `/tmp/tmp.*` folder. A sandbox restart gave them new names, so an unchanged agent's guardrail went Violated on Saved files. A guardrail adopted before this doesn't have them: **Edit** adds them, or lock a new baseline.
 - A credential header RailDash removes reads `[redacted:credential]`, where it read `[REDACTED-BY-RAILDASH]` (DR-321). A row stored with the older marker, or with RailMon's `[REDACTED]`, is returned with the new one.
+- httpx 0.28.1 → 0.29.0 (#149).
 
 ### Fixed
 
@@ -240,6 +245,7 @@ into that one commit.
 
 - `INSTALL.md`, the canonical install guide, linked from the README ([#16](https://github.com/datrail/raildash/pull/16)).
 
+[v0.2.0-rc.21]: https://github.com/datrail/raildash/compare/v0.2.0-rc.20...v0.2.0-rc.21
 [v0.2.0-rc.20]: https://github.com/datrail/raildash/compare/v0.2.0-rc.19...v0.2.0-rc.20
 [v0.2.0-rc.19]: https://github.com/datrail/raildash/compare/v0.2.0-rc.18...v0.2.0-rc.19
 [v0.2.0-rc.18]: https://github.com/datrail/raildash/compare/v0.2.0-rc.17...v0.2.0-rc.18
