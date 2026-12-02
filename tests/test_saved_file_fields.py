@@ -164,9 +164,13 @@ def test_a_file_that_held_served_fields_and_was_not_read_is_unverified(store):
     result = judge(store, v9(fields=()), written(NOTE, [REF], "too_large"))
     assert result["state"] == "violated" and result["reason"] == g.CONTENT_UNREAD
     # So does an earlier row.
-    assert judge(store, v9(fields=()), written(NOTE, [], "no_tap"))["state"] == "held"
-    result = judge(store, v9(fields=()), written(NOTE, [], "no_tap"), earlier=[NOTE])
+    result = judge(store, v9(fields=()), written(NOTE, [], "gone"), earlier=[NOTE])
     assert (result["state"], result["reason"]) == ("unverified", g.CONTENT_UNREAD)
+    # No tap means nothing served is known, so a written file is never held
+    # (design G3), even one that never held served fields.
+    result = judge(store, v9(fields=()), written(NOTE, [], "no_tap"))
+    assert (result["state"], result["reason"]) == ("unverified", g.CONTENT_UNREAD)
+    assert result["unverified_paths"] == [{"path": NOTE, "content_read": ["no_tap"]}]
     # A file that never held served fields is judged by its path, as before.
     other = "/home/agent/tickets/scratch.md"
     version = v9(allowed=[{"path": NOTE, "literal": True}, {"path": other, "literal": True}])

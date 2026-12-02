@@ -599,15 +599,18 @@ an MCP server, tool and field, never a value) and the outcome of its
 latest read (`content_read`). When the baseline carries them, the proposal
 adds `saved_files.allowed_fields`: for each written path, keyed as its
 `allowed` entry is (exact, or with `*` where a run mints a name), the
-fields it held; an empty list when none held any. A written file holding a
+fields it held (a path that held none gets no entry). A written file holding a
 field its path's list doesn't name, matched exactly by host, method and
 field (or server, tool and field), is a Saved files row of its own beside
 any row for the path: "ticket-note.md holds email, name, phone served by
-crm.example GET". **Allow this** adds those fields to the path's list. A
+crm.example GET". RailMon lists every source a matched value was served
+under, so a value a second call also returns names that source too, and
+makes one row the first time. **Allow this** adds those fields to the path's list. A
 file that held served fields (its list names some, its entry still does,
 or an earlier row found some) whose latest read wasn't `read` (gone, too
-large, no tap on the agent's TLS, and so on) leaves the rule Unverified,
-and the panel names the file. A version with the list is contract v9; one
+large, and so on) leaves the rule Unverified, and the panel names the
+file. So does any written file read as `no_tap`: with no tap on the
+agent's TLS nothing served is known, so the file is never Held. A version with the list is contract v9; one
 adopted before it, or a bundle without the fields, is judged by path as
 before.
 

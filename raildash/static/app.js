@@ -1353,7 +1353,7 @@ function renderGuardrailPolicy(rules, openshell = false) {
   const fields = rules.saved_files.allowed_fields;
   if (fields) {
     add("Served fields in files", fields.length
-      ? fields.map((entry) => `${describeSavedFile(entry)}: ${describeServedFields(entry.sources)}`).join("; ")
+      ? fields.map((entry) => `${describeSavedFile(entry, openshell)}: ${describeServedFields(entry.sources)}`).join("; ")
       : "none");
   }
   add("Service ports", listOrNone(rules.service_ports.allowed, (entry) => describePort(entry, openshell)));

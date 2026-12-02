@@ -266,6 +266,9 @@ SERVED_FIELDS = "served_fields"
 SERVED_FIELDS_ITEM_SUFFIX = " (served fields)"
 CONTENT_UNREAD = "CONTENT_UNREAD"
 CONTENT_READ = "read"
+# RailMon had no tap on the agent, so nothing served is known: a written
+# file read this way is never Held (DR-337 design G3, §5).
+CONTENT_NO_TAP = "no_tap"
 # How many unverified paths a rule result names.
 MAX_UNVERIFIED_PATHS = 16
 _V9_FIELDS = SCHEMA_V9["properties"]["rules"]["properties"]["saved_files"]["properties"][FIELDS_MEMBER]
@@ -2350,7 +2353,8 @@ def _mark_unread_files(
     """`evaluate_asp`'s Unverified for a file RailMon couldn't read again
     (DR-337 M2), on a `saved_files` result read from an `ANSWERED` or
     `PARTIAL` value: a written path whose reads don't include `read`, after
-    it held served fields, adds `CONTENT_UNREAD` where the result has no
+    it held served fields, or read `no_tap` at all (no tap, so nothing
+    served is known), adds `CONTENT_UNREAD` where the result has no
     reason yet, and `unverified_paths` names the paths (at most
     `MAX_UNVERIFIED_PATHS`, with their `content_read`). Its violations stay
     real, as on stale evidence."""
@@ -2362,7 +2366,8 @@ def _mark_unread_files(
     for path, found in sorted(_written_files(attribute["value"]).items()):
         if not found["reads"] or CONTENT_READ in found["reads"]:
             continue
-        if found["sources"] or path in earlier or allowed_field_sources(path, entries):
+        if (found["sources"] or path in earlier or allowed_field_sources(path, entries)
+                or CONTENT_NO_TAP in found["reads"]):
             unread.append({"path": path, "content_read": sorted(found["reads"])})
     if not unread:
         return
