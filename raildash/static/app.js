@@ -1216,8 +1216,8 @@ const GUARDRAIL_REASONS = {
   CHECK_FAILED: "a check failed; make a version active again to re-check",
   BLIND: "not collected",
   FAILED: "collection failed",
-  // DR-337: a written file that held served fields wasn't read again.
-  CONTENT_UNREAD: "a file that held served fields couldn't be read again",
+  // DR-337: a written file that held served fields wasn't read again, or one read with no tap.
+  CONTENT_UNREAD: "a written file couldn't be checked for served fields",
 };
 let lastGuardrailAnnouncement = "";
 // What the panel last drew, so a poll that changes nothing leaves it alone
@@ -2605,9 +2605,9 @@ async function loadGuardrails(focusKey = null) {
     }
     if (detail.active) {
       card.append(renderGuardrailRules(detail.rules));
-      // DR-337: the files behind a "couldn't be read again".
+      // DR-337: the files behind a "couldn't be checked".
       if (Array.isArray(detail.unverified_files) && detail.unverified_files.length) {
-        card.append(el("p", "muted", "Unverified, not read again after holding served fields: " +
+        card.append(el("p", "muted", "Unverified, files not checked for served fields: " +
           detail.unverified_files.map((file) => `${file.path} (${file.content_read.join(", ")})`).join("; ")));
       }
       if (!detail.active.guardrail.rules.egress_containment && detail.egress) {

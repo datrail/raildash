@@ -2111,7 +2111,8 @@ def evaluate_asp(
     And a written path whose latest read (`content_read`) wasn't `read`,
     after it held served fields (its entries list some, its entry still
     names some, or `earlier_field_paths`, the paths of the agent's earlier
-    `served_fields` rows, holds it), leaves the rule Unverified
+    `served_fields` rows, holds it), or any written path read `no_tap`
+    (no tap on the agent, so nothing served is known), leaves the rule Unverified
     (`CONTENT_UNREAD`) where it was otherwise verified, naming the paths
     in `unverified_paths`. An entry without `content_read` (RailMon's
     RAIL_FILE_CONTENT off) is judged by path alone, as before.

@@ -1303,8 +1303,8 @@ def test_a_file_holding_new_served_fields_reads_in_words_and_allow_this_lists_th
             _post(url, "/v1/evidence-bundles", token,
                   json.dumps(content_asp(written(NOTE, [REF, *LEAKED], "gone"))).encode())
             expect(card.locator(".guardrail-rule[data-rule='saved_files']")).to_contain_text(
-                "couldn't be read again", timeout=TIMEOUT)
-            expect(card).to_contain_text(f"not read again after holding served fields: {NOTE} (gone)")
+                "couldn't be checked for served fields", timeout=TIMEOUT)
+            expect(card).to_contain_text(f"files not checked for served fields: {NOTE} (gone)")
             assert errors == []
             browser.close()
     finally:
