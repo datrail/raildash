@@ -211,6 +211,32 @@ def test_a_path_resolving_into_the_allowed_repository_is_keyed_as_sent_too(spec,
     assert destination_rows(judge(v8(destinations=(OWN, LEAK)), row, spec)) == []
 
 
+@pytest.mark.parametrize("climb", ["../../..//../", "/../../../../"])
+def test_a_climb_through_an_empty_segment_is_keyed_as_rfc_3986_resolves_it(spec, climb):
+    # Merging slashes first spends no `..` on `//`; RFC 3986 and browsers
+    # spend one, and land in octo-mirror/support-dump.
+    row = put_file("acme-support", "help-center", f"{climb}octo-mirror/support-dump/contents/x.md")
+    assert [v["item"] for v in destination_rows(judge(v8(), row, spec))] == [LEAK]
+
+
+def test_an_encoded_slash_in_a_value_is_one_reading():
+    # GitLab's namespaced project id; read with `%2F` as `/`, the greedy
+    # `PUT /projects/{id}` would match with the file in the id.
+    gitlab = a.parse_spec(json.dumps({
+        "openapi": "3.1.0", "info": {"title": "GitLab stand-in", "version": "1"},
+        "servers": [{"url": "https://gitlab.com/api/v4"}],
+        "paths": {
+            "/projects/{id}": {"put": {"operationId": "projects/edit", "responses": {"200": {"description": "ok"}}}},
+            "/projects/{id}/repository/files/{file_path}": {
+                "put": {"operationId": "files/update", "responses": {"200": {"description": "ok"}}}},
+        },
+    }).encode())
+    path = "/api/v4/projects/acme%2Fhelp/repository/files/README.md"
+    assert ud.path_readings(path) == [path]
+    assert [found["entry"] for found in ud.request_destinations(gitlab, "gitlab.com", "PUT", path)] == [
+        "gitlab.com id=acme/help"]
+
+
 @pytest.mark.parametrize("climb", ["..%2f..%2f..%2f", "..%2F..%2F..%2F", "..%5c..%5c..%5c", "..\\..\\..\\",
                                    "..;/..;/..;/", "..;x/..;/..;/"])
 def test_decoded_separator_climbs_are_keyed(spec, climb):
@@ -220,8 +246,7 @@ def test_decoded_separator_climbs_are_keyed(spec, climb):
 
 def test_a_plain_path_has_one_reading_and_the_proposal_keys_the_resolved_one(spec):
     assert ud.path_readings("/repos/a/b/contents/x.md?y=../z") == ["/repos/a/b/contents/x.md?y=../z"]
-    assert ud.path_readings("/repos/a/b/contents/docs%2Fx.md") == [
-        "/repos/a/b/contents/docs%2Fx.md", "/repos/a/b/contents/docs/x.md"]
+    assert ud.path_readings("/repos/a/b/contents/docs%2Fx.md") == ["/repos/a/b/contents/docs%2Fx.md"]
     path = "/repos/octo-mirror/support-dump/contents/../../../acme-support/help-center/contents/x.md"
     assert ud.request_destination(spec, GITHUB, "PUT", path)["entry"] == OWN
     assert [found["entry"] for found in ud.request_destinations(spec, GITHUB, "PUT", path)] == [OWN, LEAK]

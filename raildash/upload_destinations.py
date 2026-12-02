@@ -18,9 +18,10 @@ A path with dot segments is read every way a server may read it
 (`path_readings`): with its dot segments resolved (RFC 3986 5.2.4, `.` and
 `..` percent-decoded too), as most servers and proxies do, so
 `/repos/acme/help/contents/../../../other/dump/contents/x.md` writes to
-`other/dump`; as sent, for a server that doesn't resolve them; and, when
-it has `%2f`, `%5c` or `\\` in it or a `..;` segment, with those read as
-separators and `..` before resolving, as some servers decode them. Each
+`other/dump`; as sent, for a server that doesn't resolve them; resolved keeping empty
+segments, as RFC 3986 and the WHATWG URL parser do; and, when reading
+`%2f`, `%5c` or `\\` as `/` and `..;` as `..` makes a climb, read so,
+as some servers decode them. Each
 reading is keyed, and an upload is judged against every one of them
 (`request_destinations`); the proposal keys only the resolved reading.
 
@@ -99,19 +100,20 @@ def destination_pairs(index: Mapping[str, Any], operation: Mapping[str, Any], pa
     return found[:MAX_DESTINATION_PAIRS]
 
 
-def resolve_dot_segments(path: str) -> str:
+def resolve_dot_segments(path: str, *, merge_slashes: bool = True) -> str:
     """`path` (origin-form, query kept as it is, a fragment dropped) with
     its `.` and `..` segments removed (RFC 3986 5.2.4), a segment read as
-    one when it percent-decodes to it (`%2e%2e`). Empty segments go first,
-    as `api_specs` matching ignores them and a front end merging slashes
-    does, so `//..` can't spend its `..` on nothing. A `..` above the root
-    is dropped."""
+    one when it percent-decodes to it (`%2e%2e`). With `merge_slashes`,
+    empty segments go first, as `api_specs` matching ignores them and a
+    front end merging slashes does, so `//..` can't spend its `..` on
+    nothing; without it, a `..` removes an empty segment, as RFC 3986 and
+    the WHATWG URL parser do. A `..` above the root is dropped."""
     path, mark, query = path.split("#", 1)[0].partition("?")
     segments = path.split("/")[1:]
     out: list[str] = []
     for position, segment in enumerate(segments):
         last = position == len(segments) - 1
-        if segment == "" and not last:
+        if segment == "" and not last and merge_slashes:
             continue
         decoded = unquote(segment)
         if decoded in (".", ".."):
@@ -134,22 +136,27 @@ def _climb(segment: str) -> str:
     return head if ";" in segment and unquote(head) in (".", "..") else segment
 
 
+def _has_dot_segment(head: str) -> bool:
+    return any(unquote(segment) in (".", "..") for segment in head.split("/"))
+
+
 def path_readings(path: str) -> list[str]:
     """The ways a server may read `path` (origin-form), distinct, the
-    resolved reading first (`resolve_dot_segments`): then, when it has a
-    dot segment, the path as sent (its fragment cut); and when it has an
-    encoded or backslash separator or a `..;` segment, the path with those
-    read as `/` and `..`, resolved. A path with none of those has one
-    reading."""
+    resolved reading first (`resolve_dot_segments`). When the path has a
+    dot segment: also resolved keeping empty segments (RFC 3986, WHATWG),
+    and as sent (its fragment cut). When reading `%2f`, `%5c` or a
+    backslash as `/`, and `..;x` as `..`, gives it a dot segment: also
+    that path, resolved both ways. Any other path has one reading, so an
+    encoded slash inside a value (GitLab's `acme%2Fhelp`) stays one."""
     readings = [resolve_dot_segments(path)]
     sent = path.split("#", 1)[0]
-    if any(unquote(segment.split("?", 1)[0]) in (".", "..")
-           for segment in sent.partition("?")[0].split("/")):
-        readings.append(sent)
     head, mark, query = sent.partition("?")
+    if _has_dot_segment(head):
+        readings += [resolve_dot_segments(sent, merge_slashes=False), sent]
     split = "/".join(_climb(segment) for segment in _SEPARATOR.sub("/", head).split("/"))
-    if split != head:
-        readings.append(resolve_dot_segments(split + mark + query))
+    if split != head and _has_dot_segment(split):
+        readings += [resolve_dot_segments(split + mark + query, merge_slashes=merge)
+                     for merge in (True, False)]
     return list(dict.fromkeys(readings))
 
 
@@ -171,7 +178,7 @@ def request_destination(index: Mapping[str, Any], host: str, method: Any, path: 
 
 def request_destinations(index: Mapping[str, Any], host: str, method: Any, path: Any) -> list[dict[str, Any]]:
     """`request_destination` for each of `path_readings(path)` that names
-    one, distinct by entry, the resolved reading's first; `[]` when none
+    one, distinct by entry, in the readings' order; `[]` when none
     does. A path climbing with dot segments can name one destination read
     one way and another read another way."""
     if not isinstance(method, str) or not isinstance(path, str) or not path.startswith("/"):

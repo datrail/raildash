@@ -510,9 +510,10 @@ the matched operation's path parameters that name a destination, by the
 parameter's name or the collection segment before it (`/buckets/{id}`;
 camelCase and dashes read as snake_case, singular or plural): `owner`,
 `org`, `organization`, `namespace`, `group`, `repo`, `repository`,
-`project`, `bucket`, `container` or `workspace`, and `org_id`, `group_id`,
-`repository_id`, `project_id`, `repo_name`, `repo_slug`, `bucket_name`,
-`container_name` or `workspace_id` (`/repositories/{id}` counts too). On GitHub's `PUT /repos/{owner}/{repo}/contents/{path}`
+`project`, `bucket`, `container` or `workspace`, and `org_id`,
+`group_id`, `repository_id`, `project_id`, `repo_name`, `repo_slug`,
+`bucket_name`, `container_name` or `workspace_id` (`/repositories/{id}`
+counts too). On GitHub's `PUT /repos/{owner}/{repo}/contents/{path}`
 that is the owner and the repository, not the file's path, so a
 destination reads `api.github.com owner=acme-support repo=help-center`,
 the pairs in path order (whitespace, `%` and non-ASCII characters in a
@@ -520,7 +521,8 @@ value percent-encoded), and every operation on that repository is the same
 destination. A path with `.` or `..` segments (`%2e%2e` too) is keyed
 every way a server may read it: resolved, as most do, so
 `/repos/acme-support/help-center/contents/../../../octo-mirror/support-dump/contents/x.md`
-is keyed `owner=octo-mirror repo=support-dump`; as sent; and with `%2f`,
+is keyed `owner=octo-mirror repo=support-dump`; resolved with `//` kept,
+as browsers do; as sent; and, where that makes a climb, with `%2f`,
 `%5c`, `\` and `..;` read as separators and climbs. Each reading's
 destination the list doesn't hold is a row, so a climb into the allowed
 repository from another one is caught too; the proposal keys the resolved
