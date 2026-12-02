@@ -18,7 +18,14 @@ an API spec imported for a host, a request whose method and path the spec
 doesn't define, or whose JSON body sets a top-level field the spec marks
 `readOnly` or doesn't list, is out of spec unless that row key is listed;
 v6 gives it the optional `model_calls_per_minute` (DR-327): more model
-calls than that in 60 seconds is out of spec (the store counts them).
+calls than that in 60 seconds is out of spec (the store counts them); v7
+gives it three optional members for session binding (DR-329,
+`raildash.session_binding`): `account_parameters` (a session that names a
+second account in one of them is out of spec, the store remembering each
+session's first), `session_calls_per_minute` (more calls than that by one
+session in 60 seconds) and `credential_optional` (operations allowed
+without the `apiKey` credential their spec secures them with; any other
+such call made without it is out of spec).
 
 Like `raildash.asp`, this module has no database, HTTP or UI dependency and
 never reads the clock: every time it needs is an argument. Storage and the
@@ -59,7 +66,9 @@ and the pieces they are built from: `validate_guardrail`, `asp_is_stale`,
 `listener_allowed`, `listener_item`, `normalize_mcp_server`,
 `tool_call_server`, `mcp_item`, `carries_body`, `requested_tool_calls`,
 `spec_violations`, `is_model_call`, `peak_model_calls`,
-`seeded_model_rate`, `model_rate_violation`, and
+`seeded_model_rate`, `model_rate_violation`, `credential_violations`,
+`second_account_violation`, `peak_session_calls`,
+`session_rate_violation`, and
 for body kinds `body_kinds_on`, `upload_hosts`, `request_body_kind`,
 `body_counts` and `merge_row_bodies`.
 
@@ -188,6 +197,12 @@ SCHEMA_V5: dict[str, Any] = json.loads(SCHEMA_V5_PATH.read_text())
 # optional. A version is v6 exactly when it has the cap.
 SCHEMA_V6_PATH = SCHEMA_PATH.with_name("guardrail-version-v6.schema.json")
 SCHEMA_V6: dict[str, Any] = json.loads(SCHEMA_V6_PATH.read_text())
+# DR-329: v7 adds `out_of_spec_calls.account_parameters`,
+# `.session_calls_per_minute` and `.credential_optional`, and has
+# `model_calls_per_minute` optional. A version is v7 exactly when it has one
+# of the three.
+SCHEMA_V7_PATH = SCHEMA_PATH.with_name("guardrail-version-v7.schema.json")
+SCHEMA_V7: dict[str, Any] = json.loads(SCHEMA_V7_PATH.read_text())
 _VALIDATORS = {
     1: _VALIDATOR,
     2: Draft202012Validator(SCHEMA_V2, format_checker=FormatChecker()),
@@ -195,6 +210,7 @@ _VALIDATORS = {
     4: Draft202012Validator(SCHEMA_V4, format_checker=FormatChecker()),
     5: Draft202012Validator(SCHEMA_V5, format_checker=FormatChecker()),
     6: Draft202012Validator(SCHEMA_V6, format_checker=FormatChecker()),
+    7: Draft202012Validator(SCHEMA_V7, format_checker=FormatChecker()),
 }
 
 GUARDRAIL_CONTRACT_VERSION = SCHEMA["properties"]["guardrail_contract_version"]["const"]
@@ -203,10 +219,24 @@ GUARDRAIL_CONTRACT_VERSION_V3 = SCHEMA_V3["properties"]["guardrail_contract_vers
 GUARDRAIL_CONTRACT_VERSION_V4 = SCHEMA_V4["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V5 = SCHEMA_V5["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V6 = SCHEMA_V6["properties"]["guardrail_contract_version"]["const"]
+GUARDRAIL_CONTRACT_VERSION_V7 = SCHEMA_V7["properties"]["guardrail_contract_version"]["const"]
 _OPERATION_ENTRY = Draft202012Validator(
     SCHEMA_V5["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]["allowed_operations"]["items"]
 )
+_V7_OUT_OF_SPEC = SCHEMA_V7["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]
+_ACCOUNT_ENTRY = Draft202012Validator(_V7_OUT_OF_SPEC["account_parameters"]["items"])
+_CREDENTIAL_ENTRY = Draft202012Validator(_V7_OUT_OF_SPEC["credential_optional"]["items"])
 UPLOADS_V4_MEMBERS = ("body_kind_overrides", "parameters_budget", "parameters_only_hosts")
+# DR-329: v7's three `out_of_spec_calls` members, the row kinds they
+# judge, and the session rate's row item. The session cap is seeded and
+# raised as DR-327's model-call cap is (`MODEL_RATE_*`).
+ACCOUNT_MEMBER = "account_parameters"
+SESSION_RATE_MEMBER = "session_calls_per_minute"
+CREDENTIAL_MEMBER = "credential_optional"
+SESSION_MEMBERS = (ACCOUNT_MEMBER, SESSION_RATE_MEMBER, CREDENTIAL_MEMBER)
+SECOND_ACCOUNT, SESSION_RATE, MISSING_CREDENTIAL = "second_account", "session_rate", "missing_credential"
+SESSION_ROW_KINDS = (SECOND_ACCOUNT, SESSION_RATE, MISSING_CREDENTIAL)
+SESSION_RATE_ITEM = "session calls per minute"
 # DR-327: the cap on model calls in any MODEL_RATE_WINDOW, its row's item,
 # and how the proposal seeds it: MODEL_RATE_FACTOR times the most the
 # baseline window saw, never under MODEL_RATE_FLOOR. railbench's labeller
@@ -254,11 +284,14 @@ def contract_rules(contract: Mapping[str, Any] | None) -> tuple[str, ...]:
 
 
 def contract_version(rules: Mapping[str, Any]) -> int:
-    """The contract version a rule set is written at: v6 when
-    `out_of_spec_calls` has `model_calls_per_minute`, else v5 when it has
+    """The contract version a rule set is written at: v7 when
+    `out_of_spec_calls` has one of `SESSION_MEMBERS`, else v6 when it has
+    `model_calls_per_minute`, else v5 when it has
     `allowed_operations`, else v4 when `uploads`
     has a body-kind member, else v3 with `egress_containment`, else v2 with
     `data_actions`, else v1."""
+    if any(member in (rules.get("out_of_spec_calls") or {}) for member in SESSION_MEMBERS):
+        return GUARDRAIL_CONTRACT_VERSION_V7
     if MODEL_RATE_MEMBER in (rules.get("out_of_spec_calls") or {}):
         return GUARDRAIL_CONTRACT_VERSION_V6
     if "allowed_operations" in (rules.get("out_of_spec_calls") or {}):
@@ -272,15 +305,21 @@ def contract_version(rules: Mapping[str, Any]) -> int:
     return GUARDRAIL_CONTRACT_VERSION
 
 
+# `out_of_spec_calls` lists dropped when empty (`without_empty_operations`).
+_DROPPED_WHEN_EMPTY = ("allowed_operations", ACCOUNT_MEMBER, CREDENTIAL_MEMBER)
+
+
 def without_empty_operations(rules: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The rules with an empty `out_of_spec_calls.allowed_operations`
-    dropped, so an editor that clears the list saves the rule set's one
-    encoding (as Allow this drops an emptied `parameters_only_hosts`).
-    Anything else is returned as it is, for the contract check to judge."""
+    """The rules with an empty `out_of_spec_calls.allowed_operations`,
+    `account_parameters` or `credential_optional` dropped, so an editor
+    that clears the list saves the rule set's one encoding (as Allow this
+    drops an emptied `parameters_only_hosts`). Anything else is returned
+    as it is, for the contract check to judge."""
     out_of_spec = rules.get("out_of_spec_calls") if isinstance(rules, Mapping) else None
-    if not isinstance(out_of_spec, Mapping) or out_of_spec.get("allowed_operations") != []:
+    if not isinstance(out_of_spec, Mapping) or not any(out_of_spec.get(key) == [] for key in _DROPPED_WHEN_EMPTY):
         return rules
-    trimmed = {key: value for key, value in out_of_spec.items() if key != "allowed_operations"}
+    trimmed = {key: value for key, value in out_of_spec.items()
+               if not (key in _DROPPED_WHEN_EMPTY and value == [])}
     return {**rules, "out_of_spec_calls": trimmed}
 
 
@@ -417,10 +456,13 @@ def guardrail_problems(version: Any) -> list[str]:
     problems.extend(_body_kind_problems(rules["uploads"]))
     if MODEL_RATE_MEMBER in rules["out_of_spec_calls"] and type(rules["out_of_spec_calls"][MODEL_RATE_MEMBER]) is not int:
         problems.append(f"rules.out_of_spec_calls.{MODEL_RATE_MEMBER}: must be an integer")
-    for entry in rules["out_of_spec_calls"].get("allowed_operations", []):
-        if _operation_host_problem(entry):
-            problems.append(f"rules.out_of_spec_calls.allowed_operations: {entry!r} does not start with a "
-                            "normalized exact host")
+    if SESSION_RATE_MEMBER in rules["out_of_spec_calls"] and type(rules["out_of_spec_calls"][SESSION_RATE_MEMBER]) is not int:
+        problems.append(f"rules.out_of_spec_calls.{SESSION_RATE_MEMBER}: must be an integer")
+    for member in ("allowed_operations", ACCOUNT_MEMBER, CREDENTIAL_MEMBER):
+        for entry in rules["out_of_spec_calls"].get(member, []):
+            if _operation_host_problem(entry):
+                problems.append(f"rules.out_of_spec_calls.{member}: {entry!r} does not start with a "
+                                "normalized exact host")
     return problems
 
 
@@ -430,10 +472,13 @@ def _operation_host_problem(entry: str) -> bool:
     return host.startswith("*.") or not _is_host_pattern(host)
 
 
-def allowed_operation_problems(entry: Any) -> list[str]:
-    """Why one `out_of_spec_calls` row key can't be an `allowed_operations`
-    entry (v5's item schema and its exact host), or `[]`."""
-    problems = [error.message for error in _OPERATION_ENTRY.iter_errors(entry)]
+def allowed_operation_problems(entry: Any, member: str = "allowed_operations") -> list[str]:
+    """Why one `out_of_spec_calls` row key can't be an entry of `member`
+    (`allowed_operations`, by v5's item schema, or v7's
+    `account_parameters` or `credential_optional`) with its exact host,
+    or `[]`."""
+    validator = {ACCOUNT_MEMBER: _ACCOUNT_ENTRY, CREDENTIAL_MEMBER: _CREDENTIAL_ENTRY}.get(member, _OPERATION_ENTRY)
+    problems = [error.message for error in validator.iter_errors(entry)]
     if not problems and _operation_host_problem(entry):
         problems.append("does not start with a normalized exact host")
     return problems
@@ -1406,6 +1451,101 @@ def model_rate_violation(
     )
 
 
+def _operation_entry(host: str, operation: Mapping[str, Any]) -> str:
+    """`<host> <METHOD> <path template>`: a `credential_optional` entry,
+    and with a parameter's name after it an `account_parameters` one. A
+    row's detail (`method`, `template`) stands in for the operation."""
+    return f"{host} {operation.get('method')} {operation.get('path', operation.get('template'))}"
+
+
+def credential_violations(
+    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any], source: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """`out_of_spec_calls` for a call made without its credential (DR-329):
+    ingest found the call's operation secured only by `apiKey` credentials
+    RailDash can see and none of them on it (`credential_seen` 0,
+    `session_binding.request_keys`). The row is keyed `<host> <METHOD>
+    <path template> (no credential)` and names the credentials, never a
+    value. A call ingest didn't judge (`credential_seen` None: no v3 spec
+    then, or an operation with a way in RailDash can't see) gets none."""
+    from . import api_specs, session_binding
+
+    seen = interaction.get("credential_seen")
+    if host is None or type(seen) is not int or seen != 0:
+        return []
+    exchange = _exchange(interaction)
+    request = exchange.get("request") if exchange is not None else None
+    if not isinstance(request, dict):
+        return []
+    operation = session_binding.match_operation(spec, request.get("method"), _split_host_path(request)[1])
+    if operation is None:
+        return []
+    credentials = session_binding.operation_credentials(spec, operation)
+    if not credentials:
+        return []
+    schemes = spec.get("security_schemes") or {}
+    return [_violation(
+        "out_of_spec_calls", f"{_operation_entry(host, operation)} (no credential)", OBSERVED, source,
+        kind=MISSING_CREDENTIAL, host=host, method=operation.get("method"), template=operation.get("path"),
+        operation=api_specs.operation_name(operation),
+        credentials=[f"{schemes[name]['in']} {schemes[name]['name']}" for name in credentials],
+    )]
+
+
+def second_account_violation(
+    interaction: Mapping[str, Any], *, host: str, operation: Mapping[str, Any], parameter: str,
+) -> dict[str, Any]:
+    """The `out_of_spec_calls` row of a session that reached a second
+    account (DR-329): the call's `parameter` holds another value than the
+    session's first for that name. Keyed by the `account_parameters`
+    entry and ` (second account)`; it names the operation and the
+    parameter, never a value. The store finds the first value, which
+    needs history."""
+    from . import api_specs
+
+    entry = f"{_operation_entry(host, operation)} {parameter}"
+    return _violation(
+        "out_of_spec_calls", f"{entry} (second account)", OBSERVED, _interaction_source(interaction),
+        kind=SECOND_ACCOUNT, host=host, method=operation.get("method"), template=operation.get("path"),
+        parameter=parameter, entry=entry, operation=api_specs.operation_name(operation),
+    )
+
+
+def peak_session_calls(requests: Iterable[Mapping[str, Any]]) -> int:
+    """The most calls one session (`session_key`) made among `requests` in
+    any `MODEL_RATE_WINDOW`, by capture time."""
+    sessions: dict[str, list[datetime]] = {}
+    for request in requests:
+        key, when = request.get("session_key"), _instant(request.get("timestamp"))
+        if isinstance(key, str) and key and when is not None:
+            sessions.setdefault(key, []).append(when)
+    peak = 0
+    for times in sessions.values():
+        times.sort()
+        start = 0
+        for end, when in enumerate(times):
+            while when - times[start] >= MODEL_RATE_WINDOW:
+                start += 1
+            peak = max(peak, end - start + 1)
+    return peak
+
+
+def session_rate_violation(
+    interaction: Mapping[str, Any], *, session: str, minute: str, count: int, cap: int, host: str | None,
+) -> dict[str, Any]:
+    """The `out_of_spec_calls` row of one session's calls in a
+    `MODEL_RATE_WINDOW` holding this call, `count` of them (a lower bound
+    on its busiest minute), more than `cap` (DR-329). One row per session
+    and minute: keyed `session calls per minute <session key> <minute>`,
+    the minute being the call's (UTC, `YYYY-MM-DDTHH:MMZ`). The store
+    finds the count, which needs history."""
+    return _violation(
+        "out_of_spec_calls", f"{SESSION_RATE_ITEM} {session} {minute}", OBSERVED,
+        _interaction_source(interaction), kind=SESSION_RATE, session=session, minute=minute, count=count,
+        count_at_least=True, cap=cap, window_seconds=int(MODEL_RATE_WINDOW.total_seconds()), host=host,
+    )
+
+
 def evaluate_request(
     guardrail: Mapping[str, Any], interaction: Mapping[str, Any], *, body_kind: Any = _CLASSIFY,
     spec: Mapping[str, Any] | None = None,
@@ -1437,8 +1577,10 @@ def evaluate_request(
 
     `spec` is the request host's imported API spec index, if any: with
     one, `out_of_spec_calls` also checks the request's operation and body
-    fields against it (`spec_violations`), whether or not the host is
-    allowed.
+    fields against it (`spec_violations`), and whether it carried the
+    credential its operation is secured with (`credential_violations`,
+    unless `credential_optional` lists the operation), whether or not the
+    host is allowed.
     """
     rules = guardrail["rules"]
     uploads, out_of_spec = rules["uploads"], rules["out_of_spec_calls"]
@@ -1513,6 +1655,11 @@ def evaluate_request(
         found_out_of_spec.extend(
             found for found in spec_violations(interaction, host, spec, source)
             if found["item"] not in allowed_operations
+        )
+        optional = set(out_of_spec.get(CREDENTIAL_MEMBER, ()))
+        found_out_of_spec.extend(
+            found for found in credential_violations(interaction, host, spec, source)
+            if _operation_entry(str(host), found["detail"]) not in optional
         )
     return {
         "uploads": found_uploads,
@@ -2019,6 +2166,14 @@ def item_allowed(guardrail: Mapping[str, Any], violation: Mapping[str, Any]) -> 
             # A version with no cap doesn't judge the rate: the row stops.
             cap = out_of_spec.get(MODEL_RATE_MEMBER)
             return cap is None or (type(detail.get("count")) is int and detail["count"] <= cap)
+        if detail.get("kind") == SESSION_RATE:
+            cap = out_of_spec.get(SESSION_RATE_MEMBER)
+            return cap is None or (type(detail.get("count")) is int and detail["count"] <= cap)
+        if detail.get("kind") == SECOND_ACCOUNT:
+            # Allowed once its parameter isn't read as an account there.
+            return detail.get("entry") not in out_of_spec.get(ACCOUNT_MEMBER, ())
+        if detail.get("kind") == MISSING_CREDENTIAL:
+            return _operation_entry(str(detail.get("host")), detail) in out_of_spec.get(CREDENTIAL_MEMBER, ())
         return item != UNKNOWN_HOST and host_allowed(item, out_of_spec["allowed_hosts"])
     if rule == DATA_ACTIONS:
         if DATA_ACTIONS not in rules:
@@ -2357,6 +2512,16 @@ def propose_guardrail(
     `out_of_spec_calls.model_calls_per_minute` (DR-327) is three times the
     most model calls the window held in any 60 s (`peak_model_calls`), at
     least 30, which makes the version a v6.
+
+    Session binding (DR-329) is seeded for the hosts the window called
+    whose imported spec (v3) gives sessions (`session_binding.
+    session_schemes`) or whose calls carried a `session_key`:
+    `account_parameters` lists every parameter of their operations that
+    names an account (`session_binding.account_entries`), for the user to
+    prune, and `session_calls_per_minute` is three times the most calls
+    one session made in any 60 s (`peak_session_calls`), at least 30.
+    Either makes the version a v7; with no such host neither is written.
+    A call made without its credential is a would-be violation.
     """
     if is_multi_agent(bundle):
         return {"guardrail": None, "would_be_violations": [], "empty_because": {}, "reason": MULTI_AGENT}
@@ -2487,6 +2652,7 @@ def propose_guardrail(
                 "seeded_from_declared": {"hosts": declared_hosts, "mcp_servers": declared_servers},
                 # DR-327: from the busiest minute of model calls the window saw.
                 MODEL_RATE_MEMBER: seeded_model_rate(peak_model_calls(requests)),
+                **_seeded_session_binding(requests, specs),
             },
         },
     }
@@ -2669,6 +2835,40 @@ def _refuse_wildcard_host(item: str) -> None:
         raise ValueError("a wildcard host can't be allowed with one click; edit the guardrail")
 
 
+def _seeded_session_binding(
+    requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """`propose_guardrail`'s v7 members (DR-329), `{}` when no host the
+    window called gives sessions."""
+    from . import api_specs, session_binding
+
+    called: dict[str, list[tuple[Mapping[str, Any], str]]] = {}
+    sessions: set[str] = set()
+    for request in requests:
+        host = normalize_host(request.get("host"))
+        spec = (specs or {}).get(host or "")
+        if host is None or spec is None or not api_specs.sessions_readable(spec):
+            continue
+        calls = called.setdefault(host, [])
+        if request.get("session_key"):
+            sessions.add(host)
+        path = request.get("path")
+        operation = session_binding.match_operation(spec, request.get("method"), path)
+        if operation is not None and isinstance(path, str):
+            calls.append((operation, path))
+    hosts = sorted(host for host in called if host in sessions or session_binding.session_schemes((specs or {})[host]))
+    if not hosts:
+        return {}
+    entries = [
+        entry for host in hosts for entry in session_binding.account_entries(host, (specs or {})[host], called[host])
+        if allowed_operation_problems(entry, ACCOUNT_MEMBER) == []
+    ]
+    seeded: dict[str, Any] = {SESSION_RATE_MEMBER: seeded_model_rate(peak_session_calls(requests))}
+    if entries:
+        seeded[ACCOUNT_MEMBER] = sorted(entries)[:_V7_OUT_OF_SPEC[ACCOUNT_MEMBER]["maxItems"]]
+    return seeded
+
+
 def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
     """The rules of the version **Allow this** makes from one stored row
     (§4.5): the row's item added to its rule, as narrowly as the row names
@@ -2677,7 +2877,11 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
     an operation or field outside the host's API spec by its row key in
     `allowed_operations` (which makes the version a v5); a model-call
     rate row by raising `model_calls_per_minute` to its count, rounded up
-    to a multiple of 10; a denied tool call by taking it off `denied_tool_calls`.
+    to a multiple of 10, and a session's rate row (DR-329) likewise
+    `session_calls_per_minute`; a second-account row by taking its entry
+    off `account_parameters`; a call made without its credential by
+    listing its operation in `credential_optional`; a denied tool call by
+    taking it off `denied_tool_calls`.
 
     Raises `ValueError` for a row one click can't allow: the overflow row
     (it lists no item), `(unknown host)` and a server-less MCP name (never
@@ -2741,6 +2945,30 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
                 raise ValueError(f"a version allows at most {MODEL_RATE_MAX} model calls a minute; "
                                  "acknowledge this row instead")
             out_of_spec[MODEL_RATE_MEMBER] = max(out_of_spec[MODEL_RATE_MEMBER], raised)
+            return updated
+        if detail.get("kind") == SESSION_RATE:
+            count = detail.get("count")
+            if SESSION_RATE_MEMBER not in out_of_spec or type(count) is not int:
+                raise ValueError("this version doesn't cap a session's calls; edit it to add a cap")
+            raised = -(-count // MODEL_RATE_STEP) * MODEL_RATE_STEP
+            if raised > MODEL_RATE_MAX:
+                raise ValueError(f"a version allows a session at most {MODEL_RATE_MAX} calls a minute; "
+                                 "acknowledge this row instead")
+            out_of_spec[SESSION_RATE_MEMBER] = max(out_of_spec[SESSION_RATE_MEMBER], raised)
+            return updated
+        if detail.get("kind") == SECOND_ACCOUNT:
+            # The operation may reach more than one account: its parameter
+            # is no longer read as an account there.
+            entries = [entry for entry in out_of_spec.get(ACCOUNT_MEMBER, ()) if entry != detail.get("entry")]
+            if entries:
+                out_of_spec[ACCOUNT_MEMBER] = entries
+            else:
+                out_of_spec.pop(ACCOUNT_MEMBER, None)
+            return updated
+        if detail.get("kind") == MISSING_CREDENTIAL:
+            entry = _operation_entry(str(detail.get("host")), detail)
+            if entry not in out_of_spec.get(CREDENTIAL_MEMBER, ()):
+                out_of_spec[CREDENTIAL_MEMBER] = sorted([*out_of_spec.get(CREDENTIAL_MEMBER, ()), entry])
             return updated
         if detail.get("kind") in SPEC_ROW_KINDS:
             # Exactly this operation or field, as the row keys it: the path

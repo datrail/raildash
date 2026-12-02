@@ -305,6 +305,14 @@ paths:
         `count` (`count_at_least` when it is a lower bound on it), the `cap`
         it went past, `window_seconds` and the model `hosts` called in that
         minute.
+        DR-329 adds three kinds: `second_account` (item `<host> <METHOD>
+        <path template> <parameter> (second account)`, with its `entry` in
+        `account_parameters`), `session_rate` (item `session calls per
+        minute <session key> <minute>`, with `count`, `cap` and `host`) and
+        `missing_credential` (item `<host> <METHOD> <path template> (no
+        credential)`, with the `credentials` its spec requires, and
+        `key_listable` as above for `credential_optional`). No row carries
+        a session or account value, only keyed hashes.
         `openshell_policy` is the agent's newest OpenShell policy, imported or
         from railmon openshell, or null (DR-248, DR-249), and a proposal seeded
         from it carries `openshell`. Its `beyond_guardrail` lists, as

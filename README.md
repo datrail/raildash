@@ -456,6 +456,54 @@ rounded up to a multiple of 10; a cap can be at most 10,000. A version with the 
 guardrail adopted before it has no cap and isn't checked for it, and
 **Edit** adds one.
 
+**Sessions and accounts.** With a spec imported for a host, RailDash ties
+each call to the host to its session and to the account it names, when it
+stores the call. The session is the value of a credential the spec declares
+as an `apiKey` scheme in a header or the query, unless it is one RailMon or
+RailDash already redacts (`Authorization`, `Cookie`, `X-Api-Key` and the
+rest of RailDash's credential list), else the call's `Mcp-Session-Id`. An
+account is a path template parameter, or a query parameter of the call,
+whose name, or the collection segment before it (`/profiles/{pid}`), is
+`ref`, `id`, `user`, `user_id`, `account`, `account_id`, `customer`,
+`customer_id`, `profile`, `contact`, `email`, `phone` or `username`. RailDash
+keeps only keyed hashes of both (HMAC-SHA256 under a key it makes once per
+install and keeps in `<db path>.session-key`, mode 0600, the first 16 hex
+characters), which never leave the machine and make values comparable; a
+row never shows a value. A header the spec declares as an `apiKey` is
+redacted like `Authorization` in what RailDash stores, captured raw SSL
+events included, and so is the value of a query parameter it declares as one,
+in the stored path; importing the spec redacts both in what is already
+stored, and then truncates SQLite's WAL. Three out-of-spec rows
+follow:
+
+- *A second account in one session*: for each session and parameter name
+  listed in `out_of_spec_calls.account_parameters` (entries `<host> <METHOD>
+  <path template> <parameter>`), the first value is the session's own; a
+  later call with another value is a row naming the operation and the
+  parameter, "GET /v1/profiles/{ref} reached a second account in one session
+  (ref)". The proposal lists every such parameter of the operations of the
+  hosts the agent called whose spec gives sessions; remove any that isn't an
+  account (an order number, say) with **Edit** before adopting. **Allow
+  this** takes the entry off, so that operation may reach more than one
+  account.
+- *Calls a minute per session*: more calls by one session in any 60
+  seconds than `out_of_spec_calls.session_calls_per_minute`, one row per
+  session and minute. The proposal sets three times the most one session
+  made in a minute of the 24 hours before the lock, at least 30; **Allow
+  this** raises it to the row's count, rounded up to a multiple of 10.
+- *A call without its credential*: a call to an operation the spec secures
+  only with `apiKey` credentials RailDash can see, carrying none of them,
+  "GET /v1/profiles/{ref} was called without header X-Session, which its
+  spec requires". **Allow this** lists the operation in
+  `out_of_spec_calls.credential_optional`.
+
+A version with one of the three members is contract v7; each is written
+only when used, and a guardrail adopted earlier checks only the third. A
+spec imported before RailDash tied calls to sessions gives no keys and none
+of these rows until it is imported again, as the panel says. A session
+carried in `Authorization` or a cookie isn't read in this version: RailMon
+removes those headers before RailDash sees them.
+
 The proposal allows each written path of the baseline exactly, plus one
 glob it always shows: `**/__pycache__/*.pyc`, Python's bytecode caches.
 Any Python process writes those for the modules it imports, so without it
@@ -731,7 +779,8 @@ The Data Guardrail's contract is
 `raildash/schemas/guardrail-version-v1.schema.json` (v2 adds `data_actions`,
 v3 `egress_containment`, v4 the body-kind members of `uploads`, v5
 `out_of_spec_calls.allowed_operations`, v6
-`out_of_spec_calls.model_calls_per_minute`), and its pure evaluator
+`out_of_spec_calls.model_calls_per_minute`, v7 its `account_parameters`,
+`session_calls_per_minute` and `credential_optional`), and its pure evaluator
 is `raildash.guardrail`. Its storage and the two ingest hooks that call it
 are `raildash.guardrail_store`, served by the routes under "HTTP: the Data
 Guardrail" above. The dashboard's Data Guardrail panel, beside the alignment

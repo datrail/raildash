@@ -469,7 +469,7 @@ def test_the_index_keeps_each_json_bodys_fields(portal):
     assert patch["fields"] == {"application/json": {
         "listed": ["address", "created", "email", "name", "phone", "ref", "tier"],
         "read_only": ["created", "ref", "tier"], "open": False}}
-    assert portal["index_version"] == a.INDEX_VERSION == 2
+    assert portal["index_version"] == a.INDEX_VERSION == 3
     assert a.summary(portal)["operations"] == 5 and a.summary(portal)["upload_operations"] == 0
 
 
@@ -559,7 +559,7 @@ def test_a_v1_index_judges_neither_operations_nor_fields(portal):
     for op in old["operations"]:
         del op["fields"]
     del old["operations_complete"]
-    assert a.readable(old) and not a.readable({**old, "index_version": 3})
+    assert a.readable(old) and not a.readable({**old, "index_version": 4})
     assert not a.complete_operations(old) and not a.summary(old)["operations_checked"]
     assert spec_rows(g.evaluate_request(portal_guardrail(), call("DELETE", f"/v1/profiles/{REF}"),
                                         spec=old)) == {}
