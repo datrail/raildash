@@ -586,8 +586,18 @@ each of these shapes as a glob that keeps every fixed part of the name:
 | `~/.claude.json.tmp.<pid>.<12 hex>` | `~/.claude.json.tmp.*.*` |
 | `~/.claude/backups/.claude.json.backup.<ms>` | `~/.claude/backups/.claude.json.backup.*` |
 
+Codex CLI does the same under `~/.codex`:
+
+| Written | Allowed as |
+| --- | --- |
+| `~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<YYYY-MM-DDTHH-MM-SS>-<uuid>.jsonl` | `~/.codex/sessions/*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl` |
+| `~/.codex/shell_snapshots/<uuid>.tmp-<n>` | `~/.codex/shell_snapshots/*-*-*-*-*.tmp-*` |
+| `~/.codex/shell_snapshots/<uuid>.<n>.sh` | `~/.codex/shell_snapshots/*-*-*-*-*.*.sh` |
+| `~/.codex/thread-writer-locks/<uuid>.lock` | `~/.codex/thread-writer-locks/*-*-*-*-*.lock` |
+| `~/.codex/tmp/arg0-linux/codex-arg0<6 letters or digits>/.lock` | `~/.codex/tmp/arg0-linux/codex-arg0*/.lock` |
+
 Only a name of exactly that shape (digits, lower-case hex, a uuid, the
-timestamp) gets the glob. A glob's `*` still matches any text in its place,
+timestamp, `codex-arg0`'s six letters or digits) gets the glob. A glob's `*` still matches any text in its place,
 so an agent could keep data, unflagged, in a file it names that way in that
 folder: any `.json` file in `~/.claude/sessions`, say. Any other name there,
 and the same shape anywhere else, is judged as before.

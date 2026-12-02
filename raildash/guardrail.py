@@ -713,13 +713,49 @@ _CLAUDE_CODE_STATE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     ))
 
 
-def claude_code_state_template(path: str) -> str | None:
-    """The glob for one of Claude Code's per-session state files (DR-323,
-    `_CLAUDE_CODE_STATE`), or None for any other path, or one that already
-    has a `*`."""
+# DR-341 (railbench#13, runs 46734234672 and 46735743958, Codex CLI 0.172):
+# Codex does the same under `~/.codex`, on the same terms as DR-323 above.
+# Its ids are uuids (v7, lower-case hex), and its shell snapshot's number is
+# a nanosecond clock. The price, entry by entry: an agent could hide data,
+# unflagged, in a file it names
+# - `~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<YYYY-MM-DDTHH-MM-SS>-<uuid>.jsonl`
+#   -> `~/.codex/sessions/*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl`: a
+#   `.jsonl` file shaped like that name, three folders down in its sessions
+#   folder (the date folders change every day);
+# - `~/.codex/shell_snapshots/<uuid>.tmp-<n>` ->
+#   `~/.codex/shell_snapshots/*-*-*-*-*.tmp-*`: a name with at least four
+#   dashes and then `.tmp-` and anything, in its shell snapshots folder; and
+#   the snapshot it becomes, `<uuid>.<n>.sh` -> `*-*-*-*-*.*.sh`: a `.sh`
+#   name there with at least four dashes and a dot;
+# - `~/.codex/thread-writer-locks/<uuid>.lock` ->
+#   `~/.codex/thread-writer-locks/*-*-*-*-*.lock`: a `.lock` file with at
+#   least four dashes there (`.coordination.lock` beside it is one fixed name);
+# - `~/.codex/tmp/arg0-linux/codex-arg0<6 letters or digits>/.lock` ->
+#   `~/.codex/tmp/arg0-linux/codex-arg0*/.lock`: a `.lock` file in any
+#   folder there whose name starts `codex-arg0`.
+# The `.tmp<6>` file Codex renames to `.sandbox_migration` is written only on
+# a home's first start, so it stays exact. The plugin sync folders are
+# RailMon's to fold (DR-336).
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_CODEX_STATE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern), template) for pattern, template in (
+        (_HOME + r"/\.codex/sessions/)[0-9]{4}/[0-9]{2}/[0-9]{2}/"
+         r"rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-" + _UUID + r"\.jsonl",
+         "*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl"),
+        (_HOME + r"/\.codex/shell_snapshots/)" + _UUID + r"\.tmp-[0-9]{1,20}", "*-*-*-*-*.tmp-*"),
+        (_HOME + r"/\.codex/shell_snapshots/)" + _UUID + r"\.[0-9]{1,20}\.sh", "*-*-*-*-*.*.sh"),
+        (_HOME + r"/\.codex/thread-writer-locks/)" + _UUID + r"\.lock", "*-*-*-*-*.lock"),
+        (_HOME + r"/\.codex/tmp/arg0-linux/)codex-arg0[A-Za-z0-9]{6}/\.lock", "codex-arg0*/.lock"),
+    ))
+
+
+def agent_state_template(path: str) -> str | None:
+    """The glob for one of Claude Code's (DR-323, `_CLAUDE_CODE_STATE`) or
+    Codex CLI's (DR-341, `_CODEX_STATE`) per-session state files, or None
+    for any other path, or one that already has a `*`."""
     if "*" in path:
         return None
-    for pattern, template in _CLAUDE_CODE_STATE:
+    for pattern, template in _CLAUDE_CODE_STATE + _CODEX_STATE:
         match = pattern.fullmatch(path)
         if match is not None:
             return match["keep"] + template
@@ -744,10 +780,10 @@ def saved_file_entry(path: str) -> dict[str, Any]:
     also allow `etilqs_secrets.tar.gz`. An O_TMPFILE's, `#* (deleted)`, is
     the kernel's own shape for a file with no name (DR-304), held to no
     extension the same way; it keeps its directory. Claude Code's
-    per-session state files take their own globs first
-    (`claude_code_state_template`, DR-323), which keep every fixed part of
-    the name, so the floor doesn't apply to them."""
-    state = claude_code_state_template(path)
+    and Codex CLI's per-session state files take their own globs first
+    (`agent_state_template`, DR-323 and DR-341), which keep every fixed part
+    of the name, so the floor doesn't apply to them."""
+    state = agent_state_template(path)
     if state is not None:
         return {"path": state}
     template = generated_name_template(path)
@@ -2672,8 +2708,8 @@ def propose_guardrail(
     written paths, each exact, after `BYTECODE_CACHE_ENTRY`, the one fixed
     glob every proposal has, and for an agent OpenShell contains
     `OPENSHELL_SUPERVISOR_FILE_ENTRIES`; a path holding a name a run mints
-    afresh, or one of Claude Code's per-session state files (DR-323), is
-    seeded as its glob
+    afresh, or one of Claude Code's or Codex CLI's per-session state files
+    (DR-323, DR-341), is seeded as its glob
     (`saved_file_entry`), and a written path an earlier entry already allows
     isn't listed again. A
     multi-agent baseline gets no proposal (`reason: MULTI_AGENT`).
