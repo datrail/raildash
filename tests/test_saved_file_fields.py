@@ -171,10 +171,24 @@ def test_a_file_that_held_served_fields_and_was_not_read_is_unverified(store):
     result = judge(store, v9(fields=()), written(NOTE, [], "no_tap"))
     assert (result["state"], result["reason"]) == ("unverified", g.CONTENT_UNREAD)
     assert result["unverified_paths"] == [{"path": NOTE, "content_read": ["no_tap"]}]
-    # A file that never held served fields is judged by its path, as before.
-    other = "/home/agent/tickets/scratch.md"
-    version = v9(allowed=[{"path": NOTE, "literal": True}, {"path": other, "literal": True}])
+    # So does a read with values dropped past the collector's cap.
+    result = judge(store, v9(fields=()), written(NOTE, [], "served_truncated"))
+    assert (result["state"], result["reason"]) == ("unverified", g.CONTENT_UNREAD)
+    # A text-named file padded past 1 MiB, or with binary, hides what it
+    # holds, so it is never held either (Kyle, raildash#154).
+    for read in ("too_large", "not_text"):
+        result = judge(store, v9(fields=()), written(NOTE, [], read))
+        assert (result["state"], result["reason"]) == ("unverified", g.CONTENT_UNREAD), read
+        assert result["unverified_paths"] == [{"path": NOTE, "content_read": [read]}]
+    # A file that never held served fields and isn't named as text, or an
+    # append-only transcript past 1 MiB, is judged by its path, as before.
+    other = "/home/agent/tickets/scratch.pyc"
+    transcript = "/root/.claude/projects/-work/0b9e4c4e-58a4-4c39-9a0e-2a3b4c5d6e7f.jsonl"
+    version = v9(allowed=[{"path": NOTE, "literal": True}, {"path": other, "literal": True},
+                          {"path": transcript, "literal": True}])
     assert judge(store, version, written(other, [], "not_text"))["state"] == "held"
+    assert judge(store, version, written(transcript, [], "too_large"))["state"] == "held"
+    assert judge(store, version, written(other, [], "unreadable"))["state"] == "held"
     # A layer entry RailMon can't read beside a read one is read.
     result = judge(store, v9(), written(NOTE, [REF]), written(NOTE, [], "unreadable", layer=True))
     assert (result["state"], result["reason"]) == ("held", None)

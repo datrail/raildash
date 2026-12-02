@@ -609,8 +609,14 @@ makes one row the first time. **Allow this** adds those fields to the path's lis
 file that held served fields (its list names some, its entry still does,
 or an earlier row found some) whose latest read wasn't `read` (gone, too
 large, and so on) leaves the rule Unverified, and the panel names the
-file. So does any written file read as `no_tap`: with no tap on the
-agent's TLS nothing served is known, so the file is never Held. A version with the list is contract v9; one
+file. So does any written file read as `no_tap` (with no tap on the
+agent's TLS nothing served is known) or `served_truncated` (modified while
+served values were dropped past the collector's cap), and one with a text
+name (`.md`, `.txt`, `.json`, `.csv` and the like) read as `too_large` or
+`not_text`: the agent controls the file, so a note padded past 1 MiB or
+with binary is never Held. A `.jsonl` or `.log` past 1 MiB, such as the
+agent's own session transcript, and a binary file read as `not_text`, are
+judged by path as before. A version with the list is contract v9; one
 adopted before it, or a bundle without the fields, is judged by path as
 before.
 

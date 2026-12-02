@@ -1216,7 +1216,7 @@ const GUARDRAIL_REASONS = {
   CHECK_FAILED: "a check failed; make a version active again to re-check",
   BLIND: "not collected",
   FAILED: "collection failed",
-  // DR-337: a written file that held served fields wasn't read again, or one read with no tap.
+  // DR-337: a written file that held served fields wasn't read again, or one read in a way that says nothing of what it holds.
   CONTENT_UNREAD: "a written file couldn't be checked for served fields",
 };
 let lastGuardrailAnnouncement = "";

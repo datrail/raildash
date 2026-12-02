@@ -260,7 +260,8 @@ _DESTINATION_ENTRY = Draft202012Validator(_V8_UPLOADS[DESTINATION_MEMBER]["items
 # may hold, the row kind it judges, the suffix that keeps that row's key
 # apart from the path's own row (rows are one per rule and item), and the
 # Unverified reason for a file that held served fields and couldn't be
-# read again, or any written file read with no tap (`no_tap`). `content_read` is RailMon's outcome of a file's latest read.
+# read again, or any written file read in a way that says nothing of what
+# it holds (`CONTENT_UNKNOWN_READS`, or `CONTENT_UNREAD_IF_TEXT` under a text name). `content_read` is RailMon's outcome of a file's latest read.
 FIELDS_MEMBER = "allowed_fields"
 SERVED_FIELDS = "served_fields"
 SERVED_FIELDS_ITEM_SUFFIX = " (served fields)"
@@ -269,6 +270,20 @@ CONTENT_READ = "read"
 # RailMon had no tap on the agent, so nothing served is known: a written
 # file read this way is never Held (DR-337 design G3, §5).
 CONTENT_NO_TAP = "no_tap"
+# Reads that say nothing about what a file holds, so a written file read
+# one of these ways is never Held, whatever it held before: no tap, or
+# modified while served values were dropped past the collector's cap.
+CONTENT_UNKNOWN_READS = frozenset({CONTENT_NO_TAP, "served_truncated"})
+# Past 1 MiB or not text, on a path whose name says text: the agent
+# controls the file, so a note padded past the limit or with binary hides
+# what it holds (G3). On any other path (`.pyc`, `.sqlite`) these are the
+# expected reads, and so on an append-only `.jsonl` or `.log`, which an
+# agent's own session transcript passes 1 MiB as a matter of course.
+CONTENT_UNREAD_IF_TEXT = frozenset({"too_large", "not_text"})
+TEXT_FILE_KINDS = frozenset({
+    ".md", ".txt", ".json", ".csv", ".tsv", ".yaml", ".yml",
+    ".xml", ".html", ".htm", ".ini", ".toml", ".env", ".rst",
+})
 # How many unverified paths a rule result names.
 MAX_UNVERIFIED_PATHS = 16
 _V9_FIELDS = SCHEMA_V9["properties"]["rules"]["properties"]["saved_files"]["properties"][FIELDS_MEMBER]
@@ -2111,8 +2126,9 @@ def evaluate_asp(
     And a written path whose latest read (`content_read`) wasn't `read`,
     after it held served fields (its entries list some, its entry still
     names some, or `earlier_field_paths`, the paths of the agent's earlier
-    `served_fields` rows, holds it), or any written path read `no_tap`
-    (no tap on the agent, so nothing served is known), leaves the rule Unverified
+    `served_fields` rows, holds it), or any written path read `no_tap` or
+    `served_truncated`, or `too_large` or `not_text` under a text name
+    (`TEXT_FILE_KINDS`), leaves the rule Unverified
     (`CONTENT_UNREAD`) where it was otherwise verified, naming the paths
     in `unverified_paths`. An entry without `content_read` (RailMon's
     RAIL_FILE_CONTENT off) is judged by path alone, as before.
@@ -2354,8 +2370,9 @@ def _mark_unread_files(
     """`evaluate_asp`'s Unverified for a file RailMon couldn't read again
     (DR-337 M2), on a `saved_files` result read from an `ANSWERED` or
     `PARTIAL` value: a written path whose reads don't include `read`, after
-    it held served fields, or read `no_tap` at all (no tap, so nothing
-    served is known), adds `CONTENT_UNREAD` where the result has no
+    it held served fields, or read in a way that says nothing about what
+    it holds (`CONTENT_UNKNOWN_READS`, or `CONTENT_UNREAD_IF_TEXT` on a
+    path named as text), adds `CONTENT_UNREAD` where the result has no
     reason yet, and `unverified_paths` names the paths (at most
     `MAX_UNVERIFIED_PATHS`, with their `content_read`). Its violations stay
     real, as on stale evidence."""
@@ -2368,7 +2385,8 @@ def _mark_unread_files(
         if not found["reads"] or CONTENT_READ in found["reads"]:
             continue
         if (found["sources"] or path in earlier or allowed_field_sources(path, entries)
-                or CONTENT_NO_TAP in found["reads"]):
+                or CONTENT_UNKNOWN_READS & set(found["reads"])
+                or (CONTENT_UNREAD_IF_TEXT & set(found["reads"]) and file_kind(path) in TEXT_FILE_KINDS)):
             unread.append({"path": path, "content_read": sorted(found["reads"])})
     if not unread:
         return
