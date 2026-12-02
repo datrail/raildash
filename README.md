@@ -415,6 +415,16 @@ bytecode cache in a `__pycache__` directory isn't flagged while it's there.
 A guardrail adopted before RailDash seeded this line doesn't have it;
 **Edit** adds it.
 
+For an agent in an OpenShell sandbox, the proposal also shows three globs
+for the files OpenShell's supervisor writes on every start, labelled
+"OpenShell's supervisor": `/run/openshell-supervisor-ca/material/*`,
+`/tmp/tmp.*/cert.pem` and `/tmp/tmp.*/key.pem`. A sandbox restart gives
+them new names, which would otherwise be `saved_files` rows on an unchanged
+agent. The cost: under OpenShell, a file the agent writes in that material
+folder, or a `cert.pem` or `key.pem` in a `/tmp/tmp.*` folder, isn't
+flagged. A guardrail adopted before RailDash seeded them doesn't have them:
+**Edit** adds them, or lock a new baseline.
+
 A written path holding a name a run mints afresh, as the drift comparison
 folds it (a uuid or a SQLite temp file's random part in its file name, a
 mkdtemp directory's suffix), is the one exception to "exactly": the
