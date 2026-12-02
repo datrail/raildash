@@ -510,16 +510,21 @@ the matched operation's path parameters that name a destination, by the
 parameter's name or the collection segment before it (`/buckets/{id}`;
 camelCase and dashes read as snake_case, singular or plural): `owner`,
 `org`, `organization`, `namespace`, `group`, `repo`, `repository`,
-`project`, `bucket` or `container`, and `org_id`, `group_id`,
-`repository_id`, `project_id`, `repo_name`, `bucket_name` or
-`container_name`. On GitHub's `PUT /repos/{owner}/{repo}/contents/{path}`
+`project`, `bucket`, `container` or `workspace`, and `org_id`, `group_id`,
+`repository_id`, `project_id`, `repo_name`, `repo_slug`, `bucket_name`,
+`container_name` or `workspace_id` (`/repositories/{id}` counts too). On GitHub's `PUT /repos/{owner}/{repo}/contents/{path}`
 that is the owner and the repository, not the file's path, so a
 destination reads `api.github.com owner=acme-support repo=help-center`,
 the pairs in path order (whitespace, `%` and non-ASCII characters in a
 value percent-encoded), and every operation on that repository is the same
-destination. The path's `.` and `..` segments (`%2e%2e` too) are resolved
-first, as a server would, so `/repos/acme-support/help-center/contents/../../../octo-mirror/support-dump/contents/x.md`
-is keyed `owner=octo-mirror repo=support-dump`. A body judged an upload (as above: an upload or unknown body,
+destination. A path with `.` or `..` segments (`%2e%2e` too) is keyed
+every way a server may read it: resolved, as most do, so
+`/repos/acme-support/help-center/contents/../../../octo-mirror/support-dump/contents/x.md`
+is keyed `owner=octo-mirror repo=support-dump`; as sent; and with `%2f`,
+`%5c`, `\` and `..;` read as separators and climbs. Each reading's
+destination the list doesn't hold is a row, so a climb into the allowed
+repository from another one is caught too; the proposal keys the resolved
+reading only. A body judged an upload (as above: an upload or unknown body,
 or any body with body kinds off) to a destination not listed in
 `uploads.allowed_destinations` is an Uploads row of its own, keyed by the
 destination, beside any row for the host and whether or not the host is in

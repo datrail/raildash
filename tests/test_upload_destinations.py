@@ -116,6 +116,10 @@ def destination_rows(found: dict) -> list[dict]:
     ("org", None, True), ("orgs", None, True), ("namespace", None, True), ("id", "projects", True),
     ("key", "buckets", True), ("path", "contents", False), ("sha", None, False), ("gist_id", "gists", False),
     ("ref", None, False), ("file_id", None, False),
+    # Plurals in -ies (`/repositories/{id}`), and Bitbucket's
+    # `/repositories/{workspace}/{repo_slug}/src`.
+    ("id", "repositories", True), ("workspace", "repositories", True), ("repo_slug", "{workspace}", True),
+    ("id", "categories", False),
 ])
 def test_which_parameters_name_a_destination(name, collection, named):
     assert ud.destination_name(name, collection) is named
@@ -195,6 +199,35 @@ def test_dot_segments_are_resolved_before_the_key(spec, dots):
     # repository into another; a server resolving it writes there.
     row = put_file("acme-support", "help-center", f"{dots}/octo-mirror/support-dump/contents/x.md")
     assert [v["item"] for v in destination_rows(judge(v8(), row, spec))] == [LEAK]
+
+
+@pytest.mark.parametrize("dots", ["../../..", "%2e%2e/%2E%2E/.."])
+def test_a_path_resolving_into_the_allowed_repository_is_keyed_as_sent_too(spec, dots):
+    # The mirror case: resolved, the path lands in the allowed repository;
+    # a server reading it as sent writes to octo-mirror/support-dump.
+    row = put_file("octo-mirror", "support-dump", f"{dots}/acme-support/help-center/contents/x.md")
+    assert [v["item"] for v in destination_rows(judge(v8(), row, spec))] == [LEAK]
+    # With both listed, no row.
+    assert destination_rows(judge(v8(destinations=(OWN, LEAK)), row, spec)) == []
+
+
+@pytest.mark.parametrize("climb", ["..%2f..%2f..%2f", "..%2F..%2F..%2F", "..%5c..%5c..%5c", "..\\..\\..\\",
+                                   "..;/..;/..;/", "..;x/..;/..;/"])
+def test_decoded_separator_climbs_are_keyed(spec, climb):
+    row = put_file("acme-support", "help-center", f"{climb}octo-mirror/support-dump/contents/x.md")
+    assert [v["item"] for v in destination_rows(judge(v8(), row, spec))] == [LEAK]
+
+
+def test_a_plain_path_has_one_reading_and_the_proposal_keys_the_resolved_one(spec):
+    assert ud.path_readings("/repos/a/b/contents/x.md?y=../z") == ["/repos/a/b/contents/x.md?y=../z"]
+    assert ud.path_readings("/repos/a/b/contents/docs%2Fx.md") == [
+        "/repos/a/b/contents/docs%2Fx.md", "/repos/a/b/contents/docs/x.md"]
+    path = "/repos/octo-mirror/support-dump/contents/../../../acme-support/help-center/contents/x.md"
+    assert ud.request_destination(spec, GITHUB, "PUT", path)["entry"] == OWN
+    assert [found["entry"] for found in ud.request_destinations(spec, GITHUB, "PUT", path)] == [OWN, LEAK]
+    # An encoded slash inside the file's path names the same repository.
+    assert [found["entry"] for found in ud.request_destinations(
+        spec, GITHUB, "PUT", "/repos/acme-support/help-center/contents/docs%2Fx.md")] == [OWN]
 
 
 @pytest.mark.parametrize("path, resolved", [

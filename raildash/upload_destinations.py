@@ -14,10 +14,15 @@ on one repository is one destination:
 `api.github.com owner=acme-support repo=help-center`. A parameter that
 names no destination (`{path}`, `{sha}`) is not part of it.
 
-The path is read with its dot segments resolved first (RFC 3986 5.2.4,
-`.` and `..` percent-decoded too), as a server or proxy in front of it
-would: `/repos/acme/help/contents/../../../other/dump/contents/x.md`
-writes to `other/dump`, not to `acme/help`.
+A path with dot segments is read every way a server may read it
+(`path_readings`): with its dot segments resolved (RFC 3986 5.2.4, `.` and
+`..` percent-decoded too), as most servers and proxies do, so
+`/repos/acme/help/contents/../../../other/dump/contents/x.md` writes to
+`other/dump`; as sent, for a server that doesn't resolve them; and, when
+it has `%2f`, `%5c` or `\\` in it or a `..;` segment, with those read as
+separators and `..` before resolving, as some servers decode them. Each
+reading is keyed, and an upload is judged against every one of them
+(`request_destinations`); the proposal keys only the resolved reading.
 
 Values are written as the path gave them, percent-decoded, with any
 whitespace, `%`, control or non-ASCII character percent-encoded again, so
@@ -38,7 +43,7 @@ from .session_binding import _snake
 DESTINATION_NAMES = frozenset({
     "owner", "org", "org_id", "organization", "organization_id", "namespace", "group", "group_id",
     "repo", "repo_name", "repository", "repository_id", "project", "project_id", "bucket", "bucket_name",
-    "container", "container_name",
+    "container", "container_name", "workspace", "workspace_id", "repo_slug",
 })
 # At most this many pairs key one destination (the contract's pattern says the same).
 MAX_DESTINATION_PAIRS = 8
@@ -55,7 +60,9 @@ def destination_name(name: str, collection: str | None = None) -> bool:
         if word is None:
             continue
         snake = _snake(word)
-        if snake in DESTINATION_NAMES or (snake.endswith("s") and snake[:-1] in DESTINATION_NAMES):
+        if snake in DESTINATION_NAMES or (snake.endswith("s") and snake[:-1] in DESTINATION_NAMES) or (
+            snake.endswith("ies") and snake[:-3] + "y" in DESTINATION_NAMES
+        ):
             return True
     return False
 
@@ -117,6 +124,35 @@ def resolve_dot_segments(path: str) -> str:
     return "/" + "/".join(out) + mark + query
 
 
+_SEPARATOR = re.compile(r"%2[fF]|%5[cC]|\\")
+
+
+def _climb(segment: str) -> str:
+    """A segment whose part before a `;` decodes to `.` or `..`, read as
+    that (`..;x`), as a servlet container strips path parameters."""
+    head = segment.split(";", 1)[0]
+    return head if ";" in segment and unquote(head) in (".", "..") else segment
+
+
+def path_readings(path: str) -> list[str]:
+    """The ways a server may read `path` (origin-form), distinct, the
+    resolved reading first (`resolve_dot_segments`): then, when it has a
+    dot segment, the path as sent (its fragment cut); and when it has an
+    encoded or backslash separator or a `..;` segment, the path with those
+    read as `/` and `..`, resolved. A path with none of those has one
+    reading."""
+    readings = [resolve_dot_segments(path)]
+    sent = path.split("#", 1)[0]
+    if any(unquote(segment.split("?", 1)[0]) in (".", "..")
+           for segment in sent.partition("?")[0].split("/")):
+        readings.append(sent)
+    head, mark, query = sent.partition("?")
+    split = "/".join(_climb(segment) for segment in _SEPARATOR.sub("/", head).split("/"))
+    if split != head:
+        readings.append(resolve_dot_segments(split + mark + query))
+    return list(dict.fromkeys(readings))
+
+
 def destination_entry(host: str, pairs: list[tuple[str, str]]) -> str:
     """`<host> <name>=<value> ...`: an `uploads.allowed_destinations` entry
     and a `destination` row's item."""
@@ -130,8 +166,26 @@ def request_destination(index: Mapping[str, Any], host: str, method: Any, path: 
     has no destination parameter."""
     if not isinstance(method, str) or not isinstance(path, str) or not path.startswith("/"):
         return None
+    return _destination(index, host, method.strip().upper(), resolve_dot_segments(path))
+
+
+def request_destinations(index: Mapping[str, Any], host: str, method: Any, path: Any) -> list[dict[str, Any]]:
+    """`request_destination` for each of `path_readings(path)` that names
+    one, distinct by entry, the resolved reading's first; `[]` when none
+    does. A path climbing with dot segments can name one destination read
+    one way and another read another way."""
+    if not isinstance(method, str) or not isinstance(path, str) or not path.startswith("/"):
+        return []
     method = method.strip().upper()
-    path = resolve_dot_segments(path)
+    found: dict[str, dict[str, Any]] = {}
+    for reading in path_readings(path):
+        destination = _destination(index, host, method, reading)
+        if destination is not None:
+            found.setdefault(destination["entry"], destination)
+    return list(found.values())
+
+
+def _destination(index: Mapping[str, Any], host: str, method: str, path: str) -> dict[str, Any] | None:
     operation = api_specs.match(index, method, path)
     if operation is None:
         return None

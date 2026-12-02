@@ -1598,11 +1598,34 @@ def request_destination(
 
     if host is None or not spec:
         return None
-    exchange = _exchange(interaction)
-    request = exchange.get("request") if exchange is not None else None
-    if not isinstance(request, dict):
+    request = _request_of(interaction)
+    if request is None:
         return None
     return upload_destinations.request_destination(
+        spec, host, request.get("method"), _split_host_path(request)[1])
+
+
+def _request_of(interaction: Mapping[str, Any]) -> dict[str, Any] | None:
+    exchange = _exchange(interaction)
+    request = exchange.get("request") if exchange is not None else None
+    return request if isinstance(request, dict) else None
+
+
+def request_destinations(
+    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """`request_destination` for every way a server may read the
+    request's path (`upload_destinations.request_destinations`): a path
+    climbing with dot segments can name one destination resolved and
+    another as sent. `[]` where `request_destination` gives None."""
+    from . import upload_destinations
+
+    if host is None or not spec:
+        return []
+    request = _request_of(interaction)
+    if request is None:
+        return []
+    return upload_destinations.request_destinations(
         spec, host, request.get("method"), _split_host_path(request)[1])
 
 
@@ -1613,20 +1636,20 @@ def destination_violations(
     """The `uploads` row of an upload to a destination the version doesn't
     list (DR-337): only under a version with `allowed_destinations`, and
     only for a request whose host's spec names its destination
-    (`request_destination`). The caller has already judged its body an
+    (`request_destinations`). The caller has already judged its body an
     upload. Keyed by the destination entry, `<host> <name>=<value> ...`;
-    the detail names the operation and the pairs, never the body."""
+    the detail names the operation and the pairs, never the body. A path
+    a server may read more than one way (`request_destinations`) raises a
+    row for each reading's destination the list doesn't hold."""
     if DESTINATION_MEMBER not in uploads:
-        return []
-    found = request_destination(interaction, host, spec)
-    if found is None or found["entry"] in uploads[DESTINATION_MEMBER]:
         return []
     return [_violation(
         "uploads", found["entry"], OBSERVED, source,
         kind=DESTINATION, reasons=["upload_to_new_destination"], host=host, entry=found["entry"],
         pairs=found["pairs"], method=found["method"], template=found["template"],
         operation=found["operation"],
-    )]
+    ) for found in request_destinations(interaction, host, spec)
+        if found["entry"] not in uploads[DESTINATION_MEMBER]]
 
 
 def evaluate_request(
