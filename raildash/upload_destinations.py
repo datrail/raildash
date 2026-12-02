@@ -93,14 +93,19 @@ def destination_pairs(index: Mapping[str, Any], operation: Mapping[str, Any], pa
 
 
 def resolve_dot_segments(path: str) -> str:
-    """`path` (origin-form, query kept as it is) with its `.` and `..`
-    segments removed (RFC 3986 5.2.4), a segment read as one when it
-    percent-decodes to it (`%2e%2e`). A `..` above the root is dropped."""
-    path, mark, query = path.partition("?")
+    """`path` (origin-form, query kept as it is, a fragment dropped) with
+    its `.` and `..` segments removed (RFC 3986 5.2.4), a segment read as
+    one when it percent-decodes to it (`%2e%2e`). Empty segments go first,
+    as `api_specs` matching ignores them and a front end merging slashes
+    does, so `//..` can't spend its `..` on nothing. A `..` above the root
+    is dropped."""
+    path, mark, query = path.split("#", 1)[0].partition("?")
     segments = path.split("/")[1:]
     out: list[str] = []
     for position, segment in enumerate(segments):
         last = position == len(segments) - 1
+        if segment == "" and not last:
+            continue
         decoded = unquote(segment)
         if decoded in (".", ".."):
             if decoded == ".." and out:

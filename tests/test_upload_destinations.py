@@ -189,7 +189,7 @@ def test_an_upload_to_another_organizations_repository_is_one_row(spec):
         (GITHUB, "host"), (LEAK, g.DESTINATION)]
 
 
-@pytest.mark.parametrize("dots", ["../../..", "%2e%2e/%2E%2E/..", "./../../.."])
+@pytest.mark.parametrize("dots", ["../../..", "%2e%2e/%2E%2E/..", "./../../..", "/../../..", "x//../../../.."])
 def test_dot_segments_are_resolved_before_the_key(spec, dots):
     # Sent as is (curl --path-as-is), the path climbs out of the allowed
     # repository into another; a server resolving it writes there.
@@ -200,6 +200,7 @@ def test_dot_segments_are_resolved_before_the_key(spec, dots):
 @pytest.mark.parametrize("path, resolved", [
     ("/a/b/../c", "/a/c"), ("/a/./b", "/a/b"), ("/../a", "/a"), ("/a/b/..", "/a/"),
     ("/a/%2e%2e/b?x=../y", "/b?x=../y"), ("/a/b", "/a/b"), ("/a/..b/c", "/a/..b/c"),
+    ("/a/b//../c", "/a/c"), ("/a//b/", "/a/b/"), ("/a/b#/../../c", "/a/b"),
 ])
 def test_resolve_dot_segments(path, resolved):
     assert ud.resolve_dot_segments(path) == resolved
