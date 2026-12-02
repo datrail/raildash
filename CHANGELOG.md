@@ -12,6 +12,10 @@ Each PR adds its line under `## Unreleased`.
 
 - The proposal for an agent OpenShell contains allows the files OpenShell's supervisor writes on every start (DR-335): its CA material under `/run/openshell-supervisor-ca/material/`, and a `cert.pem` and `key.pem` in a new `/tmp/tmp.*` folder. A sandbox restart gave them new names, so an unchanged agent's guardrail went Violated on Saved files. A guardrail adopted before this doesn't have them: **Edit** adds them, or lock a new baseline.
 
+### Fixed
+
+- The ASP comparison folds mktemp(1)'s default temp folder, `tmp.` and 10 random letters and digits, like a 6-character mkdtemp one (DR-340). OpenShell's supervisor writes its cert.pem and key.pem in a new one under /tmp on every sandbox start, so after a restart an unchanged agent's card showed drift on `observed_file_access` (Kyle, #148). Same scope (below a temp or cache directory) and the same rule that the random part hold a digit or a capital.
+
 ## [v0.2.0-rc.20] - 2026-12-01
 
 Reads RailMon v0.1.0-m21 (rule pack 19).

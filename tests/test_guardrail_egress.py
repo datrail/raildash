@@ -331,8 +331,11 @@ def test_only_an_agent_openshell_contains_gets_the_supervisor_globs(store):
                                  egress_containment=egress("open")))
     allowed = [entry["path"] for entry in
                store.guardrail_detail(ref)["proposal"]["guardrail"]["rules"]["saved_files"]["allowed"]]
-    assert not set(allowed) & {entry["path"] for entry in g.OPENSHELL_SUPERVISOR_FILE_ENTRIES}
-    assert "/tmp/tmp.Ab3dE9xQ1z/cert.pem" in allowed
+    assert "/run/openshell-supervisor-ca/material/*" not in allowed
+    assert "/run/openshell-supervisor-ca/material/ca.tmp" in allowed
+    # mktemp's default folder folds for any agent (DR-340), not as a supervisor glob.
+    assert "/tmp/tmp.*/cert.pem" in allowed
+    assert "/tmp/tmp.Ab3dE9xQ1z/cert.pem" not in allowed
 
 
 # ----------------------------------------------------------------- custody

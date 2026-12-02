@@ -515,7 +515,7 @@ function isWindowed(change) {
 // under the noise that comparison ignores. A name a run mints afresh reads
 // as `*` (raildash.asp.generated_name_template): a run of uuids, an ISO date
 // (DR-299), a SQLite temp file's random part or an O_TMPFILE's inode number (DR-304) in a file name, and a mkdtemp directory's random
-// suffix below a temp or cache directory. And when the baseline's list says reads were left out at
+// suffix, or mktemp's default `tmp.` and 10 (DR-340), below a temp or cache directory. And when the baseline's list says reads were left out at
 // RailMon's cap, a read it doesn't list that sorts after its last listed
 // read is left out: whether the baseline saw it is unknown.
 const UUID_RUN = /(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})+/g;
@@ -523,12 +523,15 @@ const SQLITE_TEMP = /^(etilqs_)[A-Za-z0-9]{1,16}$/;
 const ISO_DATE = /(?<![0-9])(?:19|20)[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?![0-9])/g;
 const TMPFILE = /^#[0-9]+ \(deleted\)$/;  // DR-304: an O_TMPFILE, `#<inode> (deleted)`
 const MKDTEMP = /^([^/]*[._-])([A-Za-z0-9]{6})$/;
+const MKTEMP_DEFAULT = /^(tmp\.)([A-Za-z0-9]{10})$/;  // DR-340: mktemp(1)'s default
 const MKDTEMP_ROOTS = ["/tmp/", "/var/tmp/", "/dev/shm/"];
 const READS_LEFT_OUT = "more distinct files than the cap (reads are left out first)";
 
 // DR-267: a prefix in `families` (mkdtempFamilies) folds an all-lower-case
 // random part too, as the server's mkdtemp_families does.
 function mkdtempTemplate(part, families = new Set()) {
+  const mktemp = MKTEMP_DEFAULT.exec(part);
+  if (mktemp && /[A-Z0-9]/.test(mktemp[2])) return `${mktemp[1]}*`;
   const match = MKDTEMP.exec(part);
   if (!match || (!/[A-Z0-9]/.test(match[2]) && !families.has(match[1]))) return part;
   return (match[1].match(/[\p{L}\p{N}]/gu) || []).length < 3 ? part : `${match[1]}*`;

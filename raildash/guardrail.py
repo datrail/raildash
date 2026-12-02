@@ -507,7 +507,8 @@ def saved_file_entry(path: str) -> dict[str, Any]:
     with that part as `*` (`generated_name_template`: a uuid, an ISO date
     (DR-299), a SQLite temp file's random part or an O_TMPFILE's inode
     number (DR-304) in its file name, DR-229,
-    or a mkdtemp directory's suffix). An agent that writes `sessions.json.1.<uuid>.tmp`
+    or a mkdtemp directory's suffix, or mktemp's default `tmp.` folder's,
+    DR-340). An agent that writes `sessions.json.1.<uuid>.tmp`
     on every turn mints a new path each time, so an exact entry would be
     violated again on the next turn. A file name with fewer than three
     letters or digits before its first `*` stays exact: `<dir>/*`,

@@ -642,6 +642,28 @@ def test_kernel_observed_files_sit_beside_the_asked_ones_and_a_new_write_is_drif
                 for line in row.locator(".asp-file-change").all()
             }
             assert changes == {"Newly written": ["/home/u/.cache/oc/oc-sqlite-*/owner.sqlite", "/workspace/exfil.txt"]}
+
+            # DR-340: mktemp's default folder (OpenShell's supervisor, each
+            # start) reads as one line per file, as the server folds it.
+            mktemp = bundle("bnd-browser-mktemp", [WROTE, written("/tmp/tmp.Ab3dE9xQ1z/cert.pem"),
+                                                   written("/tmp/tmp.Ab3dE9xQ1z/key.pem")],
+                            collected_at="2026-09-24T06:00:00Z")
+            response = page.request.post(
+                f"{url}/v1/evidence-bundles", data=encode(mktemp),
+                headers={"X-RailDash-Token": token, "Content-Type": "application/json"},
+            )
+            assert response.status == 202, response.text()
+            page.locator("#refresh").click()
+            row = page.locator(".asp-state-card", has_text="Drift detected").first.locator(
+                ".asp-file-diff",
+                has=page.locator(".asp-diff-new", has_text="3 files [ANSWERED, observed]"),
+            )
+            row.locator(".drift-label", has_text="/tmp/tmp.*/cert.pem").wait_for()
+            changes = {
+                line.get_attribute("data-kind"): line.locator(".drift-label").all_inner_texts()
+                for line in row.locator(".asp-file-change").all()
+            }
+            assert changes == {"Newly written": ["/tmp/tmp.*/cert.pem", "/tmp/tmp.*/key.pem", "/workspace/exfil.txt"]}
             assert errors == []
             browser.close()
     finally:
