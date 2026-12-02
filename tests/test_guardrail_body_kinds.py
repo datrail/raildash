@@ -290,17 +290,17 @@ def test_a_proposal_seeds_only_hosts_it_uploaded_to(store):  # noqa: F811
     # unknown body; the host it only queried is recorded apart.
     assert uploads["allowed_hosts"] == ["api.openai.com", FILES, "other.example"]
     assert uploads["parameters_only_hosts"] == [SEARCH]
-    assert version["guardrail_contract_version"] == 4 and g.guardrail_problems(version) == []
+    assert version["guardrail_contract_version"] == 6 and g.guardrail_problems(version) == []  # every proposal caps model calls (DR-327)
     # Still a call to surface.
     assert ("out_of_spec_calls", SEARCH) in {(v["rule"], v["item"]) for v in proposal["would_be_violations"]}
     assert ("uploads", SEARCH) not in {(v["rule"], v["item"]) for v in proposal["would_be_violations"]}
 
     # Allow this on a later upload there moves the host across, and the
-    # empty list goes, so the rule set is v1 again.
+    # empty list goes, so the rule set has no v4 member again.
     [row] = g.evaluate_request(version, rest(SEARCH, upload_body()))["uploads"]
     allowed = g.with_item_allowed(version["rules"], row)
     assert SEARCH in allowed["uploads"]["allowed_hosts"] and "parameters_only_hosts" not in allowed["uploads"]
-    assert g.contract_version(allowed) == 1
+    assert not any(member in allowed["uploads"] for member in g.UPLOADS_V4_MEMBERS)
 
 
 def test_with_body_kinds_off_the_proposal_is_as_before(store, monkeypatch):  # noqa: F811
@@ -309,7 +309,7 @@ def test_with_body_kinds_off_the_proposal_is_as_before(store, monkeypatch):  # n
     version = _propose(alignment, bundle, _requests())["guardrail"]
     assert version["rules"]["uploads"]["allowed_hosts"] == ["api.openai.com", SEARCH, FILES, "other.example"]
     assert "parameters_only_hosts" not in version["rules"]["uploads"]
-    assert version["guardrail_contract_version"] == 1
+    assert version["guardrail_contract_version"] == 6  # every proposal caps model calls (DR-327)
 
 
 # ------------------------------------------------------------------ store
@@ -322,7 +322,7 @@ def test_adopted_v4_judges_queries_as_calls_and_an_edit_with_an_override_clears_
     rules = proposal["guardrail"]["rules"]
     rules["uploads"]["parameters_only_hosts"] = [SEARCH]
     active = store.adopt_guardrail(alignment["alignment_version_id"], rules)
-    assert active["guardrail"]["guardrail_contract_version"] == 4
+    assert active["guardrail"]["guardrail_contract_version"] == 6  # every proposal caps model calls (DR-327)
     send(store, rest(SEARCH, QUERY), rest(SEARCH, DEEP, path="/v1/deep"))
     found = rows(store, ref)
     assert ("out_of_spec_calls", SEARCH) in found

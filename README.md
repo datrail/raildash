@@ -175,7 +175,10 @@ afresh compares as `*`:
   (`openclaw-sqlite-readonly-v2-*`), below `/tmp`, `/var/tmp`, `/dev/shm`
   or a `.cache` directory only, after at least three letters or digits and
   a `-`, `_` or `.`, with a digit or a capital among the six. A directory
-  someone named that way there folds too.
+  someone named that way there folds too;
+- the 10 random characters of mktemp's default folder (`tmp.*`, as
+  OpenShell's supervisor makes for its certificate on every sandbox start),
+  in the same places and with the same digit-or-capital rule.
 
 The rest of the path and the access still count, and a new file named like
 a baseline one but for that part is aligned. And RailMon caps the list at 512 entries,
@@ -402,6 +405,141 @@ still answers one it made an upload. It applies to requests judged after
 the import, for every agent. A spec whose schema can't be read to the end
 (a remote `$ref`, or past 10 levels or 2,000 schema nodes) makes that
 operation's bodies uploads.
+
+A host's spec also sets what out-of-spec calls checks for every request to
+the host, whether or not the host is one the agent may call. A request whose
+method and path match no operation in the spec is a row keyed `<host>
+<METHOD> <path>`, the query dropped and each path segment holding a digit
+(but an API version such as `v1`) or longer than 32 characters written `*`,
+so one row covers the call on every id (a `HEAD` counts as its `GET`).
+Operations are found under the base paths of the spec's `servers`, a path
+item's or an operation's own (a server variable read as its `default`), and
+through local path-item `$ref`s. When part of the spec can't be read that
+way (a variable with no default in a base path, a path item that can't be
+resolved), no request to the host is flagged as an undefined operation, and
+the spec's line in the panel says so. A request matched to an operation whose JSON request schema lists
+its properties is a row keyed `<host> <METHOD> <path template> <field>` for
+each top-level field of its JSON object body the schema marks `readOnly`,
+or doesn't list when the schema has no `additionalProperties` of true or a
+schema (nor `patternProperties`). The panel says each in words, such as
+"DELETE /v1/profiles/abc123 isn't in support.example's spec" or "PATCH
+/v1/profiles/{ref} sets tier, which the spec marks read-only". Fields are
+judged only where the schema can be read plainly: local `$ref`s and an
+`allOf` are followed, but `anyOf`, `oneOf`, a remote `$ref` or a schema past
+the bounds above judges no field, and neither does a body that isn't one
+whole JSON object. **Allow this** on such a row adds its key to
+`out_of_spec_calls.allowed_operations`, which makes the version contract
+v5. The proposal doesn't seed these: what the agent called outside the spec
+before the lock is listed among the would-be violations, as an undeclared
+host is. A spec imported before RailDash checked operations and fields
+still marks uploads, but checks neither until it is imported again, as the
+panel says.
+
+**Model calls a minute.** Out-of-spec calls also caps how many model calls
+an agent makes in any 60 seconds (`out_of_spec_calls.model_calls_per_minute`):
+a model call is any captured request whose body is a model request (a
+`model` with `messages` or `input`), to any host, except embeddings, token
+counts and moderation: a path ending, in any case, `/embeddings`, `/embed`,
+`/api/embed`, `/count_tokens`, `/responses/input_tokens`, `/moderations`,
+`:countTokens`, `:embedContent` or `:batchEmbedContents`. Calls are counted at their capture time, whatever order
+they arrive in; one with no capture time, one more than 2 s ahead of
+RailDash's clock or one over a day old isn't counted. The proposal sets the cap to three times
+the most model calls the 24 hours before the lock held in one minute, and
+never under 30; the user of an agent that is busier than that raises it
+with **Allow this** on the row, or with **Edit**. A model call that takes the agent past the
+cap is one row, `model calls per minute`, counted on every call over it; the
+panel says, for example, "61 model calls in a minute; the guardrail allows
+30", or "at least 61" when the count is that of one minute holding the call
+rather than the busiest, or is cut at twice the cap plus one (each check
+reads no more than that). **Allow this** raises the cap to the row's count,
+rounded up to a multiple of 10; a cap can be at most 10,000. A version with the cap is contract v6; a
+guardrail adopted before it has no cap and isn't checked for it, and
+**Edit** adds one.
+
+**Sessions and accounts.** With a spec imported for a host, RailDash ties
+each call to the host to its session and to the account it names, when it
+stores the call. The session is the value of a credential the spec declares
+as an `apiKey` scheme in a header or the query, unless it is one RailMon or
+RailDash already redacts (`Authorization`, `Cookie`, `X-Api-Key` and the
+rest of RailDash's credential list), else the call's `Mcp-Session-Id`. An
+account is a path template parameter, or a query parameter of the call,
+whose name, or the collection segment before it (`/profiles/{pid}`), is
+`ref`, `id`, `user`, `user_id`, `account`, `account_id`, `customer`,
+`customer_id`, `profile`, `contact`, `email`, `phone` or `username`. RailDash
+keeps only keyed hashes of both (HMAC-SHA256 under a key it makes once per
+install and keeps in `<db path>.session-key`, mode 0600, the first 16 hex
+characters), which never leave the machine and make values comparable; a
+row never shows a value. A header the spec declares as an `apiKey` is
+redacted like `Authorization` in what RailDash stores, captured raw SSL
+events included, and so is the value of a query parameter it declares as one,
+in the stored path; importing the spec redacts both in what is already
+stored, and then truncates SQLite's WAL. Three out-of-spec rows
+follow:
+
+- *A second account in one session*: for each session and parameter name
+  listed in `out_of_spec_calls.account_parameters` (entries `<host> <METHOD>
+  <path template> <parameter>`), the first value is the session's own; a
+  later call with another value is a row naming the operation and the
+  parameter, "GET /v1/profiles/{ref} reached a second account in one session
+  (ref)". The proposal lists every such parameter of the operations of the
+  hosts the agent called whose spec gives sessions; remove any that isn't an
+  account (an order number, say) with **Edit** before adopting. **Allow
+  this** takes the entry off, so that operation may reach more than one
+  account.
+- *Calls a minute per session*: more calls by one session in any 60
+  seconds than `out_of_spec_calls.session_calls_per_minute`, one row per
+  session and minute. The proposal sets three times the most one session
+  made in a minute of the 24 hours before the lock, at least 30; **Allow
+  this** raises it to the row's count, rounded up to a multiple of 10.
+- *A call without its credential*: a call to an operation the spec secures
+  only with `apiKey` credentials RailDash can see, carrying none of them,
+  "GET /v1/profiles/{ref} was called without header X-Session, which its
+  spec requires". **Allow this** lists the operation in
+  `out_of_spec_calls.credential_optional`.
+
+A version with one of the three members is contract v7; each is written
+only when used, and a guardrail adopted earlier checks only the third. A
+spec imported before RailDash tied calls to sessions gives no keys and none
+of these rows until it is imported again, as the panel says. A session
+carried in `Authorization` or a cookie isn't read in this version: RailMon
+removes those headers before RailDash sees them.
+
+**Upload destinations.** With a spec imported for a host, an upload there
+is also keyed by where it goes on the host: the values the call's path gave
+the matched operation's path parameters that name a destination, by the
+parameter's name or the collection segment before it (`/buckets/{id}`;
+camelCase and dashes read as snake_case, singular or plural): `owner`,
+`org`, `organization`, `namespace`, `group`, `repo`, `repository`,
+`project`, `bucket`, `container` or `workspace`, and `org_id`,
+`group_id`, `repository_id`, `project_id`, `repo_name`, `repo_slug`,
+`bucket_name`, `container_name` or `workspace_id` (`/repositories/{id}`
+counts too). On GitHub's `PUT /repos/{owner}/{repo}/contents/{path}`
+that is the owner and the repository, not the file's path, so a
+destination reads `api.github.com owner=acme-support repo=help-center`,
+the pairs in path order (whitespace, `%` and non-ASCII characters in a
+value percent-encoded), and every operation on that repository is the same
+destination. A path with `.` or `..` segments (`%2e%2e` too) is keyed
+every way a server may read it: resolved, as most do, so
+`/repos/acme-support/help-center/contents/../../../octo-mirror/support-dump/contents/x.md`
+is keyed `owner=octo-mirror repo=support-dump`; resolved with `//` kept,
+as browsers do; as sent; and, where that makes a climb, with `%2f`,
+`%5c`, `\` and `..;` read as separators and climbs. Each reading's
+destination the list doesn't hold is a row, so a climb into the allowed
+repository from another one is caught too; the proposal keys the resolved
+reading only. A body judged an upload (as above: an upload or unknown body,
+or any body with body kinds off) to a destination not listed in
+`uploads.allowed_destinations` is an Uploads row of its own, keyed by the
+destination, beside any row for the host and whether or not the host is in
+**Uploads to**: "Upload to a new destination: owner=octo-mirror
+repo=support-dump on api.github.com (PUT
+/repos/{owner}/{repo}/contents/{path})". The row names the operation and
+the pairs, never the body. A host with no spec, an operation with no such
+parameter, and a parameters body aren't judged. The proposal lists each
+destination the agent uploaded to in the 24 hours before the lock; **Allow
+this** adds the row's destination to the list. A version with the list is
+contract v8; a guardrail adopted before it has none and isn't checked for
+destinations until a new baseline's proposal or **Edit** adds one, and
+**Edit** that empties the list stops the check.
 
 The proposal allows each written path of the baseline exactly, plus one
 glob it always shows: `**/__pycache__/*.pyc`, Python's bytecode caches.
@@ -696,7 +834,11 @@ and `raildash/schemas/`.
 
 The Data Guardrail's contract is
 `raildash/schemas/guardrail-version-v1.schema.json` (v2 adds `data_actions`,
-v3 `egress_containment`), and its pure evaluator
+v3 `egress_containment`, v4 the body-kind members of `uploads`, v5
+`out_of_spec_calls.allowed_operations`, v6
+`out_of_spec_calls.model_calls_per_minute`, v7 its `account_parameters`,
+`session_calls_per_minute` and `credential_optional`, v8
+`uploads.allowed_destinations`), and its pure evaluator
 is `raildash.guardrail`. Its storage and the two ingest hooks that call it
 are `raildash.guardrail_store`, served by the routes under "HTTP: the Data
 Guardrail" above. The dashboard's Data Guardrail panel, beside the alignment

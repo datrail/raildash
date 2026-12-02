@@ -515,7 +515,7 @@ function isWindowed(change) {
 // under the noise that comparison ignores. A name a run mints afresh reads
 // as `*` (raildash.asp.generated_name_template): a run of uuids, an ISO date
 // (DR-299), a SQLite temp file's random part or an O_TMPFILE's inode number (DR-304) in a file name, and a mkdtemp directory's random
-// suffix below a temp or cache directory. And when the baseline's list says reads were left out at
+// suffix, or mktemp's default `tmp.` and 10 (DR-340), below a temp or cache directory. And when the baseline's list says reads were left out at
 // RailMon's cap, a read it doesn't list that sorts after its last listed
 // read is left out: whether the baseline saw it is unknown.
 const UUID_RUN = /(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})+/g;
@@ -523,12 +523,15 @@ const SQLITE_TEMP = /^(etilqs_)[A-Za-z0-9]{1,16}$/;
 const ISO_DATE = /(?<![0-9])(?:19|20)[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?![0-9])/g;
 const TMPFILE = /^#[0-9]+ \(deleted\)$/;  // DR-304: an O_TMPFILE, `#<inode> (deleted)`
 const MKDTEMP = /^([^/]*[._-])([A-Za-z0-9]{6})$/;
+const MKTEMP_DEFAULT = /^(tmp\.)([A-Za-z0-9]{10})$/;  // DR-340: mktemp(1)'s default
 const MKDTEMP_ROOTS = ["/tmp/", "/var/tmp/", "/dev/shm/"];
 const READS_LEFT_OUT = "more distinct files than the cap (reads are left out first)";
 
 // DR-267: a prefix in `families` (mkdtempFamilies) folds an all-lower-case
 // random part too, as the server's mkdtemp_families does.
 function mkdtempTemplate(part, families = new Set()) {
+  const mktemp = MKTEMP_DEFAULT.exec(part);
+  if (mktemp && /[A-Z0-9]/.test(mktemp[2])) return `${mktemp[1]}*`;
   const match = MKDTEMP.exec(part);
   if (!match || (!/[A-Z0-9]/.test(match[2]) && !families.has(match[1]))) return part;
   return (match[1].match(/[\p{L}\p{N}]/gu) || []).length < 3 ? part : `${match[1]}*`;
@@ -1326,7 +1329,10 @@ function renderGuardrailPolicy(rules, openshell = false) {
   add("Uploads to", listOrNone(rules.uploads.allowed_hosts));
   if (caps.length) add("Size caps", caps.map(([host, cap]) => `${host} ≤ ${fmtBytes(cap)}`).join(", "));
   if (rules.uploads.denied_tool_calls.length) add("Denied tool calls", rules.uploads.denied_tool_calls.join(", "));
-  // REST uploads (a v4 version only): hosts it only queried, the user's
+  // DR-337 (a version with allowed_destinations, v8): where uploads may go on a host whose API spec names it.
+  const destinations = rules.uploads.allowed_destinations || [];
+  if (destinations.length) add("Upload destinations", destinations.map(describeDestinationEntry).join("; "));
+  // REST uploads (a version with these uploads members, v4 on): hosts it only queried, the user's
   // body-kind answers, and the drip check's raised bounds.
   const queried = rules.uploads.parameters_only_hosts || [];
   if (queried.length) add("Hosts it only queried", queried.join(", "));
@@ -1344,7 +1350,20 @@ function renderGuardrailPolicy(rules, openshell = false) {
   add("Service ports", listOrNone(rules.service_ports.allowed, (entry) => describePort(entry, openshell)));
   add("Hosts it may call", listOrNone(rules.out_of_spec_calls.allowed_hosts));
   add("MCP servers", listOrNone(rules.out_of_spec_calls.allowed_mcp_servers));
-  // DR-205: what each MCP tool may do with data (a v2 version only).
+  // DR-326 (a version with allowed_operations, v5 on): operations and fields allowed past a host's API spec.
+  // DR-327 (a version with the cap, v6): the cap on model calls.
+  const rate = rules.out_of_spec_calls.model_calls_per_minute;
+  if (rate !== undefined) add("Model calls a minute", `at most ${fmtInt(rate)}`);
+  const operations = rules.out_of_spec_calls.allowed_operations || [];
+  if (operations.length) add("Allowed outside the API spec", operations.join("; "));
+  // DR-329 (a version with one of these, v7): session binding.
+  const sessionRate = rules.out_of_spec_calls.session_calls_per_minute;
+  if (sessionRate !== undefined) add("Calls a minute per session", `at most ${fmtInt(sessionRate)}`);
+  const accounts = rules.out_of_spec_calls.account_parameters || [];
+  if (accounts.length) add("Account parameters (one account per session)", accounts.join("; "));
+  const optional = rules.out_of_spec_calls.credential_optional || [];
+  if (optional.length) add("Allowed without their credential", optional.join("; "));
+  // DR-205: what each MCP tool may do with data (a version with data_actions, v2 on).
   const actions = rules.data_actions;
   if (actions) {
     add("Data actions allowed", listOrNone(actions.allowed, (entry) => `${entry.tool}: ${entry.actions.join(", ")}`));
@@ -1354,7 +1373,7 @@ function renderGuardrailPolicy(rules, openshell = false) {
     }
     add("Unclassified tools", actions.unclassified === "allow" ? "allowed" : "flagged");
   }
-  // DR-207: what the agent's egress must be (a v3 version only).
+  // DR-207: what the agent's egress must be (a version with egress_containment, v3 on).
   const egress = rules.egress_containment;
   if (egress) {
     add("Egress", egress.require === "allow_list_enforced"
@@ -1634,7 +1653,13 @@ function renderApiSpecs(specs, refresh) {
     const name = [spec.title, spec.version].filter((part) => typeof part === "string" && part).join(" ");
     li.append(el("span", "muted", ` ${name ? `${name} · ` : ""}${fmtInt(spec.operations || 0)} operations, ` +
       `${fmtInt(spec.upload_operations || 0)} take files or content` +
-      (spec.current ? "" : " · from an older RailDash: import it again")));
+      (!spec.current ? " · from an older RailDash: import it again"
+        : spec.fields_checked === false
+          ? " · from an older RailDash: import it again to check its operations and body fields"
+          : spec.operations_checked === false
+            ? " · calls outside its operations aren't flagged: some of the spec couldn't be read"
+            : spec.sessions_checked === false
+              ? " · from an older RailDash: import it again to tie calls to their session and account" : "")));
     li.append(guardrailButton("Remove", async () => {
       await tokenFetch(apiUrl(`/api/api-specs/${encodeURIComponent(spec.host)}`), { method: "DELETE" });
       refresh();
@@ -1935,6 +1960,58 @@ function renderRulesEditor(rules, buttonLabel, basis, onSave) {
   return details;
 }
 
+// DR-326: `out_of_spec_calls` rows an imported API spec raises, allowed by
+// their exact item (`allowed_operations`), and a line saying what they are.
+const SPEC_ROW_KINDS = ["operation", "field"];
+const SPEC_FIELD_REASONS = {
+  read_only_field: "which the spec marks read-only",
+  unlisted_field: "which the spec doesn't list",
+};
+
+function describeSpecRow(detail) {
+  if (detail.kind === "operation") return `${detail.method} ${detail.path} isn't in ${detail.host}'s spec`;
+  const reason = SPEC_FIELD_REASONS[(detail.reasons || [])[0]] || "which the spec doesn't allow";
+  return `${detail.method} ${detail.template} sets ${detail.field}, ${reason}`;
+}
+
+// DR-327: the model-call rate row, in words. Allow this raises the cap.
+function describeModelRate(detail) {
+  const hosts = Array.isArray(detail.hosts) && detail.hosts.length ? ` · to ${detail.hosts.join(", ")}` : "";
+  const count = `${detail.count_at_least ? "at least " : ""}${fmtInt(detail.count)}`;
+  return `${count} model calls in a minute; the guardrail allows ${fmtInt(detail.cap)}${hosts}`;
+}
+
+// DR-329: the session-binding rows, in words. They never show a value.
+const SESSION_ROW_KINDS = ["second_account", "session_rate", "missing_credential"];
+
+function describeSessionRow(detail) {
+  if (detail.kind === "second_account") {
+    return `${detail.method} ${detail.template} reached a second account in one session (${detail.parameter})`;
+  }
+  if (detail.kind === "session_rate") {
+    const host = detail.host ? ` to ${detail.host}` : "";
+    return `at least ${fmtInt(detail.count)} calls in a minute from one session${host}; ` +
+      `the guardrail allows ${fmtInt(detail.cap)}`;
+  }
+  const credentials = Array.isArray(detail.credentials) && detail.credentials.length
+    ? detail.credentials.join(" or ") : "its credential";
+  return `${detail.method} ${detail.template} was called without ${credentials}, which its spec requires`;
+}
+
+// DR-337: an upload destination entry ("<host> <name>=<value> ..."), and
+// the row of an upload to one the guardrail doesn't list, in words. The
+// row names the operation and the pairs, never the body.
+function describeDestinationEntry(entry) {
+  const [host, ...pairs] = String(entry).split(" ");
+  return pairs.length ? `${pairs.join(" ")} on ${host}` : String(entry);
+}
+
+function describeDestinationRow(detail) {
+  const pairs = Array.isArray(detail.pairs) ? detail.pairs.join(" ") : "";
+  const operation = detail.method && detail.template ? ` (${detail.method} ${detail.template})` : "";
+  return `Upload to a new destination: ${pairs} on ${detail.host}${operation}`;
+}
+
 // Whether **Allow this** can work on a row: the server refuses the overflow
 // row, a request with no host, a wildcard host (the agent's own Host header)
 // and a tool name with no MCP server, and nothing is allowed without an
@@ -1945,9 +2022,15 @@ function guardrailRowAllowable(row, hasActive) {
   // Not being contained is lifted by an edit that stops requiring it.
   if (row.rule === "egress_containment") return false;
   const hostRow = row.detail.kind === "host"
-    || (row.rule === "out_of_spec_calls" && row.detail.kind !== "mcp_server");
+    || (row.rule === "out_of_spec_calls"
+      && !["mcp_server", "model_rate", ...SPEC_ROW_KINDS, ...SESSION_ROW_KINDS].includes(row.detail.kind));
   if (hostRow && row.item.includes("*")) return false;
   if (row.detail.kind === "mcp_server" && !row.detail.server) return false;
+  // A spec row's key holds the agent's own method and path: the server says
+  // whether it can be listed (an over-long path or an odd method can't),
+  // whether or not the row counts.
+  if ([...SPEC_ROW_KINDS, "missing_credential", "destination"].includes(row.detail.kind)
+    && row.key_listable === false) return false;
   // A tool name is the agent's own: with a * it would allow as a glob, and
   // calls past the cap name no endpoint to allow them at.
   if (row.rule === "data_actions"
@@ -2127,6 +2210,18 @@ function renderGuardrailRow(row, refresh, hasActive, active = null) {
     const bodies = renderBodyKinds(row, active, refresh);
     if (bodies) item.append(bodies);
   }
+  if (!row.overflow && row.rule === "uploads" && row.detail.kind === "destination") {
+    item.append(el("div", "muted", describeDestinationRow(row.detail)));
+  }
+  if (!row.overflow && row.rule === "out_of_spec_calls" && SPEC_ROW_KINDS.includes(row.detail.kind)) {
+    item.append(el("div", "muted", describeSpecRow(row.detail)));
+  }
+  if (!row.overflow && row.rule === "out_of_spec_calls" && row.detail.kind === "model_rate") {
+    item.append(el("div", "muted", describeModelRate(row.detail)));
+  }
+  if (!row.overflow && row.rule === "out_of_spec_calls" && SESSION_ROW_KINDS.includes(row.detail.kind)) {
+    item.append(el("div", "muted", describeSessionRow(row.detail)));
+  }
   // The server's own verdict: a row counts only while unacknowledged and
   // disallowed by the version in force, so none counts with no guardrail.
   const status = row.allowed_by
@@ -2247,6 +2342,12 @@ function renderGuardrailProposal(proposal, refresh) {
       const item = el("li");
       item.append(el("code", null, violation.item),
         el("span", "muted", ` ${GUARDRAIL_RULE_LABELS[violation.rule] || violation.rule}, ${violation.evidence_class}`));
+      if (violation.rule === "out_of_spec_calls" && SPEC_ROW_KINDS.includes(violation.detail.kind)) {
+        item.append(el("span", "muted", ` · ${describeSpecRow(violation.detail)}`));
+      }
+      if (violation.rule === "out_of_spec_calls" && SESSION_ROW_KINDS.includes(violation.detail.kind)) {
+        item.append(el("span", "muted", ` · ${describeSessionRow(violation.detail)}`));
+      }
       list.append(item);
     });
     section.append(list);

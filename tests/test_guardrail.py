@@ -930,6 +930,7 @@ def test_a_proposal_from_answered_declarations(store):
         "allowed_mcp_servers": ["ex_ample", "example"],
         "seeded_from_declared": {"hosts": ["api.openai.com", "mcp.example.com"],
                                  "mcp_servers": ["ex_ample", "example"]},
+        "model_calls_per_minute": g.MODEL_RATE_FLOOR,  # the window's few model calls, x3, under the floor
     }
     assert [(v["rule"], v["item"], v["evidence_class"]) for v in proposal["would_be_violations"]] == [
         ("service_ports", "tcp/127.0.0.1/8443", "observed"),
@@ -1022,6 +1023,8 @@ def test_allow_this_takes_a_sqlite_temp_file_and_a_mkdtemp_directory_as_globs():
         ("/tmp/openclaw/openclaw-2026-11-13.log", {"path": "/tmp/openclaw/openclaw-*.log"}),
         # An O_TMPFILE (DR-304): the next run's inode is the same entry.
         ("/var/tmp/#8083505 (deleted)", {"path": "/var/tmp/#* (deleted)", "kinds": ["(none)"]}),
+        # mktemp's default folder (DR-340): the next start's folder is the same entry.
+        ("/tmp/tmp.Ab3dE9xQ1z/cert.pem", {"path": "/tmp/tmp.*/cert.pem"}),
     ):
         row = {"rule": "saved_files", "item": path, "detail": {}}
         assert g.with_item_allowed(rules, row)["saved_files"]["allowed"][-1] == entry, path

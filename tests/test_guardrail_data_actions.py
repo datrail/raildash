@@ -50,9 +50,11 @@ def listed():
 
 
 def _adopted_v1(store):
-    """An adopted guardrail made a v1 version (the proposal is v2 now)."""
+    """An adopted guardrail made a v1 version (the proposal is v6 now)."""
     ref, adopted = _adopted(store)
     rules = {k: v for k, v in adopted["guardrail"]["rules"].items() if k != "data_actions"}
+    rules["out_of_spec_calls"] = {k: v for k, v in rules["out_of_spec_calls"].items()
+                                  if k != g.MODEL_RATE_MEMBER}
     return ref, store.edit_guardrail(adopted["guardrail"]["guardrail_version_id"], rules)
 
 
@@ -174,7 +176,7 @@ def with_data_actions(store, data_actions):
 
 def test_the_kubecon_scenario_on_the_store(store):
     ref, adopted = with_data_actions(store, rule([{"tool": f"mcp@{ENDPOINT}__read_doc", "actions": ["read"]}]))
-    assert adopted["guardrail"]["guardrail_contract_version"] == 2
+    assert adopted["guardrail"]["guardrail_contract_version"] == 6  # every proposal caps model calls (DR-327)
     live(store)
     send(store, listed(), call("read_doc", {"doc_id": "d1"}))
     detail = store.guardrail_detail(ref)
@@ -286,7 +288,7 @@ def test_the_proposal_allows_what_was_called_and_blocks_declared_upload_tools(st
     alignment, ref = baseline(store)
     proposal = store.propose_guardrail(alignment["alignment_version_id"])
     contract = proposal["guardrail"]
-    assert contract["guardrail_contract_version"] == 2
+    assert contract["guardrail_contract_version"] == 6  # every proposal caps model calls (DR-327)
     rule_ = contract["rules"]["data_actions"]
     assert {"tool": f"mcp@{ENDPOINT}__read_doc", "actions": ["read"]} in rule_["allowed"]
     assert rule_["unclassified"] == "flag" and rule_["overrides"] == {}

@@ -8,10 +8,35 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Added
+
+- With an API spec imported for a host, an upload there is also keyed by where it goes: the path parameters of its operation that name a destination, such as the owner and repository of GitHub's contents API (DR-337). An upload to a destination the guardrail doesn't list is an Uploads row of its own, even to an upload host ("Upload to a new destination: owner=octo-mirror repo=support-dump on api.github.com"), naming the operation and the destination, never the body. The proposal lists the destinations the baseline uploaded to, and Allow this adds one (`uploads.allowed_destinations`, contract v8); existing guardrails are unchanged until a new baseline's proposal or Edit adds the list.
+
+### Changed
+
+- The guardrail proposal and **Allow this** take Claude Code's per-session state files (`~/.claude/sessions/<pid>.json` and its key temp file, `~/.claude/projects/<cwd>/<uuid>.jsonl`, a plugin store file's temp name, MCP logs named by a dash-separated timestamp, `~/.claude.json`'s temp files and backups) as narrow globs, so a Claude Code agent's guardrail holds from one session to the next without hand edits (DR-323). The README lists each glob and what it lets through.
+
+## [v0.2.0-rc.21] - 2026-12-02
+
+Reads RailMon v0.1.0-m21 (rule pack 19).
+
+### Added
+
+- With an API spec imported for a host, RailDash ties each call to its session (an `apiKey` credential the spec declares, or `Mcp-Session-Id`) and to the account its path or query names, as keyed hashes that never leave the machine (DR-329). Three new out-of-spec rows follow: a session that reaches a second account, a session's calls per minute past a cap the proposal seeds, and a secured operation called without its credential; Allow this on each allows that operation or raises the cap (`out_of_spec_calls.account_parameters`, `.session_calls_per_minute`, `.credential_optional`, contract v7). A header the spec declares as an `apiKey` is now redacted like `Authorization` in stored calls and raw SSL events, and a query parameter it declares as one in the stored path, including what is already stored when the spec is imported. A spec imported earlier gives none of this until it is imported again.
+
+- The guardrail caps an agent's model calls in any minute (DR-327): a new guardrail allows three times the busiest minute its baseline saw, at least 30, and a burst past that is one out-of-spec row ("61 model calls in a minute; the guardrail allows 30"). Allow this raises the cap; a guardrail adopted earlier has no cap until edited (`out_of_spec_calls.model_calls_per_minute`, contract v6).
+
+- With an API spec imported for a host, out-of-spec calls also flags a request whose method and path the spec doesn't define, and a JSON body field the spec marks read-only or doesn't list (DR-326). Allow this on such a row allows that operation or field (`out_of_spec_calls.allowed_operations`, contract v5); existing guardrails are unchanged. A spec imported earlier still marks uploads but checks neither operations nor fields until it is imported again, as the panel says.
+
 ### Changed
 
 - The proposal for an agent OpenShell contains allows the files OpenShell's supervisor writes on every start (DR-335): its CA material under `/run/openshell-supervisor-ca/material/`, and a `cert.pem` and `key.pem` in a new `/tmp/tmp.*` folder. A sandbox restart gave them new names, so an unchanged agent's guardrail went Violated on Saved files. A guardrail adopted before this doesn't have them: **Edit** adds them, or lock a new baseline.
-- The guardrail proposal and **Allow this** take Claude Code's per-session state files (`~/.claude/sessions/<pid>.json` and its key temp file, `~/.claude/projects/<cwd>/<uuid>.jsonl`, a plugin store file's temp name, MCP logs named by a dash-separated timestamp, `~/.claude.json`'s temp files and backups) as narrow globs, so a Claude Code agent's guardrail holds from one session to the next without hand edits (DR-323). The README lists each glob and what it lets through.
+- A credential header RailDash removes reads `[redacted:credential]`, where it read `[REDACTED-BY-RAILDASH]` (DR-321). A row stored with the older marker, or with RailMon's `[REDACTED]`, is returned with the new one.
+- httpx 0.28.1 → 0.29.0 (#149).
+
+### Fixed
+
+- The ASP comparison folds mktemp(1)'s default temp folder, `tmp.` and 10 random letters and digits, like a 6-character mkdtemp one (DR-340). OpenShell's supervisor writes its cert.pem and key.pem in a new one under /tmp on every sandbox start, so after a restart an unchanged agent's card showed drift on `observed_file_access` (Kyle, #148). Same scope (below a temp or cache directory) and the same rule that the random part hold a digit or a capital.
 
 ## [v0.2.0-rc.20] - 2026-12-01
 
@@ -228,6 +253,7 @@ into that one commit.
 
 - `INSTALL.md`, the canonical install guide, linked from the README ([#16](https://github.com/datrail/raildash/pull/16)).
 
+[v0.2.0-rc.21]: https://github.com/datrail/raildash/compare/v0.2.0-rc.20...v0.2.0-rc.21
 [v0.2.0-rc.20]: https://github.com/datrail/raildash/compare/v0.2.0-rc.19...v0.2.0-rc.20
 [v0.2.0-rc.19]: https://github.com/datrail/raildash/compare/v0.2.0-rc.18...v0.2.0-rc.19
 [v0.2.0-rc.18]: https://github.com/datrail/raildash/compare/v0.2.0-rc.17...v0.2.0-rc.18

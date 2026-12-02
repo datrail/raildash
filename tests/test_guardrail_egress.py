@@ -240,9 +240,8 @@ def test_the_proposal_requires_containment_only_from_a_contained_baseline(store)
         assert (g.EGRESS in rules) is seeded, attribute
         if seeded:
             assert rules[g.EGRESS] == {"require": "contained"}
-            assert proposal["guardrail"]["guardrail_contract_version"] == 3
-        else:
-            assert proposal["guardrail"]["guardrail_contract_version"] == 2  # data_actions only
+        # Every proposal also caps model calls (DR-327), which makes it a v6.
+        assert proposal["guardrail"]["guardrail_contract_version"] == 6
         assert g.guardrail_problems(proposal["guardrail"]) == []
 
 
@@ -331,8 +330,11 @@ def test_only_an_agent_openshell_contains_gets_the_supervisor_globs(store):
                                  egress_containment=egress("open")))
     allowed = [entry["path"] for entry in
                store.guardrail_detail(ref)["proposal"]["guardrail"]["rules"]["saved_files"]["allowed"]]
-    assert not set(allowed) & {entry["path"] for entry in g.OPENSHELL_SUPERVISOR_FILE_ENTRIES}
-    assert "/tmp/tmp.Ab3dE9xQ1z/cert.pem" in allowed
+    assert "/run/openshell-supervisor-ca/material/*" not in allowed
+    assert "/run/openshell-supervisor-ca/material/ca.tmp" in allowed
+    # mktemp's default folder folds for any agent (DR-340), not as a supervisor glob.
+    assert "/tmp/tmp.*/cert.pem" in allowed
+    assert "/tmp/tmp.Ab3dE9xQ1z/cert.pem" not in allowed
 
 
 # ----------------------------------------------------------------- custody
@@ -341,7 +343,7 @@ def test_only_an_agent_openshell_contains_gets_the_supervisor_globs(store):
 def test_a_contained_agent_adopts_holds_and_a_regression_is_one_row(store):
     alignment, ref = baseline(store, asp(egress_containment=egress("allow_list_enforced")))
     adopted = store.adopt_guardrail(alignment["alignment_version_id"])
-    assert adopted["guardrail"]["guardrail_contract_version"] == 3
+    assert adopted["guardrail"]["guardrail_contract_version"] == 6  # every proposal caps model calls (DR-327)
     live(store)
     detail = store.guardrail_detail(ref)
     assert detail["rules"][g.EGRESS] == {"state": "held", "reason": None}
@@ -357,7 +359,7 @@ def test_require_containment_on_an_open_agent_says_it_starts_violated(store):
     alignment, ref = baseline(store, asp(egress_containment=egress("open"), egress_proxy_declared=PROXY))
     adopted = store.adopt_guardrail(alignment["alignment_version_id"])
     before = adopted["guardrail"]["rules"]
-    assert g.EGRESS not in before and adopted["guardrail"]["guardrail_contract_version"] == 2
+    assert g.EGRESS not in before and adopted["guardrail"]["guardrail_contract_version"] == 6  # every proposal caps model calls (DR-327)
     detail = store.guardrail_detail(ref)
     assert g.EGRESS not in detail["rules"]
     assert detail["egress"] == {
@@ -369,7 +371,7 @@ def test_require_containment_on_an_open_agent_says_it_starts_violated(store):
     made = store.require_containment(ref)
     assert made["starts_violated"] is True
     version = made["guardrail"]
-    assert version["guardrail_contract_version"] == 3 and version["version"] == "g2"
+    assert version["guardrail_contract_version"] == 6 and version["version"] == "g2"  # the cap stays (DR-327)
     # Every rule the version had is carried unchanged, data_actions included.
     assert {k: v for k, v in version["rules"].items() if k != g.EGRESS} == before
     assert version["rules"][g.EGRESS] == {"require": "contained"}

@@ -861,8 +861,12 @@ _UUIDS = re.compile(r"(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 #   Only below a temp or cache directory (_MKDTEMP_ROOTS, or one named
 #   `.cache`), where most such names are made: elsewhere `client-Acme01` or
 #   `logs-202610` is a name someone chose. A chosen name of that shape
-#   below them (`~/.cache/pip-Wheel1`) folds too.
-# Both fold to `*` like a uuid, at the same price.
+#   below them (`~/.cache/pip-Wheel1`) folds too. So does mktemp(1)'s
+#   default, `tmp.` and 10 random letters and digits (DR-340: OpenShell's
+#   supervisor puts its cert.pem and key.pem in a new one under /tmp on
+#   every sandbox start), with the same scope and the same digit-or-capital
+#   rule.
+# All fold to `*` like a uuid, at the same price.
 # DR-299 (datrail-project run 43530782675): a calendar date in a file name,
 # as in OpenClaw's daily log `/tmp/openclaw/openclaw-2026-11-14.log`. At
 # midnight the agent writes a new name, so an unchanged agent read as
@@ -881,6 +885,7 @@ _DATES = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[1
 _TMPFILE = re.compile(r"(?<=^#)[0-9]+(?= \(deleted\)\Z)")
 _SQLITE_TEMP = re.compile(r"(?<=^etilqs_)[A-Za-z0-9]{1,16}\Z")
 _MKDTEMP = re.compile(r"(?P<prefix>[^/]*[._-])(?P<random>[A-Za-z0-9]{6})")
+_MKTEMP_DEFAULT = re.compile(r"(?P<prefix>tmp\.)(?P<random>[A-Za-z0-9]{10})")
 _MKDTEMP_RANDOM = re.compile(r"[A-Z0-9]")
 _MKDTEMP_ROOTS = ("/tmp/", "/var/tmp/", "/dev/shm/")
 # RailMon's note on a file list whose cap left reads out, whatever its
@@ -909,6 +914,9 @@ def only_reads_left_out(attribute: Any) -> bool:
 
 
 def _mkdtemp_template(part: str, families: frozenset[str] = frozenset()) -> str:
+    default = _MKTEMP_DEFAULT.fullmatch(part)
+    if default is not None and _MKDTEMP_RANDOM.search(default["random"]):
+        return default["prefix"] + "*"
     match = _MKDTEMP.fullmatch(part)
     if match is None or sum(character.isalnum() for character in match["prefix"]) < 3:
         return part

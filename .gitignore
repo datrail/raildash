@@ -6,6 +6,7 @@ __pycache__/
 *.db-wal
 *.db-shm
 *.db.token
+*.db.session-key
 *.egg-info/
 build/
 # A leftover ./railmon checkout (earlier DR-81 iterations cloned one here; the
