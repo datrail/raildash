@@ -11,6 +11,7 @@ Each PR adds its line under `## Unreleased`.
 ### Changed
 
 - The proposal for an agent OpenShell contains allows the files OpenShell's supervisor writes on every start (DR-335): its CA material under `/run/openshell-supervisor-ca/material/`, and a `cert.pem` and `key.pem` in a new `/tmp/tmp.*` folder. A sandbox restart gave them new names, so an unchanged agent's guardrail went Violated on Saved files. A guardrail adopted before this doesn't have them: **Edit** adds them, or lock a new baseline.
+- A credential header RailDash removes reads `[redacted:credential]`, where it read `[REDACTED-BY-RAILDASH]` (DR-321). A row stored with the older marker, or with RailMon's `[REDACTED]`, is returned with the new one.
 
 ### Fixed
 

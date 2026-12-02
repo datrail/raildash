@@ -456,7 +456,7 @@ def test_tool_names_and_navigation_never_expose_credentials(client):
     assert detail["tool_names"] == [malicious_name]
     assert credential not in rendered
     assert detail["raw"]["request"]["headers"]["authorization"] == (
-        "[REDACTED-BY-RAILDASH]"
+        "[redacted:credential]"
     )
 
 
@@ -626,7 +626,7 @@ def test_raw_events_are_scrubbed_before_persistence(client):
     ).fetchone()[0]
     assert ticket not in stored
     assert bearer not in stored
-    assert "[REDACTED-BY-RAILDASH]" in stored
+    assert "[redacted:credential]" in stored
 
 
 def test_nested_railmon_raw_event_is_scrubbed_before_persistence(client):
@@ -648,7 +648,7 @@ def test_nested_railmon_raw_event_is_scrubbed_before_persistence(client):
         "SELECT raw FROM raw_events WHERE session_id = ?", ("nested-event",)
     ).fetchone()[0]
     assert ticket not in stored
-    assert "[REDACTED-BY-RAILDASH]" in stored
+    assert "[redacted:credential]" in stored
 
 
 def test_raw_event_scrubs_folded_and_coalesced_credential_headers(client):
@@ -677,7 +677,7 @@ def test_raw_event_scrubs_folded_and_coalesced_credential_headers(client):
     assert folded not in stored
     assert second not in stored
     assert third not in stored
-    assert stored.count("[REDACTED-BY-RAILDASH]") == 4
+    assert stored.count("[redacted:credential]") == 4
 
 
 def test_detail_never_returns_credential_headers(client):
@@ -719,7 +719,7 @@ def test_detail_never_returns_credential_headers(client):
     assert ticket not in rendered
     assert bearer not in rendered
     assert "session=secret" not in rendered
-    assert detail["raw"]["request"]["headers"]["x-rail"] == "[REDACTED-BY-RAILDASH]"
+    assert detail["raw"]["request"]["headers"]["x-rail"] == "[redacted:credential]"
     assert detail["raw"]["request"]["headers"]["host"] == "api.example.com"
     assert detail["raw"]["request"]["body"]["token"] == "body-content-is-capture-data"
     assert (
