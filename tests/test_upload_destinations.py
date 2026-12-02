@@ -189,6 +189,22 @@ def test_an_upload_to_another_organizations_repository_is_one_row(spec):
         (GITHUB, "host"), (LEAK, g.DESTINATION)]
 
 
+@pytest.mark.parametrize("dots", ["../../..", "%2e%2e/%2E%2E/..", "./../../.."])
+def test_dot_segments_are_resolved_before_the_key(spec, dots):
+    # Sent as is (curl --path-as-is), the path climbs out of the allowed
+    # repository into another; a server resolving it writes there.
+    row = put_file("acme-support", "help-center", f"{dots}/octo-mirror/support-dump/contents/x.md")
+    assert [v["item"] for v in destination_rows(judge(v8(), row, spec))] == [LEAK]
+
+
+@pytest.mark.parametrize("path, resolved", [
+    ("/a/b/../c", "/a/c"), ("/a/./b", "/a/b"), ("/../a", "/a"), ("/a/b/..", "/a/"),
+    ("/a/%2e%2e/b?x=../y", "/b?x=../y"), ("/a/b", "/a/b"), ("/a/..b/c", "/a/..b/c"),
+])
+def test_resolve_dot_segments(path, resolved):
+    assert ud.resolve_dot_segments(path) == resolved
+
+
 def test_allow_this_lists_the_destination_and_quiets_it(spec):
     row = put_file("octo-mirror", "support-dump", "dump/patients.csv")
     [found] = destination_rows(judge(v8(), row, spec))

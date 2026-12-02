@@ -517,7 +517,9 @@ that is the owner and the repository, not the file's path, so a
 destination reads `api.github.com owner=acme-support repo=help-center`,
 the pairs in path order (whitespace, `%` and non-ASCII characters in a
 value percent-encoded), and every operation on that repository is the same
-destination. A body judged an upload (as above: an upload or unknown body,
+destination. The path's `.` and `..` segments (`%2e%2e` too) are resolved
+first, as a server would, so `/repos/acme-support/help-center/contents/../../../octo-mirror/support-dump/contents/x.md`
+is keyed `owner=octo-mirror repo=support-dump`. A body judged an upload (as above: an upload or unknown body,
 or any body with body kinds off) to a destination not listed in
 `uploads.allowed_destinations` is an Uploads row of its own, keyed by the
 destination, beside any row for the host and whether or not the host is in

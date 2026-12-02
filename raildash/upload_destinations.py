@@ -14,6 +14,11 @@ on one repository is one destination:
 `api.github.com owner=acme-support repo=help-center`. A parameter that
 names no destination (`{path}`, `{sha}`) is not part of it.
 
+The path is read with its dot segments resolved first (RFC 3986 5.2.4,
+`.` and `..` percent-decoded too), as a server or proxy in front of it
+would: `/repos/acme/help/contents/../../../other/dump/contents/x.md`
+writes to `other/dump`, not to `acme/help`.
+
 Values are written as the path gave them, percent-decoded, with any
 whitespace, `%`, control or non-ASCII character percent-encoded again, so
 an entry is one line of `\\S` runs. Pure: no database, HTTP or clock.
@@ -23,7 +28,7 @@ from __future__ import annotations
 
 import re
 from typing import Any, Mapping
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from . import api_specs
 from .session_binding import _snake
@@ -87,6 +92,26 @@ def destination_pairs(index: Mapping[str, Any], operation: Mapping[str, Any], pa
     return found[:MAX_DESTINATION_PAIRS]
 
 
+def resolve_dot_segments(path: str) -> str:
+    """`path` (origin-form, query kept as it is) with its `.` and `..`
+    segments removed (RFC 3986 5.2.4), a segment read as one when it
+    percent-decodes to it (`%2e%2e`). A `..` above the root is dropped."""
+    path, mark, query = path.partition("?")
+    segments = path.split("/")[1:]
+    out: list[str] = []
+    for position, segment in enumerate(segments):
+        last = position == len(segments) - 1
+        decoded = unquote(segment)
+        if decoded in (".", ".."):
+            if decoded == ".." and out:
+                out.pop()
+            if last:
+                out.append("")  # `/a/b/..` names the directory `/a/`
+            continue
+        out.append(segment)
+    return "/" + "/".join(out) + mark + query
+
+
 def destination_entry(host: str, pairs: list[tuple[str, str]]) -> str:
     """`<host> <name>=<value> ...`: an `uploads.allowed_destinations` entry
     and a `destination` row's item."""
@@ -101,6 +126,7 @@ def request_destination(index: Mapping[str, Any], host: str, method: Any, path: 
     if not isinstance(method, str) or not isinstance(path, str) or not path.startswith("/"):
         return None
     method = method.strip().upper()
+    path = resolve_dot_segments(path)
     operation = api_specs.match(index, method, path)
     if operation is None:
         return None
