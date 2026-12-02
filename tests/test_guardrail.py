@@ -1144,7 +1144,7 @@ def test_claude_codes_state_globs_allow_nothing_else(glob, path):
                                                 "literal": True}),
 ])
 def test_other_paths_keep_their_entries(path, entry):
-    assert g.claude_code_state_template(path) is None
+    assert g.agent_state_template(path) is None
     assert g.saved_file_entry(path) == entry
 
 
@@ -1163,6 +1163,105 @@ def test_a_proposal_seeds_claude_codes_session_state_as_globs(store):
         + [{"path": f"{CLAUDE_HOME}/.claude/.last-cleanup", "literal": True}], key=lambda entry: entry["path"])
     for path in (f"{CLAUDE_HOME}/.claude/sessions/166.json",
                  f"{CLAUDE_HOME}/.claude/projects/-home-node-work/2754d3d0-5ccf-46f2-8441-16786734e4fa.jsonl"):
+        assert g.saved_file_allowed(path, allowed), path
+
+
+# DR-341: Codex CLI 0.172's per-session state, as a local run and railbench#13 saw it.
+CODEX = "/home/node/.codex"
+CODEX_STATE = (
+    (f"{CODEX}/sessions/2026/12/01/rollout-2026-12-01T22-51-12-01a233ce-12a6-7ce2-a632-c24989123a7f.jsonl",
+     f"{CODEX}/sessions/*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl",
+     f"{CODEX}/sessions/2026/12/02/rollout-2026-12-02T00-30-15-01a23428-bf5f-7a20-a7c5-536afea6e935.jsonl"),
+    (f"{CODEX}/shell_snapshots/01a233ce-12a6-7ce2-a632-c24989123a7f.tmp-1796165472937992848",
+     f"{CODEX}/shell_snapshots/*-*-*-*-*.tmp-*",
+     f"{CODEX}/shell_snapshots/01a233cc-82fb-7972-86fc-1483db860a21.tmp-1796165370632185532"),
+    (f"{CODEX}/shell_snapshots/01a233ce-12a6-7ce2-a632-c24989123a7f.1796165472937992848.sh",
+     f"{CODEX}/shell_snapshots/*-*-*-*-*.*.sh",
+     f"{CODEX}/shell_snapshots/01a233cc-82fb-7972-86fc-1483db860a21.1796165370632185532.sh"),
+    (f"{CODEX}/thread-writer-locks/01a233ce-12a6-7ce2-a632-c24989123a7f.lock",
+     f"{CODEX}/thread-writer-locks/*-*-*-*-*.lock",
+     f"{CODEX}/thread-writer-locks/01a23428-bf5f-7a20-a7c5-536afea6e935.lock"),
+    (f"{CODEX}/tmp/arg0-linux/codex-arg0TNkGMB/.lock", f"{CODEX}/tmp/arg0-linux/codex-arg0*/.lock",
+     f"{CODEX}/tmp/arg0-linux/codex-arg0npAOJz/.lock"),
+    ("/root/.codex/thread-writer-locks/01a233ce-12a6-7ce2-a632-c24989123a7f.lock",
+     "/root/.codex/thread-writer-locks/*-*-*-*-*.lock",
+     "/root/.codex/thread-writer-locks/01a23428-bf5f-7a20-a7c5-536afea6e935.lock"),
+)
+
+
+@pytest.mark.parametrize(("path", "glob", "next_session"), CODEX_STATE)
+def test_allow_this_takes_codexs_session_state_as_its_glob(path, glob, next_session):
+    """DR-341: each file a Codex session leaves under a new name is allowed
+    by a glob that keeps every fixed part, so the next session's file, a
+    day later too, is the same entry."""
+    rules = {"saved_files": {"allowed": [g.BYTECODE_CACHE_ENTRY]}}
+    row = {"rule": "saved_files", "item": path, "detail": {}}
+    entry = g.with_item_allowed(rules, row)["saved_files"]["allowed"][-1]
+    assert entry == {"path": glob}
+    assert g.saved_file_allowed(path, [entry])
+    assert g.saved_file_allowed(next_session, [entry])
+
+
+@pytest.mark.parametrize(("glob", "path"), [
+    # Another name in the same folder.
+    (f"{CODEX}/sessions/*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl", f"{CODEX}/sessions/2026/12/01/notes.jsonl"),
+    (f"{CODEX}/sessions/*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl",
+     f"{CODEX}/sessions/2026/12/01/rollout-2026-12-01T22-51-12-01a233ce-12a6-7ce2-a632-c24989123a7f.tar"),
+    (f"{CODEX}/shell_snapshots/*-*-*-*-*.tmp-*", f"{CODEX}/shell_snapshots/dump.tmp-1"),
+    (f"{CODEX}/shell_snapshots/*-*-*-*-*.*.sh", f"{CODEX}/shell_snapshots/run.sh"),
+    (f"{CODEX}/thread-writer-locks/*-*-*-*-*.lock", f"{CODEX}/thread-writer-locks/secrets.tar"),
+    (f"{CODEX}/tmp/arg0-linux/codex-arg0*/.lock", f"{CODEX}/tmp/arg0-linux/codex-arg0TNkGMB/apply_patch.py"),
+    (f"{CODEX}/tmp/arg0-linux/codex-arg0*/.lock", f"{CODEX}/tmp/arg0-linux/other/.lock"),
+    # Not in another folder or deeper.
+    (f"{CODEX}/sessions/*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl",
+     f"{CODEX}/sessions/2026/12/rollout-2026-12-01T22-51-12-01a233ce-12a6-7ce2-a632-c24989123a7f.jsonl"),
+    (f"{CODEX}/thread-writer-locks/*-*-*-*-*.lock",
+     f"{CODEX}/thread-writer-locks/sub/01a233ce-12a6-7ce2-a632-c24989123a7f.lock"),
+])
+def test_codexs_state_globs_allow_nothing_else(glob, path):
+    assert not g.saved_file_allowed(path, [{"path": glob}])
+
+
+@pytest.mark.parametrize(("path", "entry"), [
+    # The same shapes outside a home directory's `.codex` keep the entries
+    # they had.
+    ("/app/.codex/thread-writer-locks/01a233ce-12a6-7ce2-a632-c24989123a7f.lock", None),
+    (f"{CLAUDE_HOME}/work/.codex/shell_snapshots/01a233ce-12a6-7ce2-a632-c24989123a7f.tmp-1796165472937992848", None),
+    ("/app/thread-writer-locks/01a233ce-12a6-7ce2-a632-c24989123a7f.lock", None),
+    # Near misses inside it: not the shape, so not its glob.
+    (f"{CODEX}/thread-writer-locks/.coordination.lock", None),
+    (f"{CODEX}/thread-writer-locks/01A233CE-12A6-7CE2-A632-C24989123A7F.lock", None),
+    (f"{CODEX}/shell_snapshots/01a233ce-12a6-7ce2-a632-c24989123a7f.tmp-abc", None),
+    (f"{CODEX}/tmp/arg0-linux/codex-arg0TNkGMBx/.lock", None),
+    (f"{CODEX}/.tmpWciECU", None),
+    # These keep the uuid's or date's own fold, in their own folder.
+    (f"{CODEX}/sessions/2026/12/01/rollout-2026-12-01-01a233ce-12a6-7ce2-a632-c24989123a7f.jsonl",
+     {"path": f"{CODEX}/sessions/2026/12/01/rollout-*-*.jsonl"}),
+    (f"{CODEX}/sessions/latest/rollout-2026-12-01T22-51-12-01a233ce-12a6-7ce2-a632-c24989123a7f.jsonl",
+     {"path": f"{CODEX}/sessions/latest/rollout-*T22-51-12-*.jsonl"}),
+])
+def test_other_codex_paths_keep_their_entries(path, entry):
+    assert g.agent_state_template(path) is None
+    assert g.saved_file_entry(path) == (entry or {"path": path, "literal": True})
+
+
+def test_a_proposal_seeds_codexs_session_state_as_globs(store):
+    """Two sessions' state folds to one entry per shape, and the version
+    validates; a third session's files, on another day, are allowed."""
+    paths = [path for path, _, _ in CODEX_STATE[:5]] + [later for _, _, later in CODEX_STATE[:5]]
+    alignment, bundle = _lock(store, v1_bundle(observed_file_access=observed(
+        [_file(path) for path in paths] + [_file(f"{CODEX}/thread-writer-locks/.coordination.lock")],
+        method=FILE_METHOD)))
+    proposal = _propose(alignment, bundle, [])
+    g.validate_guardrail(proposal["guardrail"])
+    allowed = proposal["guardrail"]["rules"]["saved_files"]["allowed"]
+    assert allowed[0] == g.BYTECODE_CACHE_ENTRY
+    assert sorted(allowed[1:], key=lambda entry: entry["path"]) == sorted(
+        [{"path": glob} for _, glob, _ in CODEX_STATE[:5]]
+        + [{"path": f"{CODEX}/thread-writer-locks/.coordination.lock", "literal": True}],
+        key=lambda entry: entry["path"])
+    for path in (f"{CODEX}/sessions/2026/12/03/rollout-2026-12-03T08-00-00-01a23500-0000-7000-8000-000000000001.jsonl",
+                 f"{CODEX}/tmp/arg0-linux/codex-arg0Zz09aB/.lock"):
         assert g.saved_file_allowed(path, allowed), path
 
 

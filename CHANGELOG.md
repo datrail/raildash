@@ -15,6 +15,7 @@ Each PR adds its line under `## Unreleased`.
 ### Changed
 
 - The guardrail proposal and **Allow this** take Claude Code's per-session state files (`~/.claude/sessions/<pid>.json` and its key temp file, `~/.claude/projects/<cwd>/<uuid>.jsonl`, a plugin store file's temp name, MCP logs named by a dash-separated timestamp, `~/.claude.json`'s temp files and backups) as narrow globs, so a Claude Code agent's guardrail holds from one session to the next without hand edits (DR-323). The README lists each glob and what it lets through.
+- The same for Codex CLI's per-session state files (`~/.codex/sessions/<date>/rollout-<time>-<uuid>.jsonl`, a shell snapshot and its temp file, a thread's writer lock, the lock in its per-process `codex-arg0` folder), so a Codex agent's guardrail holds too (DR-341).
 
 ## [v0.2.0-rc.21] - 2026-12-02
 
