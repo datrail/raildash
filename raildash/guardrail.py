@@ -2607,6 +2607,10 @@ def item_allowed(guardrail: Mapping[str, Any], violation: Mapping[str, Any]) -> 
             server = detail.get("server")
             return server is not None and server in out_of_spec["allowed_mcp_servers"]
         if detail.get("kind") in SPEC_ROW_KINDS:
+            # DR-344: a version without `privilege_fields` doesn't judge
+            # privilege flags: the row stops.
+            if detail.get("reasons") == ["privilege_field"] and out_of_spec.get(PRIVILEGE_MEMBER) is not True:
+                return True
             return item in out_of_spec.get("allowed_operations", ())
         if detail.get("kind") == "model_rate":
             # A version with no cap doesn't judge the rate: the row stops.

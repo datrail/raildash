@@ -4,6 +4,7 @@ reads as a privilege flag is a field row under v10's `privilege_fields`."""
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -95,7 +96,7 @@ def test_a_writable_privilege_flag_is_a_row_only_under_v10(users):
     }
     detail = found[f"{HOST} PATCH /v1/users/{{id}} isAdmin"]["detail"]
     assert (detail["field"], detail["operation"], detail["kind"]) == ("isAdmin", "updateUser", "field")
-    assert "True" not in json.dumps(detail) and "owner" not in json.dumps(detail)
+    assert not {"true", "owner", "Ann"} & set(re.findall(r"[A-Za-z]+", json.dumps(detail)))
 
 
 def test_an_open_schema_flags_an_unlisted_privilege_flag(users):
@@ -145,3 +146,13 @@ def test_a_spec_with_no_privilege_flag_leaves_the_version_as_it_was(store, users
                                    created_at="2026-09-24T00:02:00Z", specs={HOST: plain})
     assert "privilege_fields" not in proposal["guardrail"]["rules"]["out_of_spec_calls"]
     assert proposal["guardrail"]["guardrail_contract_version"] < 10
+
+
+def test_a_version_without_the_check_stops_its_rows(users):
+    request = user_call("PATCH", f"/v1/users/{USER}", {"isAdmin": True, "created": "x"})
+    found = g.evaluate_request(guardrail_with(privilege_fields=True), request, spec=users)["out_of_spec_calls"]
+    privilege = next(v for v in found if v["detail"].get("reasons") == ["privilege_field"])
+    read_only = next(v for v in found if v["detail"].get("reasons") == ["read_only_field"])
+    assert not g.item_allowed(guardrail_with(privilege_fields=True), privilege)
+    assert g.item_allowed(guardrail_with(), privilege)
+    assert not g.item_allowed(guardrail_with(), read_only)
