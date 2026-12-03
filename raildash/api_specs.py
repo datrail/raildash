@@ -729,11 +729,55 @@ def body_fields(operation: Mapping[str, Any], media_types: Iterable[str]) -> dic
     return found if isinstance(found, Mapping) else None
 
 
-def unexpected_fields(record: Mapping[str, Any], body: Mapping[str, Any]) -> list[tuple[str, str]]:
+# DR-344: the last word of a field name that reads as a privilege flag,
+# after an `is`/`has`/`can` prefix: `isAdmin`, `is_staff`, `roles`,
+# `user_role`, `permissions`, `superuser`. `admin_notes` or
+# `role_description` end in another word and aren't one.
+PRIVILEGE_WORDS = frozenset({
+    "admin", "admins", "administrator", "role", "roles", "permission", "permissions",
+    "privilege", "privileges", "staff", "superuser", "sudo", "sudoer",
+})
+_PRIVILEGE_PREFIXES = ("is", "has", "can")
+_NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def privilege_name(name: str) -> bool:
+    """Whether a field name reads as a privilege flag (DR-344): its last
+    word, camelCase, snake_case and kebab-case split alike, is one of
+    `PRIVILEGE_WORDS`, or its words are `access level`, once a leading
+    `is`/`has`/`can` is dropped. A name only, so it is a first pass: a spec
+    that names its flag otherwise (`tier`, `plan`) isn't caught by it."""
+    words = [word.lower() for word in _NAME_WORDS.findall(name)]
+    if words and words[0] in _PRIVILEGE_PREFIXES and len(words) > 1:
+        words = words[1:]
+    return bool(words) and (words[-1] in PRIVILEGE_WORDS or words[-2:] == ["access", "level"])
+
+
+def has_privilege_fields(index: Mapping[str, Any]) -> bool:
+    """Whether some operation of the spec `index` lists a writable request
+    body field whose name reads as a privilege flag (DR-344), so the
+    privilege check has something to judge on this host."""
+    for operation in index.get("operations") or ():
+        for record in ((operation or {}).get("fields") or {}).values():
+            if not isinstance(record, Mapping):
+                continue
+            read_only = set(record.get("read_only") or ())
+            if any(privilege_name(str(name)) for name in record.get("listed") or () if name not in read_only):
+                return True
+    return False
+
+
+def unexpected_fields(
+    record: Mapping[str, Any], body: Mapping[str, Any], *, privilege: bool = False
+) -> list[tuple[str, str]]:
     """The top-level fields of a JSON object body the schema `record` marks
     read-only (`read_only_field`) or doesn't list while taking no unlisted
     ones (`unlisted_field`), in the body's order, at most
-    `MAX_FIELD_FINDINGS`."""
+    `MAX_FIELD_FINDINGS`. With `privilege` (DR-344), a field the schema
+    lists as writable, or takes unlisted, whose name reads as a privilege
+    flag (`privilege_name`) is one too (`privilege_field`): a spec that
+    leaves `isAdmin` or `roles` writable says nothing of whether this agent
+    sets them."""
     listed, read_only = set(record.get("listed") or ()), set(record.get("read_only") or ())
     found: list[tuple[str, str]] = []
     for name in body:
@@ -741,6 +785,8 @@ def unexpected_fields(record: Mapping[str, Any], body: Mapping[str, Any]) -> lis
             found.append((name, "read_only_field"))
         elif name not in listed and not record.get("open"):
             found.append((name, "unlisted_field"))
+        elif privilege and privilege_name(str(name)):
+            found.append((name, "privilege_field"))
         if len(found) >= MAX_FIELD_FINDINGS:
             break
     return found

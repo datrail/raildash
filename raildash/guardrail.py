@@ -34,7 +34,11 @@ gives `saved_files` the optional `allowed_fields` (DR-337 M2): per written
 path, the served fields (RailMon's `served_fields` sources) a file there may
 hold, so a written file holding a field no entry for its path lists is a
 violation, and one RailMon couldn't read after it held served fields, or
-any written file read with no tap on the agent, is Unverified.
+any written file read with no tap on the agent, is Unverified; v10 gives
+`out_of_spec_calls` the optional `privilege_fields` (DR-344): with it, a
+JSON body field the spec leaves writable whose name reads as a privilege
+flag (`isAdmin`, `roles`, `is_staff`) is out of spec unless its row key is
+listed, as a `readOnly` one is.
 
 Like `raildash.asp`, this module has no database, HTTP or UI dependency and
 never reads the clock: every time it needs is an argument. Storage and the
@@ -223,6 +227,11 @@ SCHEMA_V8: dict[str, Any] = json.loads(SCHEMA_V8_PATH.read_text())
 # has `allowed_fields`.
 SCHEMA_V9_PATH = SCHEMA_PATH.with_name("guardrail-version-v9.schema.json")
 SCHEMA_V9: dict[str, Any] = json.loads(SCHEMA_V9_PATH.read_text())
+# DR-344: v10 adds `out_of_spec_calls.privilege_fields`, which turns on the
+# privilege-flag field check, and has v9's `saved_files.allowed_fields`
+# optional. A version is v10 exactly when it has `privilege_fields`.
+SCHEMA_V10_PATH = SCHEMA_PATH.with_name("guardrail-version-v10.schema.json")
+SCHEMA_V10: dict[str, Any] = json.loads(SCHEMA_V10_PATH.read_text())
 _VALIDATORS = {
     1: _VALIDATOR,
     2: Draft202012Validator(SCHEMA_V2, format_checker=FormatChecker()),
@@ -233,6 +242,7 @@ _VALIDATORS = {
     7: Draft202012Validator(SCHEMA_V7, format_checker=FormatChecker()),
     8: Draft202012Validator(SCHEMA_V8, format_checker=FormatChecker()),
     9: Draft202012Validator(SCHEMA_V9, format_checker=FormatChecker()),
+    10: Draft202012Validator(SCHEMA_V10, format_checker=FormatChecker()),
 }
 
 GUARDRAIL_CONTRACT_VERSION = SCHEMA["properties"]["guardrail_contract_version"]["const"]
@@ -244,6 +254,11 @@ GUARDRAIL_CONTRACT_VERSION_V6 = SCHEMA_V6["properties"]["guardrail_contract_vers
 GUARDRAIL_CONTRACT_VERSION_V7 = SCHEMA_V7["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V8 = SCHEMA_V8["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V9 = SCHEMA_V9["properties"]["guardrail_contract_version"]["const"]
+GUARDRAIL_CONTRACT_VERSION_V10 = SCHEMA_V10["properties"]["guardrail_contract_version"]["const"]
+# DR-344: v10's `out_of_spec_calls` member. Under it, a request-body field
+# the imported spec leaves writable whose name reads as a privilege flag
+# (`api_specs.privilege_name`) is a field row too, reason `privilege_field`.
+PRIVILEGE_MEMBER = "privilege_fields"
 _OPERATION_ENTRY = Draft202012Validator(
     SCHEMA_V5["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]["allowed_operations"]["items"]
 )
@@ -346,7 +361,8 @@ def contract_rules(contract: Mapping[str, Any] | None) -> tuple[str, ...]:
 
 
 def contract_version(rules: Mapping[str, Any]) -> int:
-    """The contract version a rule set is written at: v9 when
+    """The contract version a rule set is written at: v10 when
+    `out_of_spec_calls` has `privilege_fields`, else v9 when
     `saved_files` has `allowed_fields`, else v8 when `uploads`
     has `allowed_destinations`, else v7 when
     `out_of_spec_calls` has one of `SESSION_MEMBERS`, else v6 when it has
@@ -354,6 +370,8 @@ def contract_version(rules: Mapping[str, Any]) -> int:
     `allowed_operations`, else v4 when `uploads`
     has a body-kind member, else v3 with `egress_containment`, else v2 with
     `data_actions`, else v1."""
+    if PRIVILEGE_MEMBER in (rules.get("out_of_spec_calls") or {}):
+        return GUARDRAIL_CONTRACT_VERSION_V10
     if FIELDS_MEMBER in (rules.get("saved_files") or {}):
         return GUARDRAIL_CONTRACT_VERSION_V9
     if DESTINATION_MEMBER in (rules.get("uploads") or {}):
@@ -1572,7 +1590,8 @@ def spec_key_path(path: str) -> str:
 
 
 def spec_violations(
-    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any], source: dict[str, Any]
+    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any], source: dict[str, Any],
+    *, privilege: bool = False,
 ) -> list[dict[str, Any]]:
     """`out_of_spec_calls` against the host's imported API spec (DR-326).
 
@@ -1586,7 +1605,9 @@ def spec_violations(
     fields (`api_specs.body_fields`) gets a `field` row keyed `<host>
     <METHOD> <path template> <field>` for each top-level field of its JSON
     object body the schema marks `readOnly` (`read_only_field`) or doesn't
-    list (`unlisted_field`). A request with no host, method or
+    list (`unlisted_field`), and with `privilege` (v10's
+    `privilege_fields`, DR-344) each one whose name reads as a privilege
+    flag (`privilege_field`). A request with no host, method or
     origin-form path, a capture that can't be read, and a body that isn't
     one whole JSON object get no row: what can't be read isn't called out
     of spec."""
@@ -1622,7 +1643,7 @@ def spec_violations(
         _violation("out_of_spec_calls", f"{host} {method} {template} {field}", OBSERVED, source,
                    kind="field", host=host, method=method, path=path, template=template, field=field,
                    reasons=[reason], operation=api_specs.operation_name(operation))
-        for field, reason in api_specs.unexpected_fields(record, body)
+        for field, reason in api_specs.unexpected_fields(record, body, privilege=privilege)
     ]
 
 
@@ -1964,7 +1985,8 @@ def evaluate_request(
     if spec:
         allowed_operations = set(out_of_spec.get("allowed_operations", ()))
         found_out_of_spec.extend(
-            found for found in spec_violations(interaction, host, spec, source)
+            found for found in spec_violations(
+                interaction, host, spec, source, privilege=out_of_spec.get(PRIVILEGE_MEMBER) is True)
             if found["item"] not in allowed_operations
         )
         optional = set(out_of_spec.get(CREDENTIAL_MEMBER, ()))
@@ -3100,6 +3122,9 @@ def propose_guardrail(
                 # DR-327: from the busiest minute of model calls the window saw.
                 MODEL_RATE_MEMBER: seeded_model_rate(peak_model_calls(requests)),
                 **_seeded_session_binding(requests, specs),
+                # DR-344: when an imported spec leaves a privilege flag
+                # writable; what the window set shows as would-be rows.
+                **_seeded_privilege(specs),
             },
         },
     }
@@ -3338,6 +3363,16 @@ def _seeded_fields(bundle: Mapping[str, Any], files: Mapping[str, Any]) -> list[
         {**entry, "sources": [entry["sources"][k] for k in sorted(entry["sources"])][:most]}
         for _, entry in sorted(entries.items())
     ][:_V9_FIELDS["maxItems"]]
+
+
+def _seeded_privilege(specs: Mapping[str, Mapping[str, Any]] | None) -> dict[str, Any]:
+    """`propose_guardrail`'s `out_of_spec_calls.privilege_fields` (DR-344):
+    on when an imported spec leaves a privilege flag writable, else `{}`,
+    so a version stays as low as before when there is nothing to judge."""
+    from . import api_specs
+
+    on = any(api_specs.has_privilege_fields(index) for index in (specs or {}).values())
+    return {PRIVILEGE_MEMBER: True} if on else {}
 
 
 def _seeded_destinations(

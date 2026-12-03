@@ -435,6 +435,20 @@ host is. A spec imported before RailDash checked operations and fields
 still marks uploads, but checks neither until it is imported again, as the
 panel says.
 
+**Privilege flags.** A spec can leave a privilege flag writable, and then
+says nothing of whether this agent sets it. A guardrail with
+`out_of_spec_calls.privilege_fields` (contract v10, set by the proposal
+when an imported spec lists such a field as writable) also makes a field row of a body field the
+spec lists as writable, or takes unlisted, whose name reads as a privilege
+flag: its last word is admin, administrator, role, permission, privilege,
+staff, superuser or sudo (or a plural), or it ends in "access level", after
+an `is`, `has` or `can` (`isAdmin`, `user_role`, `is_staff`,
+`permissions`). The panel says "PATCH /v1/users/{id} sets isAdmin, a
+privilege flag the spec leaves writable". What the agent set before the
+lock is a would-be row, so one **Allow this** keeps what it already does,
+and only a flag it never set is flagged after. It goes by the name alone:
+a flag named otherwise (`tier`, `plan`) isn't caught.
+
 **Model calls a minute.** Out-of-spec calls also caps how many model calls
 an agent makes in any 60 seconds (`out_of_spec_calls.model_calls_per_minute`):
 a model call is any captured request whose body is a model request (a
@@ -876,7 +890,8 @@ v3 `egress_containment`, v4 the body-kind members of `uploads`, v5
 `out_of_spec_calls.allowed_operations`, v6
 `out_of_spec_calls.model_calls_per_minute`, v7 its `account_parameters`,
 `session_calls_per_minute` and `credential_optional`, v8
-`uploads.allowed_destinations`, v9 `saved_files.allowed_fields`), and its
+`uploads.allowed_destinations`, v9 `saved_files.allowed_fields`, v10
+`out_of_spec_calls.privilege_fields`), and its
 pure evaluator
 is `raildash.guardrail`. Its storage and the two ingest hooks that call it
 are `raildash.guardrail_store`, served by the routes under "HTTP: the Data

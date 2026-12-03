@@ -1975,6 +1975,7 @@ const SPEC_ROW_KINDS = ["operation", "field"];
 const SPEC_FIELD_REASONS = {
   read_only_field: "which the spec marks read-only",
   unlisted_field: "which the spec doesn't list",
+  privilege_field: "a privilege flag the spec leaves writable",
 };
 
 function describeSpecRow(detail) {
