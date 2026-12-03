@@ -456,7 +456,8 @@ def _merged_detail(rule: str, old: Mapping[str, Any], new: Mapping[str, Any]) ->
     small last request after a large one, and every body kind it was
     hit by. A `data_actions` row keeps every
     undeclared argument it has seen, and that its upload came from one, so
-    a later version's override can't clear it (DR-205)."""
+    a later version's override can't clear it (DR-205). A `saved_files`
+    served-fields row keeps every source it has named (DR-337)."""
     if rule == g.DATA_ACTIONS:
         merged = dict(new)
         merged["undeclared"] = sorted({*(old.get("undeclared") or ()), *(new.get("undeclared") or ())})
@@ -471,6 +472,18 @@ def _merged_detail(rule: str, old: Mapping[str, Any], new: Mapping[str, Any]) ->
             merged.update(count=old["count"], count_at_least=bool(old.get("count_at_least")))
             if "hosts" in old:
                 merged["hosts"] = old.get("hosts") or []
+        return merged
+    if rule == "saved_files" and new.get("kind") == g.SERVED_FIELDS and old.get("kind") == g.SERVED_FIELDS:
+        # DR-337 M2: every new source the row was hit by, so Allow this
+        # lists them all and a later version clears it only if it lists
+        # each (`guardrail.item_allowed`).
+        merged = dict(new)
+        sources = {g.served_source_key(source): source
+                   for source in (*(old.get("sources") or ()), *(new.get("sources") or ()))
+                   if isinstance(source, dict)}
+        merged["sources"] = [sources[key] for key in sorted(sources)]
+        merged["fields"] = sorted({str(source.get("field")) for source in merged["sources"]})
+        merged["operations"] = sorted({g.served_source_operation(source) for source in merged["sources"]})
         return merged
     if rule != "uploads" or new.get("kind") != "host" or old.get("kind") != "host":
         return dict(new)
@@ -2520,6 +2533,12 @@ class GuardrailCustody:
                 contract, parse_bundle(bytes(newest[0]["exact_bundle"])),
                 asp_id=newest[0]["asp_id"], previous_collected_at=previous, now=current,
                 newest_received_at=received,
+                # DR-337 M2: a path an earlier row found served fields in.
+                earlier_field_paths=[
+                    row["detail"]["path"] for row in rows
+                    if row["rule"] == "saved_files" and not row["overflow"]
+                    and row["detail"].get("kind") == g.SERVED_FIELDS and isinstance(row["detail"].get("path"), str)
+                ],
             )
         request_status = g.request_rules_status(
             now=current,
@@ -2545,6 +2564,10 @@ class GuardrailCustody:
             "rules": g.shown_rule_states(
                 rules, (row["rule"] for row in counting), overflow_rule=OVERFLOW_RULE, rules=names,
             ),
+            # DR-337 M2: the written files RailMon couldn't read again after
+            # they held served fields, or read with no tap. Paths, so only the token-gated detail
+            # shows them (`guardrail_agents` drops the key).
+            "unverified_files": list(rules.get("saved_files", {}).get("unverified_paths", [])),
         }
         return summary, active, rows
 
@@ -2555,6 +2578,7 @@ class GuardrailCustody:
         with self._lock:
             for kind, value in self._known_identities():
                 summary, active, rows = self._state_locked(kind, value, now)
+                summary.pop("unverified_files", None)
                 agents.append({
                     "agent_ref": agent_ref(kind, value),
                     "agent_identity": self._identity_object(kind, value),

@@ -118,6 +118,10 @@
         },
         "repo": {
           "$ref": "#/$defs/non_runtime_source"
+        },
+        "file_content": {
+          "$ref": "#/$defs/non_runtime_source",
+          "$comment": "Present only with RAIL_FILE_CONTENT on (DR-337): the written-file content results railmon files keeps; observed_file_access's written entries then carry served_fields and content_read, held to v1's $defs.file_access_value."
         }
       }
     },

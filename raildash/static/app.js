@@ -1216,6 +1216,8 @@ const GUARDRAIL_REASONS = {
   CHECK_FAILED: "a check failed; make a version active again to re-check",
   BLIND: "not collected",
   FAILED: "collection failed",
+  // DR-337: a written file that held served fields wasn't read again, or one read in a way that says nothing of what it holds.
+  CONTENT_UNREAD: "a written file couldn't be checked for served fields",
 };
 let lastGuardrailAnnouncement = "";
 // What the panel last drew, so a poll that changes nothing leaves it alone
@@ -1347,6 +1349,13 @@ function renderGuardrailPolicy(rules, openshell = false) {
     add("Parameters a day", parts.join(", "));
   }
   add("Saved files", listOrNone(rules.saved_files.allowed, (entry) => describeSavedFile(entry, openshell)));
+  // DR-337 (a version with allowed_fields, v9): the served fields each written file may hold.
+  const fields = rules.saved_files.allowed_fields;
+  if (fields) {
+    add("Served fields in files", fields.length
+      ? fields.map((entry) => `${describeSavedFile(entry, openshell)}: ${describeServedFields(entry.sources)}`).join("; ")
+      : "none");
+  }
   add("Service ports", listOrNone(rules.service_ports.allowed, (entry) => describePort(entry, openshell)));
   add("Hosts it may call", listOrNone(rules.out_of_spec_calls.allowed_hosts));
   add("MCP servers", listOrNone(rules.out_of_spec_calls.allowed_mcp_servers));
@@ -2006,6 +2015,25 @@ function describeDestinationEntry(entry) {
   return pairs.length ? `${pairs.join(" ")} on ${host}` : String(entry);
 }
 
+// DR-337: served-field sources in words, grouped by what served them, as
+// raildash.guardrail.served_fields_text says them: "email, name, phone
+// served by crm.example GET". Field names only, never a value.
+function describeServedFields(sources) {
+  const byOperation = new Map();
+  (Array.isArray(sources) ? sources : []).forEach((source) => {
+    const operation = source.host ? `${source.host} ${source.method}` : `${source.server} tool ${source.tool}`;
+    if (!byOperation.has(operation)) byOperation.set(operation, []);
+    byOperation.get(operation).push(source.field);
+  });
+  return [...byOperation.keys()].sort()
+    .map((operation) => `${byOperation.get(operation).join(", ")} served by ${operation}`).join("; ");
+}
+
+function describeServedFieldsRow(detail) {
+  const name = String(detail.path || "").split("/").pop();
+  return `${name} holds ${describeServedFields(detail.sources)}`;
+}
+
 function describeDestinationRow(detail) {
   const pairs = Array.isArray(detail.pairs) ? detail.pairs.join(" ") : "";
   const operation = detail.method && detail.template ? ` (${detail.method} ${detail.template})` : "";
@@ -2212,6 +2240,9 @@ function renderGuardrailRow(row, refresh, hasActive, active = null) {
   }
   if (!row.overflow && row.rule === "uploads" && row.detail.kind === "destination") {
     item.append(el("div", "muted", describeDestinationRow(row.detail)));
+  }
+  if (!row.overflow && row.rule === "saved_files" && row.detail.kind === "served_fields") {
+    item.append(el("div", "muted", describeServedFieldsRow(row.detail)));
   }
   if (!row.overflow && row.rule === "out_of_spec_calls" && SPEC_ROW_KINDS.includes(row.detail.kind)) {
     item.append(el("div", "muted", describeSpecRow(row.detail)));
@@ -2574,6 +2605,11 @@ async function loadGuardrails(focusKey = null) {
     }
     if (detail.active) {
       card.append(renderGuardrailRules(detail.rules));
+      // DR-337: the files behind a "couldn't be checked".
+      if (Array.isArray(detail.unverified_files) && detail.unverified_files.length) {
+        card.append(el("p", "muted", "Unverified, files not checked for served fields: " +
+          detail.unverified_files.map((file) => `${file.path} (${file.content_read.join(", ")})`).join("; ")));
+      }
       if (!detail.active.guardrail.rules.egress_containment && detail.egress) {
         card.append(renderRequireContainment(detail.agent_ref, detail.egress, refresh));
       }
