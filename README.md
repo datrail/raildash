@@ -479,7 +479,11 @@ rest of RailDash's credential list), else the call's `Mcp-Session-Id`. An
 account is a path template parameter, or a query parameter of the call,
 whose name, or the collection segment before it (`/profiles/{pid}`), is
 `ref`, `id`, `user`, `user_id`, `account`, `account_id`, `customer`,
-`customer_id`, `profile`, `contact`, `email`, `phone` or `username`. RailDash
+`customer_id`, `profile`, `contact`, `email`, `phone` or `username`, or a
+top-level field of a JSON object request body that the operation's schema
+lists and whose name is `ref`, `user`, `user_id`, `account`, `account_id`,
+`customer` or `customer_id` (a body field named `email`, `phone`,
+`username` or `id` sets a value rather than naming the account). RailDash
 keeps only keyed hashes of both (HMAC-SHA256 under a key it makes once per
 install and keeps in `<db path>.session-key`, mode 0600, the first 16 hex
 characters), which never leave the machine and make values comparable; a
@@ -495,7 +499,7 @@ follow:
   <path template> <parameter>`), the first value is the session's own; a
   later call with another value is a row naming the operation and the
   parameter, "GET /v1/profiles/{ref} reached a second account in one session
-  (ref)". The proposal lists every such parameter of the operations of the
+  (ref)". The proposal lists every such parameter and body field of the operations of the
   hosts the agent called whose spec gives sessions; remove any that isn't an
   account (an order number, say) with **Edit** before adopting. **Allow
   this** takes the entry off, so that operation may reach more than one
