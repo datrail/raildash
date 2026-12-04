@@ -248,19 +248,27 @@ def match_operation(index: Mapping[str, Any], method: Any, path: Any) -> dict[st
 def account_values(index: Mapping[str, Any], operation: Mapping[str, Any], path: Any,
                    request: Mapping[str, Any] | None = None) -> dict[str, str]:
     """`{parameter: value}` for the parameters of a call to `operation`
-    that name an account: its path template's (by name or collection),
-    then its query's (by name), then, given the request, its JSON body's
-    (`_body_account_values`), an earlier one winning over a later one of
-    the same name, at most `MAX_ACCOUNT_KEYS`."""
+    that name an account, an earlier one winning over a later one of the
+    same name, at most `MAX_ACCOUNT_KEYS`: its path template's (by name or
+    collection), then the query parameters the operation declares, then,
+    given the request, its JSON body's (`_body_account_values`), then the
+    query parameters the call adds on its own (by name). What the spec
+    declares comes first, so a query parameter a caller adds can neither
+    stand in for a body field of the same name nor crowd it out."""
     found: dict[str, str] = {}
     for name, value, collection in api_specs.path_values(index, operation, path):
         if value and account_name(name, collection):
             found.setdefault(name, value)
-    for name, value in _query(path):
-        if value and account_name(name):
+    declared = set((operation.get("parameters") or {}).get("query") or ())
+    query = [(name, value) for name, value in _query(path) if value and account_name(name)]
+    for name, value in query:
+        if name in declared:
             found.setdefault(name, value)
     if request is not None:
         for name, value in _body_account_values(operation, request):
+            found.setdefault(name, value)
+    for name, value in query:
+        if name not in declared:
             found.setdefault(name, value)
     return dict(list(found.items())[:MAX_ACCOUNT_KEYS])
 

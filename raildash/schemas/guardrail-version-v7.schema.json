@@ -239,7 +239,7 @@
               "maximum": 10000
             },
             "account_parameters": {
-              "$comment": "Account parameters by operation: an exact host, the method, the spec's path template and the parameter's name. RailDash's proposal seeds every path or query parameter of a spec operation whose name, or the collection segment before it, names an account; the user removes any that isn't one. The host's normalized exact form is checked in code.",
+              "$comment": "Account parameters by operation: an exact host, the method, the spec's path template and the parameter's name. RailDash's proposal seeds every path or query parameter of a spec operation whose name, or the collection segment before it, names an account, and every top-level JSON request body field its schema lists that names one; the user removes any that isn't one. The host's normalized exact form is checked in code.",
               "type": "array",
               "uniqueItems": true,
               "minItems": 1,

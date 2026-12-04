@@ -679,6 +679,17 @@ def test_a_body_field_the_schema_lists_is_keyed(notes_spec):
         "account_keys"] is None
     assert keys_of(notes_spec, call("PATCH", f"/v1/profiles/{OWN}", session="s", body={"customerId": OTHER}))[
         "account_keys"] == {"ref": sb.keyed(KEY, "account", OWN)}
+    # A query parameter the call adds neither stands in for the body's
+    # field of the same name nor crowds it out past the cap.
+    shadow = keys_of(notes_spec, call("POST", f"/v1/notes?customerId={OWN}", session="s",
+                                      body={"customerId": OTHER}))
+    assert shadow["account_keys"] == {"customerId": sb.keyed(KEY, "account", OTHER)}
+    crowd = "&".join(f"{name}=x" for name in ("user", "User", "USER", "userId", "UserId", "user-id", "account",
+                                                 "Account", "accountId", "customer", "Customer", "email",
+                                                 "Email", "phone", "Phone", "contact", "Contact", "ref"))
+    crowded = keys_of(notes_spec, call("POST", f"/v1/notes?{crowd}", session="s", body={"customerId": OTHER}))
+    assert crowded["account_keys"]["customerId"] == sb.keyed(KEY, "account", OTHER)
+    assert len(crowded["account_keys"]) == sb.MAX_ACCOUNT_KEYS
 
 
 def test_the_proposal_seeds_a_body_field_that_names_an_account(store, notes_spec):  # noqa: F811
