@@ -23,7 +23,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Fixed
 
-- The image pins opentelemetry-api 1.45.3. Its 1.46.0 changed a call fastapi's built-in telemetry makes, so an image built after 2026-12-04 17:20 UTC answered every request, health check included, with a 500 (DR-350).
+- The image pins opentelemetry-api 1.45.3, and the package requires it below 1.46. Its 1.46.0 changed a call fastapi's built-in telemetry makes, so an image built after 2026-12-04 17:20 UTC answered every request, health check included, with a 500 (DR-350).
 
 ## [v0.2.0-rc.21] - 2026-12-02
 
