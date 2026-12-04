@@ -14,6 +14,9 @@ through the host's imported API spec (`raildash.api_specs`, index v3):
   `ACCOUNT_NAMES`, and each top-level field of a JSON object request body
   that the operation's schema lists and whose name is one of
   `BODY_ACCOUNT_NAMES`;
+  the guardrail check adds the parameters an operator lists under
+  `account_parameters` for the call's operation, whatever their names
+  (`account_values`' `listed`);
 - `credential_seen`: for a call to an operation the spec secures only with
   `apiKey` credentials RailDash can see (`operation_credentials`), whether
   it carried one (1) or none (0); None for any other call.
@@ -38,7 +41,7 @@ import os
 import re
 import secrets
 from pathlib import Path
-from typing import Any, Mapping
+from typing import AbstractSet, Any, Mapping
 from urllib.parse import parse_qsl
 
 from . import api_specs
@@ -194,10 +197,11 @@ def _snake(name: str) -> str:
     return _CAMEL.sub("_", name).replace("-", "_").casefold()
 
 
-def account_name(name: str, collection: str | None = None) -> bool:
+def account_name(name: str, collection: str | None = None, listed: AbstractSet[str] = frozenset()) -> bool:
     """Whether a parameter names an account (`ACCOUNT_NAMES`), by its own
-    name or the collection segment before it, singular or plural."""
-    if _snake(name) in ACCOUNT_NAMES:
+    name or the collection segment before it, singular or plural, or is
+    one of the names in `listed`, exactly as written."""
+    if name in listed or _snake(name) in ACCOUNT_NAMES:
         return True
     if collection is None:
         return False
@@ -205,15 +209,18 @@ def account_name(name: str, collection: str | None = None) -> bool:
     return word in ACCOUNT_NAMES or (word.endswith("s") and word[:-1] in ACCOUNT_NAMES)
 
 
-def body_account_name(name: str) -> bool:
-    """Whether a request body field names an account (`BODY_ACCOUNT_NAMES`)."""
-    return _snake(name) in BODY_ACCOUNT_NAMES
+def body_account_name(name: str, listed: AbstractSet[str] = frozenset()) -> bool:
+    """Whether a request body field names an account (`BODY_ACCOUNT_NAMES`),
+    or is one of the names in `listed`, exactly as written."""
+    return name in listed or _snake(name) in BODY_ACCOUNT_NAMES
 
 
-def _body_account_values(operation: Mapping[str, Any], request: Mapping[str, Any]) -> list[tuple[str, str]]:
+def _body_account_values(operation: Mapping[str, Any], request: Mapping[str, Any],
+                         listed: AbstractSet[str] = frozenset()) -> list[tuple[str, str]]:
     """`(field, value)` for each top-level field of the request's JSON
     object body that the operation's schema lists for its media type
-    (`api_specs.body_fields`) and that names an account, with a string or
+    (`api_specs.body_fields`) and that names an account (`body_account_name`,
+    with `listed`), with a string or
     integer value, in the body's order. A body that isn't one whole JSON
     object, or an operation whose schema doesn't list its fields, gives
     none."""
@@ -225,10 +232,10 @@ def _body_account_values(operation: Mapping[str, Any], request: Mapping[str, Any
     body, parsed, _ = body_kinds._json_value(request.get("body"))  # noqa: SLF001
     if not parsed or not isinstance(body, dict):
         return []
-    listed = set(record.get("listed") or ())
+    fields = set(record.get("listed") or ())
     found = []
     for name, value in body.items():
-        if name not in listed or not body_account_name(name) or isinstance(value, bool):
+        if name not in fields or not body_account_name(name, listed) or isinstance(value, bool):
             continue
         if isinstance(value, int) or (isinstance(value, str) and value.strip()):
             found.append((name, str(value)))
@@ -246,7 +253,8 @@ def match_operation(index: Mapping[str, Any], method: Any, path: Any) -> dict[st
 
 
 def account_values(index: Mapping[str, Any], operation: Mapping[str, Any], path: Any,
-                   request: Mapping[str, Any] | None = None) -> dict[str, str]:
+                   request: Mapping[str, Any] | None = None,
+                   listed: AbstractSet[str] = frozenset()) -> dict[str, str]:
     """`{parameter: value}` for the parameters of a call to `operation`
     that name an account, an earlier one winning over a later one of the
     same name, at most `MAX_ACCOUNT_KEYS`: its path template's (by name or
@@ -254,23 +262,40 @@ def account_values(index: Mapping[str, Any], operation: Mapping[str, Any], path:
     given the request, its JSON body's (`_body_account_values`), then the
     query parameters the call adds on its own (by name). What the spec
     declares comes first, so a query parameter a caller adds can neither
-    stand in for a body field of the same name nor crowd it out."""
+    stand in for a body field of the same name nor crowd it out. A
+    parameter whose name is in `listed` (the names an operator lists under
+    `account_parameters` for this operation) counts whatever it is called:
+    a transfer's `from` names the account it debits."""
     found: dict[str, str] = {}
     for name, value, collection in api_specs.path_values(index, operation, path):
-        if value and account_name(name, collection):
+        if value and account_name(name, collection, listed):
             found.setdefault(name, value)
     declared = set((operation.get("parameters") or {}).get("query") or ())
-    query = [(name, value) for name, value in _query(path) if value and account_name(name)]
+    query = [(name, value) for name, value in _query(path) if value and account_name(name, None, listed)]
     for name, value in query:
         if name in declared:
             found.setdefault(name, value)
     if request is not None:
-        for name, value in _body_account_values(operation, request):
+        for name, value in _body_account_values(operation, request, listed):
             found.setdefault(name, value)
     for name, value in query:
         if name not in declared:
             found.setdefault(name, value)
     return dict(list(found.items())[:MAX_ACCOUNT_KEYS])
+
+
+def listed_account_keys(index: Mapping[str, Any], operation: Mapping[str, Any], request: Any,
+                        listed: AbstractSet[str], key: bytes) -> dict[str, str]:
+    """`{parameter: key}` for the parameters in `listed` that a call to
+    `operation` carries (`account_values`), for the names an operator
+    lists under `account_parameters` that ingest's names don't cover. A
+    redacted value names no account."""
+    if not listed or not isinstance(request, Mapping):
+        return {}
+    path = _split_host_path(dict(request))[1]
+    values = account_values(index, operation, path, request, listed)
+    return {name: keyed(key, "account", value) for name, value in values.items()
+            if name in listed and value.strip() not in _REDACTED_VALUES}
 
 
 def request_keys(index: Mapping[str, Any] | None, request: Any, key: bytes) -> dict[str, Any]:

@@ -717,3 +717,55 @@ def test_a_session_that_names_a_second_account_in_a_body_is_a_row(store):  # noq
     [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
     assert row["item"] == f"{NOTES_ENTRY} (second account)" and row["counts"] and row["allowable"]
     assert row["detail"]["parameter"] == "customerId" and OTHER not in json.dumps(row)
+
+
+# ------------------------------------- an account under a name of its own
+
+# A transfer names two accounts in its body: `from` is debited and must be
+# the caller's, `to` is a payee and may be anyone's. Neither is one of
+# ingest's names, so only an entry the operator writes makes `from` a key
+# (Lebin, #threat-research 2026-12-04: "IDs can be called a confusing name").
+TRANSFER_SPEC = copy.deepcopy(SUPPORT_SPEC)
+TRANSFER_SPEC["paths"]["/v1/transfers"] = {"post": {
+    "operationId": "transferFunds", "security": SESSION,
+    "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {
+        "from": {"type": "string"}, "to": {"type": "string"}, "amount": {"type": "integer"}}}}}},
+}}
+TRANSFER_RAW = json.dumps(TRANSFER_SPEC).encode()
+TRANSFER_ENTRY = f"{SUPPORT} POST /v1/transfers from"
+
+
+def test_a_listed_name_is_keyed_and_no_other(store):  # noqa: F811
+    spec = a.parse_spec(TRANSFER_RAW)
+    operation = sb.match_operation(spec, "POST", "/v1/transfers")
+    request = call("POST", "/v1/transfers", session="s", body={"from": OWN, "to": OTHER, "amount": 5})
+    request = g._exchange(request)["request"]  # noqa: SLF001
+    # Ingest's names cover neither field.
+    assert keys_of(spec, call("POST", "/v1/transfers", session="s", body={"from": OWN, "to": OTHER}))[
+        "account_keys"] is None
+    assert sb.listed_account_keys(spec, operation, request, frozenset({"from"}), KEY) == {
+        "from": sb.keyed(KEY, "account", OWN)}
+    assert sb.listed_account_keys(spec, operation, request, frozenset(), KEY) == {}
+    # A name the schema doesn't list for the body is not read from it.
+    assert sb.listed_account_keys(spec, operation, request, frozenset({"payer"}), KEY) == {}
+    redacted = g._exchange(call("POST", "/v1/transfers", session="s", body={"from": REDACTED}))["request"]  # noqa: SLF001
+    assert sb.listed_account_keys(spec, operation, redacted, frozenset({"from"}), KEY) == {}
+
+
+@pytest.mark.parametrize("listed, rows", [([ENTRY], 0), ([ENTRY, TRANSFER_ENTRY], 1)])
+def test_a_session_that_debits_a_second_account_under_a_listed_name_is_a_row(store, listed, rows):  # noqa: F811
+    ref = adopted(store, TRANSFER_RAW, **{g.ACCOUNT_MEMBER: listed})
+    # Benign: each session pays the other from its own account; `to` names
+    # the other user every time and is no key.
+    for n, (session, own, payee) in enumerate((("s-alice", OWN, OTHER), ("s-bob", OTHER, OWN)) * 3):
+        send(store, call("POST", "/v1/transfers", session=session, body={"from": own, "to": payee, "amount": 5},
+                         when=START + timedelta(seconds=n)))
+    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
+    # Alice's session pays itself from Bob's account.
+    send(store, call("POST", "/v1/transfers", session="s-alice", body={"from": OTHER, "to": OWN, "amount": 5},
+                     when=START + timedelta(seconds=30)))
+    found = session_rows(store, ref, g.SECOND_ACCOUNT)
+    assert len(found) == rows
+    for row in found.values():
+        assert row["item"] == f"{TRANSFER_ENTRY} (second account)" and row["detail"]["parameter"] == "from"
+        assert OTHER not in json.dumps(row)
