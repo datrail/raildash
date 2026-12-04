@@ -6,3 +6,7 @@ fastapi==0.162.5
 uvicorn==0.54.0
 jsonschema==4.26.0
 pyyaml==6.0.4
+# fastapi's built-in telemetry calls opentelemetry's _logs.get_logger with
+# arguments 1.46.0 no longer takes, so every request answers 500 (DR-350).
+# Lift the pin once a fastapi release works with it.
+opentelemetry-api==1.45.3
