@@ -700,6 +700,51 @@ paths:
         '200': {description: Count of pruned ASPs}
         '403': {description: Missing or invalid X-RailDash-Token}
 
+  /api/capture-plan:
+    get:
+      operationId: getCapturePlan
+      summary: The imported capture plan, or null
+      description: |
+        Token-gated (DR-351). `{"plan": ...}`: the plan's version, content
+        hash, agent and entries, or `null` when none is imported.
+      parameters:
+        - {$ref: '#/components/parameters/RailDashToken'}
+      responses:
+        '200': {description: '`{"plan": {...}}` or `{"plan": null}`'}
+        '403': {description: Missing or invalid X-RailDash-Token}
+    post:
+      operationId: importCapturePlan
+      summary: Import the capture plan Rail Center serves the proxy
+      description: |
+        Token-gated (DR-351). The body is the plan document as Rail Center
+        serves it to the RailGuard proxy (schema 1.x), at most 4 MiB, and it
+        replaces any plan imported before. It is read as the proxy reads it:
+        a call one of its entries takes is keyed by that entry's context
+        keys, and a call the catch-all counts by its parameters' names. A
+        plan the proxy would refuse is refused whole and stores nothing.
+      parameters:
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '201': {description: The imported plan's summary}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '413': {description: Larger than 4 MiB}
+        '422': {description: Why the proxy would refuse this plan}
+    delete:
+      operationId: removeCapturePlan
+      summary: Remove the imported capture plan
+      description: Token-gated (DR-351). Calls are keyed by their parameters' names again.
+      parameters:
+        - {$ref: '#/components/parameters/RailDashToken'}
+      responses:
+        '200': {description: Removed}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: No capture plan is imported}
+
   /v1/evidence-bundles:
     post:
       operationId: ingestEvidenceBundle
