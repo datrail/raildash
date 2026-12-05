@@ -322,6 +322,17 @@ CREATE TABLE IF NOT EXISTS api_specs (
     index_json  TEXT NOT NULL
 );
 
+-- DR-351: the capture plan document the user imported, as Rail Center
+-- serves it to the proxy (`raildash.capture_plan`), one per install: a new
+-- import replaces it. A call one of its entries takes is keyed by that
+-- entry's context keys, for every agent.
+CREATE TABLE IF NOT EXISTS capture_plans (
+    plan_id     INTEGER PRIMARY KEY CHECK (plan_id = 1),
+    sha256      TEXT NOT NULL,
+    imported_at TEXT NOT NULL,
+    document    TEXT NOT NULL
+);
+
 -- DR-249 (DR-194 M3): what `railmon openshell` posts, keyed by the sandbox's
 -- name, which an ASP of an agent in it carries as `sandbox_name` (DR-247).
 -- Policy revisions as parse_policy reads them; the denials OpenShell's
@@ -1014,9 +1025,11 @@ class GuardrailCustody:
         # An entry the operator wrote for a parameter ingest's names don't
         # cover (a transfer's `from`) is keyed here, from the kept request.
         prefix = f"{host} {operation['method']} {operation['path']} "
-        # A name on the body list is keyed by ingest wherever the call carries it.
+        # A name ingest keyed is in `accounts` already. A name on the body
+        # list is not when a capture plan entry took the call, since that
+        # entry's context keys replace ingest's names (DR-351).
         listed = {name for name in (entry[len(prefix):] for entry in entries if entry.startswith(prefix))
-                  if name not in accounts and not session_binding.body_account_name(name)}
+                  if name not in accounts}
         if listed:
             exchange = g._exchange(interaction)  # noqa: SLF001
             request = exchange.get("request") if exchange is not None else None
@@ -1404,6 +1417,7 @@ class GuardrailCustody:
             created_at=self._receive_time(),
             openshell_policy=self._openshell_policy_locked(kind, value),
             specs=self._api_specs_locked(),
+            capture_plan=self._capture_plan_locked(),
         )
         result["data_actions_blocked"] = []
         if result["guardrail"] is not None:
@@ -2032,6 +2046,7 @@ class GuardrailCustody:
         specs = {host: spec for host, spec in specs.items() if api_specs.sessions_readable(spec)}
         if not specs:
             return 0
+        plan = self._capture_plan_locked()
         rewritten = 0
         secure = self._db.execute("PRAGMA secure_delete").fetchone()[0]
         self._db.execute("PRAGMA secure_delete=ON")
@@ -2049,7 +2064,7 @@ class GuardrailCustody:
                     if host not in specs:
                         continue
                     stored = dict(self._db.execute("SELECT * FROM interactions WHERE id = ?", (row_id,)).fetchone())
-                    bound = self._session_columns(stored, specs[host])
+                    bound = self._session_columns(stored, specs[host], plan)
                     rewritten += bound["raw"] != stored["raw"] or bound["path"] != stored["path"]
                     self._db.execute(
                         "UPDATE interactions SET session_key = ?, account_keys = ?, credential_seen = ?, raw = ?, "
@@ -2118,9 +2133,11 @@ class GuardrailCustody:
             print("raildash: the WAL still holds pages from before the session-header redaction; "
                   "SQLite's next checkpoint removes them", file=sys.stderr)
 
-    def _session_columns(self, row: Mapping[str, Any], spec: Mapping[str, Any] | None) -> dict[str, Any]:
+    def _session_columns(self, row: Mapping[str, Any], spec: Mapping[str, Any] | None,
+                         plan: capture_plan.Plan | None = None) -> dict[str, Any]:
         """DR-329: a row's `session_key`, `account_keys` (JSON text) and
-        `credential_seen`, read from its `raw` through the host's spec, and
+        `credential_seen`, read from its `raw` through the host's spec and
+        the imported capture plan (DR-351), and
         that `raw` and its `path` with the spec's declared `apiKey` headers
         and query values redacted. With
         no v3 spec, or a capture that can't be read, the keys are None and
@@ -2131,7 +2148,7 @@ class GuardrailCustody:
             return out
         exchange = g._exchange(row)  # noqa: SLF001
         request = exchange.get("request") if exchange is not None else None
-        keys = session_binding.request_keys(spec, request, self._session_hmac_key())
+        keys = session_binding.request_keys(spec, request, self._session_hmac_key(), plan)
         out.update(keys)
         if keys["account_keys"] is not None:
             out["account_keys"] = json.dumps(keys["account_keys"], sort_keys=True)
@@ -2177,6 +2194,62 @@ class GuardrailCustody:
             if not found:
                 raise KeyError(f"no API spec for {host}")
             return {"host": host, "removed": True}
+
+    # ------------------------------------------------- capture plan (DR-351)
+
+    def _capture_plan_locked(self) -> capture_plan.Plan | None:
+        """The imported capture plan, compiled, or None. Kept compiled until
+        another is imported or it is removed (ingest reads it per call)."""
+        row = self._db.execute("SELECT sha256, document FROM capture_plans WHERE plan_id = 1").fetchone()
+        stamp = row["sha256"] if row is not None else None
+        cached = self.__dict__.get("_capture_plan_cache")
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        plan = capture_plan.load({"document": row["document"]}) if row is not None else None
+        self.__dict__["_capture_plan_cache"] = (stamp, plan)
+        return plan
+
+    def capture_plan_view(self) -> dict[str, Any]:
+        """`{"plan": ...}`: the imported plan's summary and when it was
+        imported, or None."""
+        with self._lock:
+            row = self._db.execute("SELECT imported_at FROM capture_plans WHERE plan_id = 1").fetchone()
+            plan = self._capture_plan_locked()
+            if row is None or plan is None:
+                return {"plan": None}
+            return {"plan": {"imported_at": row["imported_at"], **plan.summary}}
+
+    def import_capture_plan(self, raw: bytes) -> dict[str, Any]:
+        """**Import a capture plan** (DR-351): the document Rail Center
+        serves the proxy at `GET /v1/capture-plan`, replacing any plan
+        imported before. Raises `CapturePlanError` for one the proxy would
+        refuse, and stores nothing then. Every stored request to a host
+        with a v3 spec is keyed again, so a proposal reads the plan's keys
+        (`_bind_stored_sessions_locked`)."""
+        plan = capture_plan.parse_plan(raw)
+        with self._write_transaction():
+            at = self._receive_time()
+            self._db.execute(
+                "INSERT INTO capture_plans (plan_id, sha256, imported_at, document) VALUES (1, ?, ?, ?) "
+                "ON CONFLICT(plan_id) DO UPDATE SET sha256 = excluded.sha256, imported_at = excluded.imported_at, "
+                "document = excluded.document",
+                (plan.summary["sha256"], at, raw.decode("utf-8")),
+            )
+            rewritten = self._bind_stored_sessions_locked(self._api_specs_locked())
+        if rewritten:
+            self._purge_wal_after_redaction()
+        return {"imported_at": at, **plan.summary}
+
+    def remove_capture_plan(self) -> dict[str, Any]:
+        """Remove the imported plan; calls are keyed by `ACCOUNT_NAMES`
+        again, stored requests too. KeyError when there is none."""
+        with self._write_transaction():
+            if not self._db.execute("DELETE FROM capture_plans WHERE plan_id = 1").rowcount:
+                raise KeyError("no capture plan imported")
+            rewritten = self._bind_stored_sessions_locked(self._api_specs_locked())
+        if rewritten:
+            self._purge_wal_after_redaction()
+        return {"removed": True}
 
     def import_openshell_policy(self, ref: str, raw: bytes) -> dict[str, Any]:
         """**Import OpenShell policy** (DR-248): store an uploaded policy as
@@ -2702,3 +2775,4 @@ from . import data_actions_store as das  # noqa: E402
 from . import openshell_policy as osp  # noqa: E402
 from . import api_specs  # noqa: E402
 from . import session_binding  # noqa: E402
+from . import capture_plan  # noqa: E402

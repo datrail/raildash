@@ -1771,8 +1771,9 @@ class Store(GuardrailCustody, DataActionsStore):
             # DR-329: keys from the host's spec, read before its declared
             # session headers are redacted in what is stored.
             specs = self._api_specs_locked()
+            plan = self._capture_plan_locked()
             for row in rows:
-                bound = self._session_columns(row, specs.get(_g.normalize_host(row.get("host")) or ""))
+                bound = self._session_columns(row, specs.get(_g.normalize_host(row.get("host")) or ""), plan)
                 row = {**row, **bound}
                 if authenticated and not replaced and row.get("interaction_id"):
                     replaced = (

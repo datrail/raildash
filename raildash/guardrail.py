@@ -2925,6 +2925,7 @@ def propose_guardrail(
     created_at: str,
     openshell_policy: Mapping[str, Any] | None = None,
     specs: Mapping[str, Mapping[str, Any]] | None = None,
+    capture_plan: Any = None,
 ) -> dict[str, Any]:
     """The §4.4 first guardrail from a locked baseline.
 
@@ -2970,8 +2971,11 @@ def propose_guardrail(
     session_schemes`) or whose calls carried a `session_key`:
     `account_parameters` lists every parameter and listed request body
     field of their operations that names an account
-    (`session_binding.account_entries`), for the user to
-    prune, and `session_calls_per_minute` is three times the most calls
+    (`session_binding.account_entries`), for the user to prune; for an
+    operation a window call to it was taken by an entry of the imported
+    `capture_plan` (DR-351), that entry's context keys instead
+    (`capture_plan.account_keys_of`); and `session_calls_per_minute` is
+    three times the most calls
     one session made in any 60 s (`peak_session_calls`), at least 30.
     Either makes the version a v7; with no such host neither is written.
     A call made without its credential is a would-be violation.
@@ -3126,7 +3130,7 @@ def propose_guardrail(
                 "seeded_from_declared": {"hosts": declared_hosts, "mcp_servers": declared_servers},
                 # DR-327: from the busiest minute of model calls the window saw.
                 MODEL_RATE_MEMBER: seeded_model_rate(peak_model_calls(requests)),
-                **_seeded_session_binding(requests, specs),
+                **_seeded_session_binding(requests, specs, capture_plan),
                 # DR-344: when an imported spec leaves a privilege flag
                 # writable; what the window set shows as would-be rows.
                 **_seeded_privilege(specs),
@@ -3314,13 +3318,17 @@ def _refuse_wildcard_host(item: str) -> None:
 
 def _seeded_session_binding(
     requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None,
+    plan: Any = None,
 ) -> dict[str, Any]:
     """`propose_guardrail`'s v7 members (DR-329), `{}` when no host the
-    window called gives sessions."""
-    from . import api_specs, session_binding
+    window called gives sessions. An operation a window call to it was
+    taken by a capture plan entry (DR-351) is seeded with that entry's
+    context keys, not the names `account_entries` reads."""
+    from . import api_specs, capture_plan, session_binding
 
     called: dict[str, list[tuple[Mapping[str, Any], str]]] = {}
     sessions: set[str] = set()
+    planned: dict[str, set[str]] = {}
     for request in requests:
         host = normalize_host(request.get("host"))
         spec = (specs or {}).get(host or "")
@@ -3332,14 +3340,24 @@ def _seeded_session_binding(
         path = request.get("path")
         operation = session_binding.match_operation(spec, request.get("method"), path)
         if operation is not None and isinstance(path, str):
-            calls.append((operation, path))
+            exchange = _exchange(request) if plan is not None else None
+            sent = exchange.get("request") if exchange is not None else None
+            names = capture_plan.plan_entry_keys(
+                plan, _split_host_path(sent)[0], sent.get("method"), _split_host_path(sent)[1], sent.get("body"),
+            ) if isinstance(sent, dict) else None
+            if names is None:
+                calls.append((operation, path))
+            else:
+                prefix = _operation_entry(host, operation)
+                planned.setdefault(prefix, set()).update(names)
     hosts = sorted(host for host in called if host in sessions or session_binding.session_schemes((specs or {})[host]))
     if not hosts:
         return {}
     entries = [
         entry for host in hosts for entry in session_binding.account_entries(host, (specs or {})[host], called[host])
-        if allowed_operation_problems(entry, ACCOUNT_MEMBER) == []
-    ]
+        if entry.rsplit(" ", 1)[0] not in planned
+    ] + [f"{prefix} {name}" for prefix, names in planned.items() if prefix.split(" ", 1)[0] in hosts for name in names]
+    entries = sorted({entry for entry in entries if allowed_operation_problems(entry, ACCOUNT_MEMBER) == []})
     seeded: dict[str, Any] = {SESSION_RATE_MEMBER: seeded_model_rate(peak_session_calls(requests))}
     if entries:
         seeded[ACCOUNT_MEMBER] = sorted(entries)[:_V7_OUT_OF_SPEC[ACCOUNT_MEMBER]["maxItems"]]

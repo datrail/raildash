@@ -13,10 +13,12 @@ through the host's imported API spec (`raildash.api_specs`, index v3):
   segment before it (`/profiles/{pid}`, a trailing `s` dropped), is one of
   `ACCOUNT_NAMES`, and each top-level field of a JSON object request body
   that the operation's schema lists and whose name is one of
-  `BODY_ACCOUNT_NAMES`;
-  the guardrail check adds the parameters an operator lists under
-  `account_parameters` for the call's operation, whatever their names
-  (`account_values`' `listed`);
+  `BODY_ACCOUNT_NAMES`; or, for a call an entry of the imported capture
+  plan takes (DR-351, `raildash.capture_plan`), `{context key: key}` for
+  that entry's context keys instead, the names only a fallback for a call
+  the plan's catch-all counts; the guardrail check adds the parameters an
+  operator lists under `account_parameters` for the call's operation,
+  whatever their names (`account_values`' `listed`);
 - `credential_seen`: for a call to an operation the spec secures only with
   `apiKey` credentials RailDash can see (`operation_credentials`), whether
   it carried one (1) or none (0); None for any other call.
@@ -44,8 +46,7 @@ from pathlib import Path
 from typing import AbstractSet, Any, Mapping
 from urllib.parse import parse_qsl
 
-from . import api_specs
-from . import body_kinds
+from . import api_specs, body_kinds, capture_plan
 from .ingest import CREDENTIAL_HEADERS, REDACTED, TARGET_KEYS, _copy_json_tree, _header, _split_host_path, redact_query
 
 KEY_BYTES = 32
@@ -298,11 +299,14 @@ def listed_account_keys(index: Mapping[str, Any], operation: Mapping[str, Any], 
             if name in listed and value.strip() not in _REDACTED_VALUES}
 
 
-def request_keys(index: Mapping[str, Any] | None, request: Any, key: bytes) -> dict[str, Any]:
+def request_keys(index: Mapping[str, Any] | None, request: Any, key: bytes,
+                 plan: capture_plan.Plan | None = None) -> dict[str, Any]:
     """`session_key`, `account_keys` (`{parameter: key}`, None when there
     are none) and `credential_seen` (1, 0 or None) of one captured
     request to the host whose index this is; all None with no v3 index or
-    no readable request. A redacted value gives no session."""
+    no readable request. A redacted value gives no session. A call an
+    entry of `plan` takes is keyed by that entry's context keys
+    (`capture_plan.call_keys`), any other by `account_values`."""
     keys: dict[str, Any] = {"session_key": None, "account_keys": None, "credential_seen": None}
     if not index or not api_specs.sessions_readable(index) or not isinstance(request, Mapping):
         return keys
@@ -321,7 +325,11 @@ def request_keys(index: Mapping[str, Any] | None, request: Any, key: bytes) -> d
     operation = match_operation(index, request.get("method"), path) if isinstance(path, str) else None
     if operation is None:
         return keys
-    accounts = account_values(index, operation, path, request)
+    host = _split_host_path(dict(request))[0]
+    accounts = capture_plan.call_keys(plan, host, request.get("method"), path, request.get("body"))
+    if accounts is None:
+        accounts = account_values(index, operation, path, request)
+    accounts = dict(list(accounts.items())[:MAX_ACCOUNT_KEYS])
     if accounts:
         keys["account_keys"] = {name: keyed(key, "account", value) for name, value in accounts.items()}
     credentials = operation_credentials(index, operation)
