@@ -501,7 +501,9 @@ follow:
   parameter, "GET /v1/profiles/{ref} reached a second account in one session
   (ref)". The proposal lists every such parameter and body field of the
   operations of the hosts the agent called whose spec gives sessions; remove any that isn't an
-  account (an order number, say) with **Edit** before adopting. **Allow
+  account (an order number, say) with **Edit** before adopting, and add
+  one RailDash's names miss (a transfer's `from`, the account it debits;
+  a parameter, or a body field the operation's schema lists). **Allow
   this** takes the entry off, so that operation may reach more than one
   account.
 - *Calls a minute per session*: more calls by one session in any 60

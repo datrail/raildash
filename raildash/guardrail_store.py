@@ -991,7 +991,9 @@ class GuardrailCustody:
         """DR-329, rule 1: under a version with `out_of_spec_calls.
         account_parameters`, a call that carries a `session_key` and names an
         account in a listed parameter of its operation (`account_keys`,
-        written at ingest) is checked per session and parameter name, across
+        written at ingest, plus a listed parameter whose name ingest doesn't
+        key, keyed here from the kept request) is checked per session and
+        parameter name, across
         operations: the first value judged is the session's own, kept by its
         key; a later call with another value is a `second_account` row for
         its operation and parameter. The first value stays the session's
@@ -1003,10 +1005,25 @@ class GuardrailCustody:
         except (TypeError, ValueError):
             accounts = None
         host = g.normalize_host(interaction.get("host"))
-        if not entries or not session or not isinstance(accounts, dict) or not accounts or spec is None or host is None:
+        if not entries or not session or spec is None or host is None:
             return []
         operation = session_binding.match_operation(spec, interaction.get("method"), interaction.get("path"))
         if operation is None:
+            return []
+        accounts = dict(accounts) if isinstance(accounts, dict) else {}
+        # An entry the operator wrote for a parameter ingest's names don't
+        # cover (a transfer's `from`) is keyed here, from the kept request.
+        prefix = f"{host} {operation['method']} {operation['path']} "
+        # A name on the body list is keyed by ingest wherever the call carries it.
+        listed = {name for name in (entry[len(prefix):] for entry in entries if entry.startswith(prefix))
+                  if name not in accounts and not session_binding.body_account_name(name)}
+        if listed:
+            exchange = g._exchange(interaction)  # noqa: SLF001
+            request = exchange.get("request") if exchange is not None else None
+            for parameter, account in session_binding.listed_account_keys(
+                    spec, operation, request, frozenset(listed), self._session_hmac_key()).items():
+                accounts.setdefault(parameter, account)
+        if not accounts:
             return []
         self._db.execute(
             "DELETE FROM guardrail_session_accounts WHERE identity_kind = ? AND identity_value = ? AND last_at < ?",
