@@ -11,7 +11,9 @@ through the host's imported API spec (`raildash.api_specs`, index v3):
 - `account_keys`: `{parameter: key}` for each path template parameter, or
   query parameter of the call itself, whose name, or the collection
   segment before it (`/profiles/{pid}`, a trailing `s` dropped), is one of
-  `ACCOUNT_NAMES`;
+  `ACCOUNT_NAMES`, and each top-level field of a JSON object request body
+  that the operation's schema lists and whose name is one of
+  `BODY_ACCOUNT_NAMES`;
 - `credential_seen`: for a call to an operation the spec secures only with
   `apiKey` credentials RailDash can see (`operation_credentials`), whether
   it carried one (1) or none (0); None for any other call.
@@ -40,6 +42,7 @@ from typing import Any, Mapping
 from urllib.parse import parse_qsl
 
 from . import api_specs
+from . import body_kinds
 from .ingest import CREDENTIAL_HEADERS, REDACTED, TARGET_KEYS, _copy_json_tree, _header, _split_host_path, redact_query
 
 KEY_BYTES = 32
@@ -51,6 +54,13 @@ MCP_SESSION_HEADER = "mcp-session-id"
 ACCOUNT_NAMES = frozenset({
     "ref", "id", "user", "user_id", "account", "account_id", "customer", "customer_id", "profile",
     "contact", "email", "phone", "username",
+})
+# The names by which a request body field names an account. Narrower than
+# `ACCOUNT_NAMES`: a body sets values, and a field that sets an email, a
+# phone, a username or a record's own `id` is a value written, not the
+# account the call is about.
+BODY_ACCOUNT_NAMES = frozenset({
+    "ref", "user", "user_id", "account", "account_id", "customer", "customer_id",
 })
 # At most this many account keys are kept per call.
 MAX_ACCOUNT_KEYS = 16
@@ -195,6 +205,36 @@ def account_name(name: str, collection: str | None = None) -> bool:
     return word in ACCOUNT_NAMES or (word.endswith("s") and word[:-1] in ACCOUNT_NAMES)
 
 
+def body_account_name(name: str) -> bool:
+    """Whether a request body field names an account (`BODY_ACCOUNT_NAMES`)."""
+    return _snake(name) in BODY_ACCOUNT_NAMES
+
+
+def _body_account_values(operation: Mapping[str, Any], request: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """`(field, value)` for each top-level field of the request's JSON
+    object body that the operation's schema lists for its media type
+    (`api_specs.body_fields`) and that names an account, with a string or
+    integer value, in the body's order. A body that isn't one whole JSON
+    object, or an operation whose schema doesn't list its fields, gives
+    none."""
+    if not body_kinds.request_carries_body(request):
+        return []
+    record = api_specs.body_fields(operation, body_kinds.media_types(request.get("headers")))
+    if record is None:
+        return []
+    body, parsed, _ = body_kinds._json_value(request.get("body"))  # noqa: SLF001
+    if not parsed or not isinstance(body, dict):
+        return []
+    listed = set(record.get("listed") or ())
+    found = []
+    for name, value in body.items():
+        if name not in listed or not body_account_name(name) or isinstance(value, bool):
+            continue
+        if isinstance(value, int) or (isinstance(value, str) and value.strip()):
+            found.append((name, str(value)))
+    return found
+
+
 def match_operation(index: Mapping[str, Any], method: Any, path: Any) -> dict[str, Any] | None:
     """The operation a call names, a `HEAD` read as its `GET` (as DR-326's
     check reads it)."""
@@ -205,17 +245,30 @@ def match_operation(index: Mapping[str, Any], method: Any, path: Any) -> dict[st
     return operation
 
 
-def account_values(index: Mapping[str, Any], operation: Mapping[str, Any], path: Any) -> dict[str, str]:
+def account_values(index: Mapping[str, Any], operation: Mapping[str, Any], path: Any,
+                   request: Mapping[str, Any] | None = None) -> dict[str, str]:
     """`{parameter: value}` for the parameters of a call to `operation`
-    that name an account: its path template's (by name or collection),
-    then its query's (by name), a path parameter winning over a query one
-    of the same name, at most `MAX_ACCOUNT_KEYS`."""
+    that name an account, an earlier one winning over a later one of the
+    same name, at most `MAX_ACCOUNT_KEYS`: its path template's (by name or
+    collection), then the query parameters the operation declares, then,
+    given the request, its JSON body's (`_body_account_values`), then the
+    query parameters the call adds on its own (by name). What the spec
+    declares comes first, so a query parameter a caller adds can neither
+    stand in for a body field of the same name nor crowd it out."""
     found: dict[str, str] = {}
     for name, value, collection in api_specs.path_values(index, operation, path):
         if value and account_name(name, collection):
             found.setdefault(name, value)
-    for name, value in _query(path):
-        if value and account_name(name):
+    declared = set((operation.get("parameters") or {}).get("query") or ())
+    query = [(name, value) for name, value in _query(path) if value and account_name(name)]
+    for name, value in query:
+        if name in declared:
+            found.setdefault(name, value)
+    if request is not None:
+        for name, value in _body_account_values(operation, request):
+            found.setdefault(name, value)
+    for name, value in query:
+        if name not in declared:
             found.setdefault(name, value)
     return dict(list(found.items())[:MAX_ACCOUNT_KEYS])
 
@@ -243,7 +296,7 @@ def request_keys(index: Mapping[str, Any] | None, request: Any, key: bytes) -> d
     operation = match_operation(index, request.get("method"), path) if isinstance(path, str) else None
     if operation is None:
         return keys
-    accounts = account_values(index, operation, path)
+    accounts = account_values(index, operation, path, request)
     if accounts:
         keys["account_keys"] = {name: keyed(key, "account", value) for name, value in accounts.items()}
     credentials = operation_credentials(index, operation)
@@ -258,8 +311,9 @@ def account_entries(host: str, index: Mapping[str, Any], requests_paths: list[tu
     """The `account_parameters` entries the proposal seeds for one host
     (`<host> <METHOD> <path template> <parameter>`): each operation's path
     template parameters and declared query parameters that name an
-    account, and each account-named query parameter the window's calls
-    (`(operation, path)` pairs) gave."""
+    account, the request body fields its JSON schemas list that name one
+    (`body_account_name`), and each account-named query parameter the
+    window's calls (`(operation, path)` pairs) gave."""
     found: set[str] = set()
     for operation in index.get("operations") or ():
         template = str(operation.get("path"))
@@ -272,6 +326,10 @@ def account_entries(host: str, index: Mapping[str, Any], requests_paths: list[tu
         for name in (operation.get("parameters") or {}).get("query") or ():
             if account_name(name):
                 found.add(f"{host} {operation.get('method')} {template} {name}")
+        for record in (operation.get("fields") or {}).values():
+            for name in (record.get("listed") or ()) if isinstance(record, Mapping) else ():
+                if body_account_name(str(name)):
+                    found.add(f"{host} {operation.get('method')} {template} {name}")
     for operation, path in requests_paths:
         for name, value in _query(path):
             if value and account_name(name):

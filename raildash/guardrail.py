@@ -2968,8 +2968,9 @@ def propose_guardrail(
     Session binding (DR-329) is seeded for the hosts the window called
     whose imported spec (v3) gives sessions (`session_binding.
     session_schemes`) or whose calls carried a `session_key`:
-    `account_parameters` lists every parameter of their operations that
-    names an account (`session_binding.account_entries`), for the user to
+    `account_parameters` lists every parameter and listed request body
+    field of their operations that names an account
+    (`session_binding.account_entries`), for the user to
     prune, and `session_calls_per_minute` is three times the most calls
     one session made in any 60 s (`peak_session_calls`), at least 30.
     Either makes the version a v7; with no such host neither is written.

@@ -57,16 +57,20 @@ def at(when: datetime) -> str:
 
 
 def call(method: str, path: str, *, session: str | None = None, headers: dict | None = None,
-         when: datetime | None = None, host: str = SUPPORT) -> dict:
-    """One captured call to the support service, as ingest normalizes it."""
+         when: datetime | None = None, host: str = SUPPORT, body: object = None) -> dict:
+    """One captured call to the support service, as ingest normalizes it;
+    a `body` is sent as JSON."""
     item = copy.deepcopy(capture()[0])
     kept = {k: v for k, v in item["request"]["headers"].items()
             if k not in ("host", "content-length", "content-type")}
     kept["host"] = host
     if session is not None:
         kept["X-Session"] = session
+    if body is not None:
+        kept["content-type"] = "application/json"
     kept.update(headers or {})
-    item["request"] = {"method": method, "path": path, "headers": kept, "body": None}
+    item["request"] = {"method": method, "path": path, "headers": kept,
+                       "body": None if body is None else json.dumps(body)}
     item["timestamp"] = at(when or datetime.now(timezone.utc))
     row = normalise(item)
     row["timestamp_ns"] = int(datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp() * 1e9)
@@ -395,16 +399,16 @@ def test_the_upgrade_binds_and_redacts_stored_rows_once(tmp_path):
         db.close()
 
 
-def adopted(store, **members) -> str:  # noqa: F811
+def adopted(store, spec_raw: bytes = SPEC_RAW, **members) -> str:  # noqa: F811
     """A guardrail with the support service allowed and `members` set,
-    active since an hour ago, the spec imported."""
+    active since an hour ago, the spec (`spec_raw`) imported."""
     alignment, ref = baseline(store)
     live(store)
     rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
     rules["out_of_spec_calls"]["allowed_hosts"] = sorted({*rules["out_of_spec_calls"]["allowed_hosts"], SUPPORT})
     rules["out_of_spec_calls"].update(members)
     store.adopt_guardrail(alignment["alignment_version_id"], rules)
-    store.import_api_spec(SUPPORT, SPEC_RAW)
+    store.import_api_spec(SUPPORT, spec_raw)
     store._db.execute("UPDATE guardrail_bindings SET activated_at = ?",  # noqa: SLF001
                       (at(datetime.now(timezone.utc) - timedelta(hours=1)),))
     store._db.commit()  # noqa: SLF001
@@ -626,3 +630,90 @@ def test_a_declared_query_key_is_redacted_in_raw_event_request_lines(store):  # 
         assert event["path"] == f"/v1/orders?session={REDACTED}&a=1"
         assert f"GET /v1/orders?profile=amber-fox&session={REDACTED} HTTP/1.1" in event["data"]
         assert f"POST https://{SUPPORT}/v1/x?session={REDACTED} HTTP/1.1" in event["data"]
+
+
+# ------------------------------------------------- accounts in the body
+
+# The stand-in with an operation that names its account only in the body:
+# a note filed for a customer, as an RPC-style API addresses one.
+NOTES_SPEC = copy.deepcopy(SUPPORT_SPEC)
+NOTES_SPEC["paths"]["/v1/notes"] = {"post": {
+    "operationId": "addNote", "security": SESSION,
+    "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {
+        "customerId": {"type": "string"}, "email": {"type": "string"}, "id": {"type": "string"},
+        "text": {"type": "string"}}}}}},
+}}
+NOTES_RAW = json.dumps(NOTES_SPEC).encode()
+NOTES_ENTRY = f"{SUPPORT} POST /v1/notes customerId"
+
+
+@pytest.fixture(scope="module")
+def notes_spec() -> dict:
+    return a.parse_spec(NOTES_RAW)
+
+
+@pytest.mark.parametrize("name, account", [
+    ("customerId", True), ("account_id", True), ("ref", True), ("user", True),
+    ("email", False), ("phone", False), ("username", False), ("id", False), ("text", False),
+])
+def test_which_body_fields_name_an_account(name, account):
+    assert sb.body_account_name(name) is account
+
+
+def test_a_body_field_the_schema_lists_is_keyed(notes_spec):
+    found = keys_of(notes_spec, call("POST", "/v1/notes", session="s-alice",
+                                     body={"customerId": OWN, "email": "a@b.example", "id": "n-1", "text": "hi"}))
+    assert found["account_keys"] == {"customerId": sb.keyed(KEY, "account", OWN)}
+    assert OWN not in json.dumps(found)
+    # An integer id is keyed as its text; an empty, boolean or object value isn't.
+    assert keys_of(notes_spec, call("POST", "/v1/notes", session="s", body={"customerId": 1001}))[
+        "account_keys"] == {"customerId": sb.keyed(KEY, "account", "1001")}
+    for value in ("", " ", True, {"id": OWN}, None):
+        assert keys_of(notes_spec, call("POST", "/v1/notes", session="s", body={"customerId": value}))[
+            "account_keys"] is None
+    # A field the schema doesn't list, a body that isn't a JSON object, and
+    # an operation with no body schema give no key.
+    assert keys_of(notes_spec, call("POST", "/v1/notes", session="s", body={"account_id": OWN}))[
+        "account_keys"] is None
+    assert keys_of(notes_spec, call("POST", "/v1/notes", session="s", body=[{"customerId": OWN}]))[
+        "account_keys"] is None
+    assert keys_of(notes_spec, call("PATCH", f"/v1/profiles/{OWN}", session="s", body={"customerId": OTHER}))[
+        "account_keys"] == {"ref": sb.keyed(KEY, "account", OWN)}
+    # A query parameter the call adds neither stands in for the body's
+    # field of the same name nor crowds it out past the cap.
+    shadow = keys_of(notes_spec, call("POST", f"/v1/notes?customerId={OWN}", session="s",
+                                      body={"customerId": OTHER}))
+    assert shadow["account_keys"] == {"customerId": sb.keyed(KEY, "account", OTHER)}
+    crowd = "&".join(f"{name}=x" for name in ("user", "User", "USER", "userId", "UserId", "user-id", "account",
+                                                 "Account", "accountId", "customer", "Customer", "email",
+                                                 "Email", "phone", "Phone", "contact", "Contact", "ref"))
+    crowded = keys_of(notes_spec, call("POST", f"/v1/notes?{crowd}", session="s", body={"customerId": OTHER}))
+    assert crowded["account_keys"]["customerId"] == sb.keyed(KEY, "account", OTHER)
+    assert len(crowded["account_keys"]) == sb.MAX_ACCOUNT_KEYS
+
+
+def test_the_proposal_seeds_a_body_field_that_names_an_account(store, notes_spec):  # noqa: F811
+    alignment, bundle = _lock(store, v1_bundle(**DECLARED))
+    requests = [keyed_row(notes_spec, call("POST", "/v1/notes", session="s1", body={"customerId": OWN},
+                                           when=START + timedelta(seconds=i))) for i in range(3)]
+    proposal = g.propose_guardrail(alignment, bundle, requests, guardrail_version_id="grd-1", version="g1",
+                                   created_at="2026-09-24T00:02:00Z", specs={SUPPORT: notes_spec})
+    entries = proposal["guardrail"]["rules"]["out_of_spec_calls"][g.ACCOUNT_MEMBER]
+    assert NOTES_ENTRY in entries
+    assert not any(entry.startswith(f"{SUPPORT} POST /v1/notes ") and entry != NOTES_ENTRY for entry in entries)
+    assert g.guardrail_problems(proposal["guardrail"]) == []
+
+
+def test_a_session_that_names_a_second_account_in_a_body_is_a_row(store):  # noqa: F811
+    ref = adopted(store, NOTES_RAW, **{g.ACCOUNT_MEMBER: [ENTRY, NOTES_ENTRY]})
+    # Benign: each session files notes for its own customer.
+    for n, (session, own) in enumerate((("s-alice", OWN), ("s-bob", OTHER)) * 3):
+        send(store, call("POST", "/v1/notes", session=session, body={"customerId": own, "text": f"note {n}"},
+                         when=START + timedelta(seconds=n)))
+    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
+    # Alice's session files a note on Bob's account: the id is only in the body.
+    send(store, call("POST", "/v1/notes", session="s-alice", body={"customerId": OTHER, "text": "x"},
+                     when=START + timedelta(seconds=30)))
+    [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
+    assert row["item"] == f"{NOTES_ENTRY} (second account)" and row["counts"] and row["allowable"]
+    assert row["detail"]["parameter"] == "customerId" and OTHER not in json.dumps(row)
