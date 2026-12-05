@@ -241,16 +241,17 @@ def test_importing_a_plan_keys_stored_calls_and_removing_it_falls_back(store):
         store.remove_capture_plan()
 
 
-def adopted(store) -> str:
-    """A guardrail with the support service allowed and the transfer's
-    `from` listed, active since an hour ago, the spec and plan imported."""
+def adopted(store, entries: tuple[str, ...] = (ENTRY,), spec_raw: bytes = SPEC_RAW) -> str:
+    """A guardrail with the support service allowed and `entries` (the
+    transfer's `from`) listed, active since an hour ago, the spec and plan
+    imported."""
     alignment, ref = baseline(store)
     live(store)
     rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
     rules["out_of_spec_calls"]["allowed_hosts"] = sorted({*rules["out_of_spec_calls"]["allowed_hosts"], SUPPORT})
-    rules["out_of_spec_calls"][g.ACCOUNT_MEMBER] = [ENTRY]
+    rules["out_of_spec_calls"][g.ACCOUNT_MEMBER] = list(entries)
     store.adopt_guardrail(alignment["alignment_version_id"], rules)
-    store.import_api_spec(SUPPORT, SPEC_RAW)
+    store.import_api_spec(SUPPORT, spec_raw)
     store.import_capture_plan(PLAN_RAW)
     store._db.execute("UPDATE guardrail_bindings SET activated_at = ?",  # noqa: SLF001
                       (at(datetime.now(timezone.utc) - timedelta(hours=1)),))
@@ -274,6 +275,27 @@ def test_a_session_paying_from_a_second_account_is_a_row_paying_anyone_is_not(st
     [row] = second_accounts(store, ref).values()
     assert row["item"] == f"{ENTRY} (second account)" and row["detail"]["parameter"] == "from"
     assert BOB not in json.dumps(row)
+
+
+def test_a_listed_body_name_is_checked_on_a_call_the_plan_takes(store):
+    """The plan keys a transfer by `from` alone, so ingest never keys its
+    `customer_id`; an entry for it is keyed by the check, as one for a
+    name of any other kind is (DR-329)."""
+    spec = copy.deepcopy(TRANSFER_SPEC)
+    body = spec["paths"]["/v1/transfers"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    body["properties"]["customer_id"] = {"type": "string"}
+    listed = f"{SUPPORT} POST /v1/transfers customer_id"
+    ref = adopted(store, (ENTRY, listed), json.dumps(spec).encode())
+
+    def pay(customer: str, n: int) -> dict:
+        return call("POST", "/v1/transfers", {"from": ALICE, "to": BOB, "amount": 5, "customer_id": customer},
+                    when=START + timedelta(seconds=n))
+
+    send(store, pay("cust-alice", 0), pay("cust-alice", 1))
+    assert second_accounts(store, ref) == {}
+    send(store, pay("cust-bob", 2))
+    [row] = second_accounts(store, ref).values()
+    assert row["item"] == f"{listed} (second account)" and row["detail"]["parameter"] == "customer_id"
 
 
 def test_the_proposal_seeds_the_plan_keys_for_the_operations_it_takes(guardrail_store, spec):

@@ -1025,9 +1025,11 @@ class GuardrailCustody:
         # An entry the operator wrote for a parameter ingest's names don't
         # cover (a transfer's `from`) is keyed here, from the kept request.
         prefix = f"{host} {operation['method']} {operation['path']} "
-        # A name on the body list is keyed by ingest wherever the call carries it.
+        # A name ingest keyed is in `accounts` already. A name on the body
+        # list is not when a capture plan entry took the call, since that
+        # entry's context keys replace ingest's names (DR-351).
         listed = {name for name in (entry[len(prefix):] for entry in entries if entry.startswith(prefix))
-                  if name not in accounts and not session_binding.body_account_name(name)}
+                  if name not in accounts}
         if listed:
             exchange = g._exchange(interaction)  # noqa: SLF001
             request = exchange.get("request") if exchange is not None else None
