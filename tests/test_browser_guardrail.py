@@ -984,6 +984,63 @@ def test_narrow_uploads_moves_a_host_only_sent_queries(tmp_path):
             process.wait(timeout=5)
 
 
+def test_a_capture_plan_is_imported_shown_and_removed(tmp_path):
+    """DR-351: **Import a capture plan** takes the document Rail Center
+    serves the proxy; the panel shows its version and entries, refuses one
+    the proxy would refuse with why, and Remove drops it."""
+    from test_capture_plan import PLAN_RAW
+
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    asp_id = store.load_asp(json.dumps(asp(listeners=[DEMO_LISTENER])).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    store.adopt_guardrail(alignment["alignment_version_id"])
+    store.close()
+    plan_file = tmp_path / "capture-plan.json"
+    plan_file.write_bytes(PLAN_RAW)
+    bad_file = tmp_path / "newer.json"
+    bad_file.write_text('{"schema_version": "2.0"}')
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            section = page.locator("#guardrail-body .guardrail-capture-plan")
+            expect(section).to_contain_text("Capture plan", timeout=TIMEOUT)
+            with page.expect_file_chooser() as chooser:
+                section.get_by_role("button", name="Import a capture plan").click()
+            chooser.value.set_files(str(bad_file))
+            expect(section).to_contain_text("Not imported: schema_version 2.0", timeout=TIMEOUT)
+            with page.expect_file_chooser() as chooser:
+                section.get_by_role("button", name="Import a capture plan").click()
+            chooser.value.set_files(str(plan_file))
+            expect(section).to_contain_text("plan 3 · 1 entries, 1 with account keys", timeout=TIMEOUT)
+            if os.environ.get("RAILDASH_SHOT_DIR"):
+                section.screenshot(path=os.path.join(os.environ["RAILDASH_SHOT_DIR"], "capture-plan.png"))
+            section.get_by_role("button", name="Remove").click()
+            expect(section.get_by_role("button", name="Import a capture plan")).to_be_visible(timeout=TIMEOUT)
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
 def test_an_api_spec_is_imported_for_a_host_and_listed(tmp_path):
     """REST uploads M3: **Import an API spec** takes a host and a file; the
     panel lists the spec with how many operations take files or content,

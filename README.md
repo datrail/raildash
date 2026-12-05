@@ -336,6 +336,9 @@ token, including both reads:
 | `GET /api/api-specs` | The imported API specs, one per host: title, version, operations, and how many take files or content |
 | `POST /api/api-specs?host=...` (the spec file) | Import an API spec: an OpenAPI 3.x file (JSON or YAML) for one host, replacing any it had; 422 says what was wrong with a bad host or a file that isn't a spec |
 | `DELETE /api/api-specs/{host}` | Remove a host's spec; 404 when it has none |
+| `GET /api/capture-plan` | `{"plan": ...}`: the imported capture plan's version, content hash, agent and entries, or `null` |
+| `POST /api/capture-plan` (the plan document) | Import a capture plan as Rail Center serves it to the proxy (schema 1.x), replacing any imported before; 422 says why for one the proxy would refuse |
+| `DELETE /api/capture-plan` | Remove the capture plan; 404 when there is none |
 | `GET /api/data-actions/tool?name=...` | One tool's classification (actions, reasons) and the schemas behind it, for the panel's **Why** |
 | `POST /api/guardrails/{agent_ref}/egress-containment` `{}` or `{"require": "allow_list_enforced"}` | Require containment: a new version that requires the agent's egress be contained; `starts_violated` says whether the newest ASP already fails it |
 | `POST /v1/openshell/sandboxes/{sandbox}/policy` (`policy get --full -o json`) | `railmon openshell`: a sandbox's policy revision, read as an import is, shown for every agent whose ASP names that sandbox |
@@ -516,6 +519,14 @@ follow:
   "GET /v1/profiles/{ref} was called without header X-Session, which its
   spec requires". **Allow this** lists the operation in
   `out_of_spec_calls.credential_optional`.
+
+With a capture plan imported (the document Rail Center serves the proxy,
+**Import a capture plan** in the Guardrail panel), a call one of its entries
+takes is tied to the accounts that entry's context keys name instead (a body
+field, a query parameter or a path segment; a key on the host, the method or
+the MCP tool names the call, not an account), read as datrail/railguard's
+proxy reads the plan, and the proposal lists those keys for its operation.
+The names above apply only to a call the plan's catch-all counts.
 
 A version with one of the three members is contract v7; each is written
 only when used, and a guardrail adopted earlier checks only the third. A

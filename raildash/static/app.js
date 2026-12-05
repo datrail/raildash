@@ -1721,6 +1721,63 @@ function renderApiSpecs(specs, refresh) {
   return section;
 }
 
+// DR-351: the capture plan Rail Center serves the proxy, imported as it is.
+// A call one of its entries takes is keyed by that entry's context keys; the
+// parameter names are only the fallback for a call no entry takes.
+function renderCapturePlan(plan, refresh) {
+  const section = el("section", "guardrail-capture-plan");
+  section.dataset.agentRef = "capture-plan";
+  section.append(el("h4", null, "Capture plan"));
+  section.append(el("p", "muted",
+    "Import the capture plan Rail Center serves the proxy (GET /v1/capture-plan), and a call one of its " +
+    "entries takes is tied to the accounts that entry's context keys name, the same keys the proxy " +
+    "groups it by. Any other call is read by its parameters' names. Applies to every agent; one plan at a time."));
+  if (plan) {
+    const line = el("p");
+    line.append(el("code", null, `plan ${plan.plan_version}`));
+    line.append(el("span", "muted", ` · ${fmtInt(plan.entries || 0)} entries, ` +
+      `${fmtInt(plan.keyed_entries || 0)} with account keys` +
+      (plan.entries_refused ? `, ${fmtInt(plan.entries_refused)} RailDash can't evaluate` : "") +
+      ` · imported ${fmtDateTime(plan.imported_at)}`));
+    line.append(guardrailButton("Remove", async () => {
+      await tokenFetch(apiUrl("/api/capture-plan"), { method: "DELETE" });
+      refresh();
+    }, { quiet: true, key: "capture-plan-remove" }));
+    section.append(line);
+  }
+  const form = el("div", "guardrail-action");
+  const input = el("input");
+  input.type = "file";
+  input.accept = ".json,application/json";
+  input.hidden = true;
+  const button = el("button", "btn btn-quiet", plan ? "Replace the capture plan" : "Import a capture plan");
+  button.type = "button";
+  button.dataset.key = "capture-plan-import";
+  const status = el("span", "asp-status-msg");
+  status.setAttribute("aria-live", "polite");
+  button.addEventListener("click", () => input.click());
+  input.addEventListener("change", async () => {
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return;
+    guardrailBusy += 1;
+    setInlineStatus(status, `Importing ${file.name}…`);
+    try {
+      const result = await postRawBody("/api/capture-plan", await file.arrayBuffer());
+      setInlineStatus(status, `Imported plan ${result.plan_version}: ${fmtInt(result.entries)} entries, ` +
+        `${fmtInt(result.keyed_entries)} with account keys.`, "ok");
+      refresh();
+    } catch (error) {
+      setInlineStatus(status, `Not imported: ${error.message}`, "err");
+    } finally {
+      guardrailBusy -= 1;
+    }
+  });
+  form.append(input, button, status);
+  section.append(form);
+  return section;
+}
+
 // The import: the file `openshell sandbox get <name> --policy-only` prints,
 // sent as it is. A file that isn't a policy is refused with what was wrong,
 // and the policy already held stays.
@@ -2548,10 +2605,12 @@ async function loadGuardrails(focusKey = null) {
   const generation = ++guardrailGeneration;
   let details;
   let specs = [];
+  let plan = null;
   try {
     const agents = await getJSONWithToken("/api/guardrails");
     // The specs list failing doesn't take the agents' cards down with it.
     specs = await getJSONWithToken("/api/api-specs").then((found) => (found && Array.isArray(found.specs) ? found.specs : []), () => []);
+    plan = await getJSONWithToken("/api/capture-plan").then((found) => (found && found.plan) || null, () => null);
     // One agent's failure is shown in its card, not as the dashboard down.
     const settled = await Promise.allSettled(agents.map(
       (agent) => getJSONWithToken(`/api/guardrails/${encodeURIComponent(agent.agent_ref)}`)
@@ -2566,7 +2625,7 @@ async function loadGuardrails(focusKey = null) {
     return;
   }
   if (generation !== guardrailGeneration) return;  // a later load draws instead
-  const fingerprint = JSON.stringify([details, specs]);
+  const fingerprint = JSON.stringify([details, specs, plan]);
   if (focusKey === null && fingerprint === lastGuardrailRender) return;
   lastGuardrailRender = fingerprint;
 
@@ -2657,8 +2716,9 @@ async function loadGuardrails(focusKey = null) {
     if (detail.events.length) card.append(renderGuardrailHistory(detail.events));
     body.append(card);
   });
-  if (details.length || specs.length) {
+  if (details.length || specs.length || plan) {
     body.append(renderApiSpecs(specs, () => loadGuardrails("api-specs").catch((error) => console.error(error))));
+    body.append(renderCapturePlan(plan, () => loadGuardrails("capture-plan").catch((error) => console.error(error))));
   }
   restoreGuardrailView(body, before, focusKey);
   const announcement = details
