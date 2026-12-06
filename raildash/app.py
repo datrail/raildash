@@ -43,6 +43,7 @@ from .guardrail import GuardrailValidationError
 from . import classifier_model
 from . import openshell_policy as osp
 from . import api_specs
+from . import capture_plan
 from .store import Store
 from .asp import (
     DEFAULT_DRIFT_PAGE_SIZE,
@@ -1419,6 +1420,34 @@ def api_remove_api_spec(host: str) -> dict[str, Any]:
     """Remove a host's imported spec; its requests are judged on their
     shape alone again. 404 when it has none."""
     return _guardrail_call(get_store().remove_api_spec, host)
+
+
+@app.get("/api/capture-plan", dependencies=[Depends(require_local_token)])
+def api_capture_plan() -> dict[str, Any]:
+    """DR-351: `{"plan": ...}`, the imported capture plan's summary, or
+    `null`."""
+    return get_store().capture_plan_view()
+
+
+@app.post("/api/capture-plan", status_code=201, dependencies=[Depends(require_local_token)])
+async def api_import_capture_plan(request: Request) -> dict[str, Any]:
+    """**Import a capture plan** (DR-351): the body is the document Rail
+    Center serves the proxy (`GET /v1/capture-plan`, schema 1.x),
+    replacing any plan imported before. A call one of its entries takes is
+    keyed by that entry's context keys. 422 with what was wrong for a
+    document the proxy would refuse, which stores nothing."""
+    raw = await _bounded_raw_body(request, capture_plan.MAX_PLAN_BYTES)
+    try:
+        return await run_in_threadpool(get_store().import_capture_plan, raw)
+    except capture_plan.CapturePlanError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.delete("/api/capture-plan", dependencies=[Depends(require_local_token)])
+def api_remove_capture_plan() -> dict[str, Any]:
+    """Remove the imported capture plan; calls are keyed by their
+    parameters' names again. 404 when there is none."""
+    return _guardrail_call(get_store().remove_capture_plan)
 
 
 @app.get("/api/guardrails/{agent_ref}/openshell-policy/export", dependencies=[Depends(require_local_token)])
