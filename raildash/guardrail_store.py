@@ -2220,9 +2220,9 @@ class GuardrailCustody:
             return {"plan": {"imported_at": row["imported_at"], **plan.summary}}
 
     def import_capture_plan(self, raw: bytes) -> dict[str, Any]:
-        """**Import a capture plan** (DR-351): the document Rail Center
-        serves the proxy at `GET /v1/capture-plan`, replacing any plan
-        imported before. Raises `CapturePlanError` for one the proxy would
+        """**Import a capture plan** (DR-351): Rail Center's
+        `GET /v1/dg-bundle` answer or the plan it carries, replacing any
+        plan imported before. Raises `CapturePlanError` for one the proxy would
         refuse, and stores nothing then. Every stored request to a host
         with a v3 spec is keyed again, so a proposal reads the plan's keys
         (`_bind_stored_sessions_locked`)."""

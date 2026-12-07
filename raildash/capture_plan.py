@@ -493,11 +493,32 @@ def _entry(value: Any) -> Entry:
     return Entry(entry_id, host, refusal, ordered, keys)
 
 
+def _plan_of_bundle(document: Any) -> Any:
+    """The plan in Rail Center's `GET /v1/dg-bundle` answer (RC-562,
+    rail-center `registry/dg_bundle.py`): `{agent, content_hash,
+    generated_at, plan}`, with no `schema_version` at its root. A document
+    with one, or without a `plan`, is read as the plan itself. The bundle's
+    `agent` is the pair the plan names, or the document isn't one plan."""
+    if "schema_version" in document or "plan" not in document:
+        return document
+    plan = _field(document, "plan", "the bundle")
+    if not isinstance(plan, dict):
+        raise CapturePlanError("the bundle: its plan isn't a JSON object")
+    named = _field(document, "agent", "the bundle")
+    planned = _field(plan, "agent", "the plan")
+    for name in ("host_id", "sandbox_name"):
+        if _string(named, name, "the bundle's agent") != _string(planned, name, "agent"):
+            raise CapturePlanError(f"the bundle's agent and its plan's differ in {name}")
+    return plan
+
+
 def parse_plan(raw: bytes) -> Plan:
     """A capture plan document as the proxy accepts it (`accept_plan`):
     its `schema_version`'s major, then its shape and ceilings, then its
     `redaction_version`. Raises `CapturePlanError` with why for one the
-    proxy would refuse."""
+    proxy would refuse. The document is the plan, or Rail Center's
+    `GET /v1/dg-bundle` answer carrying it (`_plan_of_bundle`); `sha256`
+    is over the bytes as given."""
     if len(raw) > MAX_PLAN_BYTES:
         raise CapturePlanError(f"a capture plan is at most {MAX_PLAN_BYTES} bytes")
     try:
@@ -508,6 +529,7 @@ def parse_plan(raw: bytes) -> Plan:
         raise CapturePlanError(f"not a JSON capture plan: {exc}") from None
     if not isinstance(document, dict):
         raise CapturePlanError("a capture plan is a JSON object")
+    document = _plan_of_bundle(document)
     declared = document.get("schema_version") if "schema_version" not in document.repeated else None
     version = _schema_version(declared)
     if version is not None and version[0] != SCHEMA_MAJOR:

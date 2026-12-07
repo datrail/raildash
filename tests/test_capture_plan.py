@@ -205,6 +205,38 @@ def test_a_document_that_isnt_a_plan_is_refused():
     assert cp.parse_plan(json.dumps(plan_with(extra=1)).encode()).summary["entries"] == 1
 
 
+def dg_bundle(plan: dict | None = None, **changes) -> dict:
+    """Rail Center's `GET /v1/dg-bundle` answer (RC-562): the plan inside
+    `{agent, content_hash, generated_at, plan}`, no schema_version at the root."""
+    bundle = {"agent": {"host_id": "host-1", "sandbox_name": "agent-1"},
+              "content_hash": "sha256:" + "1" * 64, "generated_at": "2026-12-07T00:00:00Z",
+              "plan": copy.deepcopy(PLAN) if plan is None else plan}
+    bundle.update(changes)
+    return bundle
+
+
+def test_rail_centers_bundle_is_read_as_the_plan_it_carries():
+    raw = json.dumps(dg_bundle()).encode()
+    read = cp.parse_plan(raw)
+    bare = cp.parse_plan(PLAN_RAW)
+    assert read.summary == {**bare.summary, "sha256": read.summary["sha256"]}
+    assert read.summary["content_hash"] == PLAN["content_hash"]  # the plan's hash, not the bundle's
+    assert [entry.id for entry in read.entries] == [entry.id for entry in bare.entries]
+
+
+@pytest.mark.parametrize("bundle, why", [
+    (dg_bundle(agent={"host_id": "host-2", "sandbox_name": "agent-1"}), "differ in host_id"),
+    (dg_bundle(agent={"host_id": "host-1", "sandbox_name": "agent-2"}), "differ in sandbox_name"),
+    (dg_bundle(agent=None), "isn't a JSON object"),
+    ({k: v for k, v in dg_bundle().items() if k != "agent"}, "the bundle: no agent"),
+    (dg_bundle(plan=[PLAN]), "its plan isn't a JSON object"),
+    (dg_bundle(plan=plan_with(schema_version="2.0")), "schema_version 2.0"),
+])
+def test_a_bundle_whose_plan_isnt_its_agents_or_isnt_one_is_refused(bundle, why):
+    with pytest.raises(cp.CapturePlanError, match=why):
+        cp.parse_plan(json.dumps(bundle).encode())
+
+
 # ------------------------------------------------------------------ store
 
 
@@ -339,6 +371,11 @@ def test_routes_import_show_and_remove_behind_the_token(client):
     res = client.post("/api/capture-plan", content=PLAN_RAW, headers=auth())
     assert res.status_code == 201, res.text
     assert client.get("/api/capture-plan", headers=auth()).json()["plan"]["keyed_entries"] == 1
+    # Rail Center's bundle as served imports too, replacing the plan, and is read again from the store.
+    res = client.post("/api/capture-plan", content=json.dumps(dg_bundle()).encode(), headers=auth())
+    assert res.status_code == 201, res.text
+    shown = client.get("/api/capture-plan", headers=auth()).json()["plan"]
+    assert shown["keyed_entries"] == 1 and shown["content_hash"] == PLAN["content_hash"]
     assert client.delete("/api/capture-plan").status_code in (401, 403)
     assert client.delete("/api/capture-plan", headers=auth()).status_code == 200
     assert client.delete("/api/capture-plan", headers=auth()).status_code == 404

@@ -1729,7 +1729,7 @@ function renderCapturePlan(plan, refresh) {
   section.dataset.agentRef = "capture-plan";
   section.append(el("h4", null, "Capture plan"));
   section.append(el("p", "muted",
-    "Import the capture plan Rail Center serves the proxy (GET /v1/capture-plan), and a call one of its " +
+    "Import the capture plan Rail Center serves the proxy (GET /v1/dg-bundle, or the plan in it), and a call one of its " +
     "entries takes is tied to the accounts that entry's context keys name, the same keys the proxy " +
     "groups it by. Any other call is read by its parameters' names. Applies to every agent; one plan at a time."));
   if (plan) {
