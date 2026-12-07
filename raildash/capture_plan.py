@@ -6,7 +6,9 @@ with a plan, at main 5ec1b4e, limited to what RailDash uses:
 
 - `parse_plan`: `capture/plan.rs`'s `accept_plan`, the plan's shape and the
   proxy's ceilings, then its schema major and redaction version. A plan
-  the proxy wouldn't apply is refused whole (`CapturePlanError`).
+  the proxy wouldn't apply is refused whole (`CapturePlanError`). Taking
+  the plan out of Rail Center's `/v1/dg-bundle` answer first
+  (`_plan_of_bundle`) is RailDash's own; the port reads a bare plan.
 - `take`: `capture/compile.rs` and `capture/call.rs`, the first entry whose
   `match` holds for a call, in plan order, among those implying the call's
   host or none. A refused entry (an op this reader doesn't know, a path a
