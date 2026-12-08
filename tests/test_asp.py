@@ -1580,3 +1580,6 @@ def test_drift_cause_keeps_doubtful_changes_the_agents():
     assert drift_cause(source, {"attempted": True, "reached": False}, {"attempted": True, "reached": True}) == "visibility"
     for kind in ("ATTRIBUTE_ADDED", "ATTRIBUTE_REMOVED", "SOURCE_ADDED", "AGENT_CHANGED", "ATTESTATION_CHANGED"):
         assert drift_cause({"type": kind, "name": "x", "fields": []}, blind, answered) == "agent"
+    for field in ("authored_by", "attestation_ref"):
+        moved = {"type": "ATTRIBUTE_CHANGED", "name": "x", "fields": [field]}
+        assert drift_cause(moved, answered, answered) == "agent"

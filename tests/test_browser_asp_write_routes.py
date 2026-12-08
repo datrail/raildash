@@ -649,6 +649,19 @@ def test_a_drift_only_in_what_datrail_could_see_says_so(tmp_path):
             tag = card.locator(".asp-diff-row", has_text="tool_names").locator(".drift-cause")
             assert tag.get_attribute("data-cause") == "visibility"
             assert "not necessarily the agent" in tag.inner_text()
+            # A capped result never claims every change: the ones cut off may
+            # be the agent's.
+            capped = page.evaluate(
+                """() => driftCauseSummary({cause_counts: {agent: 0, visibility: 500},
+                    change_count: 612, truncated: true}).textContent"""
+            )
+            assert "Every change" not in capped
+            assert "112 more weren't kept and may be the agent's" in capped
+            mixed = page.evaluate(
+                """() => driftCauseSummary({cause_counts: {agent: 1, visibility: 2},
+                    change_count: 3, truncated: false}).textContent"""
+            )
+            assert mixed.startswith("2 of the 3 changes shown")
             assert errors == []
             browser.close()
     finally:

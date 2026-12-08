@@ -895,9 +895,11 @@ Drift-explained also says whose each change is. A change is `visibility`
 when it is only in what RailMon could see: a source it reached or not, an
 attribute it could not read on either side (`BLIND` or `FAILED`), or the
 same value with only its status, reason, tier, method or note moved. Every
-other change, including an attribute added or removed, is `agent`. The view
-tags each row, and says so up front when no change is the agent's, as after
-a baseline locked from a scan-only run.
+other change, including an attribute added or removed and a change of
+`authored_by` or `attestation_ref`, is `agent`. The view tags each row, and
+says so up front when no change is the agent's, as after a baseline locked
+from a scan-only run; when the result was capped, it says the changes not
+kept may be the agent's instead.
 
 A v2 bundle whose sandbox scope and an agent scope give different readings
 of one attribute is refused at intake, as Rail Center refuses it. RailMon

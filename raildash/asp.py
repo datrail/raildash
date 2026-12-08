@@ -1092,7 +1092,7 @@ def _without(entry: Any, fields: set[str] | frozenset[str]) -> Any:
 # DR-359: whose a drift is. A change is `visibility` when it is only in what
 # RailMon could see: how far a source reached, an attribute RailMon could not
 # read on either side (BLIND or FAILED), or one whose value is the same and
-# only its qualifiers (status, reason, tier, note, ...) moved. A drift a
+# only how it was read (status, reason, tier, method, note) moved. A drift a
 # scan-only baseline (datrail-project's scan-only.yml) or an unreachable
 # source causes is then not read as the agent doing something new. Everything
 # else is `agent`, including an attribute added or removed, an agent's
@@ -1100,6 +1100,10 @@ def _without(entry: Any, fields: set[str] | frozenset[str]) -> Any:
 # so a real one is never played down.
 DRIFT_CAUSES = ("agent", "visibility")
 UNSEEN_STATUSES = frozenset({"BLIND", "FAILED"})
+# How RailMon read a value, not the value: `authored_by` and
+# `attestation_ref` say who set it and what vouches for it, so a change there
+# stays the agent's.
+QUALIFIER_FIELDS = frozenset({"status", "reason", "tier", "method", "note"})
 
 
 def drift_cause(change: dict[str, Any], before: Any, after: Any) -> str:
@@ -1113,7 +1117,8 @@ def drift_cause(change: dict[str, Any], before: Any, after: Any) -> str:
         return "agent"
     if before.get("status") in UNSEEN_STATUSES or after.get("status") in UNSEEN_STATUSES:
         return "visibility"
-    if "value" not in change.get("fields", []):
+    fields = change.get("fields", [])
+    if fields and set(fields) <= QUALIFIER_FIELDS:
         return "visibility"
     return "agent"
 
