@@ -690,7 +690,7 @@ function driftCauseSummary(explained) {
     "or the same value read another way";
   let text;
   if (agent || !complete) {
-    text = `${fmtInt(visibility)} of the ${fmtInt(held)} changes shown are only in what datRail could see ` +
+    text = `${fmtInt(visibility)} of the ${fmtInt(held)} changes kept are only in what datRail could see ` +
       `(${what}).`;
     if (!complete) {
       text += ` ${fmtInt(explained.change_count - held)} more weren't kept and may be the agent's.`;

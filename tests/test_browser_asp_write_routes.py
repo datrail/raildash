@@ -661,7 +661,7 @@ def test_a_drift_only_in_what_datrail_could_see_says_so(tmp_path):
                 """() => driftCauseSummary({cause_counts: {agent: 1, visibility: 2},
                     change_count: 3, truncated: false}).textContent"""
             )
-            assert mixed.startswith("2 of the 3 changes shown")
+            assert mixed.startswith("2 of the 3 changes kept")
             assert errors == []
             browser.close()
     finally:
