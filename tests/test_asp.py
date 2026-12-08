@@ -1558,3 +1558,25 @@ def test_vendored_spelling_is_byte_for_byte_identical_to_railmon(module):
         f"raildash/{module} has drifted from RailMon's copy ({railmon_copy}) -- "
         "re-vendor it byte-for-byte"
     )
+
+
+def test_drift_cause_keeps_doubtful_changes_the_agents():
+    """DR-359: only a change that is surely in RailMon's view alone is
+    `visibility`; added, removed, agent and attestation changes stay `agent`."""
+    from raildash.asp import drift_cause
+
+    answered = {"status": "ANSWERED", "value": ["a"]}
+    other = {"status": "ANSWERED", "value": ["b"]}
+    blind = {"status": "BLIND", "reason": "NO_SOURCE_ACCESS", "value": None}
+    failed = {"status": "FAILED", "reason": "PARSE_FAILED", "value": None}
+    changed = {"type": "ATTRIBUTE_CHANGED", "name": "x", "fields": ["value", "status"]}
+    assert drift_cause(changed, answered, other) == "agent"
+    assert drift_cause(changed, blind, answered) == "visibility"
+    assert drift_cause(changed, answered, blind) == "visibility"
+    assert drift_cause(changed, failed, answered) == "visibility"
+    qualifiers = {"type": "ATTRIBUTE_CHANGED", "name": "x", "fields": ["status"]}
+    assert drift_cause(qualifiers, {"status": "PARTIAL", "value": ["a"]}, answered) == "visibility"
+    source = {"type": "SOURCE_CHANGED", "name": "image", "fields": ["reached"]}
+    assert drift_cause(source, {"attempted": True, "reached": False}, {"attempted": True, "reached": True}) == "visibility"
+    for kind in ("ATTRIBUTE_ADDED", "ATTRIBUTE_REMOVED", "SOURCE_ADDED", "AGENT_CHANGED", "ATTESTATION_CHANGED"):
+        assert drift_cause({"type": kind, "name": "x", "fields": []}, blind, answered) == "agent"

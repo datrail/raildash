@@ -50,6 +50,7 @@ from .asp import (
     MultiAgentKeyRequiredError,
     bundle_digest,
     compare_alignment,
+    drift_cause,
     identity_problems,
     is_explicit_agent_key,
     parse_bundle,
@@ -1612,11 +1613,17 @@ class Store(GuardrailCustody, DataActionsStore):
             return baseline_by_id.get(name), current_by_id.get(name)
 
         all_changes = summary["changes"]
+        # Each change's cause (DR-359) is counted over every change held, not
+        # just this page, so the view can say up front when none is the agent's.
+        causes = {"agent": 0, "visibility": 0}
         explained = []
-        for change in all_changes[offset : offset + limit]:
+        for index, change in enumerate(all_changes):
             kind = change["type"].split("_")[0]
             before, after = lookup(kind, change)
-            explained.append({**change, "baseline": before, "current": after})
+            cause = drift_cause(change, before, after)
+            causes[cause] += 1
+            if offset <= index < offset + limit:
+                explained.append({**change, "cause": cause, "baseline": before, "current": after})
 
         return {
             "alignment_version_id": detail["alignment_version_id"],
@@ -1627,6 +1634,7 @@ class Store(GuardrailCustody, DataActionsStore):
             "reason": summary["reason"],
             "change_count": summary["change_count"],
             "available_change_count": len(all_changes),
+            "cause_counts": causes,
             "truncated": summary["truncated"],
             "changes": explained,
             "limit": limit,

@@ -163,7 +163,14 @@ paths:
         - {$ref: '#/components/parameters/PageOffset'}
         - {$ref: '#/components/parameters/RailDashToken'}
       responses:
-        '200': {description: Drift result whose changes carry baseline/current evidence values}
+        '200':
+          description: |
+            Drift result whose changes carry baseline/current evidence values.
+            Each change also carries `cause`: `visibility` when it is only in
+            what RailMon could see (a source's reach, a BLIND or FAILED side,
+            or qualifiers alone with the value unchanged), else `agent`; and
+            `cause_counts` counts both over every change held, not just the
+            page (DR-359).
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No drift result for the ASP}
 

@@ -610,3 +610,46 @@ def test_history_pager_keeps_keyboard_focus(tmp_path):
             browser.close()
     finally:
         _stop(process)
+
+
+def test_a_drift_only_in_what_datrail_could_see_says_so(tmp_path):
+    """DR-359: after a scan-only baseline, RailMon reading the tool names
+    (BLIND -> ANSWERED) is drift, but the card says it is only in what
+    datRail could see, not something new the agent did."""
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    baseline = store.load_asp(FIXTURE.read_bytes())
+    version = store.lock_alignment(baseline["asp_id"], "v1.0")
+    store.switch_alignment(version["alignment_version_id"])
+    value = copy.deepcopy(parse_bundle(FIXTURE.read_bytes()))
+    value["bundle_id"] = "bnd-browser-visibility"
+    value["collected_at"] = "2026-09-24T03:00:00Z"
+    value["attributes"]["tool_names"] = {
+        "status": "ANSWERED", "tier": "observed", "value": ["search"], "authored_by": "none",
+    }
+    store.load_asp(json.dumps(value, sort_keys=True).encode())
+    store.close()
+
+    process, url = _serve(database)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on(
+                "console",
+                lambda message: errors.append(message.text) if message.type == "error" else None,
+            )
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url, wait_until="networkidle")
+            page.wait_for_selector(".asp-state-card:has-text('Drift detected') .drift-cause-summary")
+            card = page.locator(".asp-state-card", has_text="Drift detected").first
+            summary = card.locator(".drift-cause-summary")
+            assert "Every change here is only in what datRail could see" in summary.inner_text()
+            tag = card.locator(".asp-diff-row", has_text="tool_names").locator(".drift-cause")
+            assert tag.get_attribute("data-cause") == "visibility"
+            assert "not necessarily the agent" in tag.inner_text()
+            assert errors == []
+            browser.close()
+    finally:
+        _stop(process)

@@ -661,9 +661,41 @@ function describeFileAccessRecord(record) {
   return `${fmtInt(count)} file${count === 1 ? "" : "s"}${qualifiers ? ` [${qualifiers}]` : ""}`;
 }
 
+// DR-359: whose a drift is. The server marks a change `visibility` when it is
+// only in what RailMon could see, so it reads differently from the agent
+// doing something new.
+const DRIFT_CAUSE_TEXT = {
+  agent: "Your agent's evidence changed",
+  visibility: "Only what datRail could see changed, not necessarily the agent",
+};
+
+function driftCauseTag(change) {
+  const cause = change.cause === "visibility" ? "visibility" : "agent";
+  const tag = el("span", `drift-cause drift-cause-${cause}`, DRIFT_CAUSE_TEXT[cause]);
+  tag.dataset.cause = cause;
+  return tag;
+}
+
+function driftCauseSummary(counts) {
+  const agent = (counts && counts.agent) || 0;
+  const visibility = (counts && counts.visibility) || 0;
+  if (!visibility) return null;
+  const text = agent
+    ? `${fmtInt(visibility)} of these ${fmtInt(agent + visibility)} changes are only in what datRail ` +
+      "could see (a source it reached or not, or an attribute it couldn't read), not in what the agent did."
+    : "Every change here is only in what datRail could see, not in what the agent did: a source it " +
+      "reached or not, or an attribute it couldn't read before or now. If that is expected, for example " +
+      "after a scan-only baseline, lock the latest ASP again.";
+  const line = el("p", "drift-cause-summary", text);
+  line.dataset.agent = String(agent);
+  line.dataset.visibility = String(visibility);
+  return line;
+}
+
 function renderFileAccessDiffRow(change) {
   const row = el("div", "asp-diff-row asp-file-diff");
   row.append(el("span", "asp-change-name", `${change.type} · ${changeLabel(change)}`));
+  row.append(driftCauseTag(change));
   row.append(el("span", "asp-evidence-class",
     "Files the sandbox opened, as RailMon's kernel probe saw them · evidence: observed"));
   const dl = el("dl");
@@ -707,6 +739,7 @@ function renderDiffRow(change) {
   }
   const row = el("div", "asp-diff-row");
   row.append(el("span", "asp-change-name", `${change.type} · ${changeLabel(change)}`));
+  row.append(driftCauseTag(change));
   const dl = el("dl");
   dl.append(el("dt", null, "Before"));
   dl.append(el("dd", "asp-diff-old", describeEvidenceRecord(change.baseline)));
@@ -727,6 +760,8 @@ async function renderDriftExplained(aspId) {
       `/api/asps/${encodeURIComponent(aspId)}/drift/explained`,
       { limit: ASP_DRIFT_PAGE_SIZE }
     );
+    const summary = driftCauseSummary(explained.cause_counts);
+    if (summary) wrapper.append(summary);
     (explained.changes || []).forEach((change) => wrapper.append(renderDiffRow(change)));
     if (!(explained.changes || []).length) {
       wrapper.append(el("p", "muted", "No per-attribute detail available for this page."));

@@ -505,6 +505,10 @@ code { font-family: var(--mono); }
 .asp-diff-old { color: var(--fail); }
 .asp-diff-new { color: var(--ok); }
 .asp-evidence-class { color: var(--ink-faint); }
+.drift-cause { font-size: 0.85em; }
+.drift-cause-agent { color: var(--warn); }
+.drift-cause-visibility { color: var(--ink-faint); }
+.drift-cause-summary { margin: 0 0 6px; }
 .asp-file-kind { width: auto; min-width: 104px; }
 
 .asp-history { display: grid; gap: 6px; margin-top: 4px; }
