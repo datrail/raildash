@@ -376,6 +376,7 @@ code { font-family: var(--mono); }
   overflow-x: auto; white-space: nowrap;
 }
 .asp-reason { margin: 0; font: 12px var(--mono); }
+.asp-contract-change { margin: 0; }
 .asp-drift-groups { display: grid; gap: 10px; }
 .asp-drift-group h4 {
   margin: 0 0 5px; color: var(--ink-faint);

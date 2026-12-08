@@ -311,6 +311,24 @@ function statePresentation(name) {
   return states[name] || ["Comparison unavailable", "warn"];
 }
 
+// DR-356: a CONTRACT_MISMATCH comes from RailMon, not from the agent: an
+// upgrade to a new rule pack, or a v1/v2 bundle switch. Says which, from the
+// contracts the ASP and the active version already carry, or null when
+// either is missing or nothing differs.
+function contractChange(current, baseline) {
+  if (!current || !baseline) return null;
+  if (current.bundle_version !== baseline.bundle_version) {
+    return `RailMon now sends bundle v${current.bundle_version}, and this baseline was locked from ` +
+      `bundle v${baseline.bundle_version}.`;
+  }
+  if (current.rule_pack_version !== baseline.rule_pack_version) {
+    const direction = current.rule_pack_version > baseline.rule_pack_version ? "upgraded" : "changed";
+    return `RailMon's rule pack ${direction} from ${baseline.rule_pack_version} to ` +
+      `${current.rule_pack_version}, which changes what it collects or how it writes it.`;
+  }
+  return null;
+}
+
 // DR-109: a v2 (multi-agent) comparison scopes every change -- null is the
 // shared sandbox, otherwise one agent_key. A v1 change carries no scope.
 function changeLabel(change) {
@@ -1089,8 +1107,17 @@ async function drawAspAlignments(focusKey, focusAction) {
       card.append(baselineCommand(suggestNextVersion(versions)));
     } else if (alignment.state === "COMPARISON_UNAVAILABLE") {
       card.append(el("p", "asp-reason", `Reason: ${alignment.drift.reason}`));
-      card.append(el("p", "muted",
-        "This ASP cannot be compared with the active alignment. Use it as the new baseline to compare later ones with it."));
+      const change = alignment.drift.reason === "CONTRACT_MISMATCH"
+        ? contractChange(alignment.asp.contract, activeVersion && activeVersion.contract)
+        : null;
+      if (change) {
+        card.append(el("p", "asp-contract-change",
+          `${change} That alone doesn't mean the agent changed. Lock this ASP as the next ` +
+          "version to compare later ones with it."));
+      } else {
+        card.append(el("p", "muted",
+          "This ASP cannot be compared with the active alignment. Use it as the new baseline to compare later ones with it."));
+      }
       card.append(versionPicker());
       card.append(nextVersionForm("Lock as new baseline", doMakeBaseline));
       card.append(baselineCommand(suggestNextVersion(versions)));

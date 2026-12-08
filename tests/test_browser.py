@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -90,6 +91,12 @@ def test_asp_alignment_survives_refresh_focus_and_theme_switch(tmp_path):
             card = cards.first
             assert "comparison unavailable" in card.inner_text().lower()
             assert "CONTRACT_MISMATCH" in card.inner_text()
+            # The acceptance bundle bumps the rule pack by one; the card says
+            # so, so a re-lock reads as RailMon's change (DR-356).
+            pack = json.loads(FIXTURE.read_text())["rule_pack_version"]
+            assert card.locator(".asp-contract-change").inner_text().startswith(
+                f"RailMon's rule pack upgraded from {pack} to {pack + 1},"
+            )
 
             command = card.locator(".asp-command").first
             command.focus()

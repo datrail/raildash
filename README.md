@@ -146,6 +146,11 @@ that list, and each can be downloaded exactly as it was received. Making an
 ASP the baseline, or accepting a drifted one, is idempotent: an ASP is locked
 at most once, so repeating the action reuses its alignment version.
 
+An ASP from another rule pack or bundle version than the baseline's is not
+compared (`CONTRACT_MISMATCH`). After a RailMon upgrade that is every agent's
+newest ASP, so its card says which changed (for example "RailMon's rule pack
+upgraded from 22 to 23") and offers locking it as the next version.
+
 ### Files: asked and kernel-observed
 
 A capture's profile lists the files its tool calls *asked* to read or write

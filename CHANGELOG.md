@@ -8,6 +8,10 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Changed
+
+- An ASP that can't be compared because RailMon's rule pack or bundle version differs from the baseline's says which changed ("RailMon's rule pack upgraded from 22 to 23") and that this alone doesn't mean the agent changed, beside the offer to lock it as the next version (DR-356).
+
 ## [v0.2.0-rc.23] - 2026-12-07
 
 ### Added
