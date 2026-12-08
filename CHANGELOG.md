@@ -8,29 +8,31 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+## [v0.2.0-rc.23] - 2026-12-07
+
 ### Added
 
 - RailDash imports the capture plan Rail Center serves the proxy (Guardrail panel, `POST /api/capture-plan`) and reads it as datrail/railguard's proxy does. A call one of its entries takes is tied to the accounts that entry's context keys name, so a transfer's `body.from` is keyed and its payee `to` is not; the parameter names are only the fallback for a call the catch-all counts. The proposal lists those keys in `account_parameters`. A plan the proxy would refuse is refused with why (DR-351).
-
 - With an API spec imported, a request-body field the spec leaves writable whose name reads as a privilege flag (`isAdmin`, `roles`, `is_staff`, `permissions`) is an Out-of-spec calls row like a read-only one ("PATCH /v1/users/{id} sets isAdmin, a privilege flag the spec leaves writable"), field name only (DR-344). What the agent set before the lock is listed in the proposal, so one Allow this keeps it. A new proposal carries `out_of_spec_calls.privilege_fields` (contract v10) when an imported spec lists such a field as writable; existing guardrails are unchanged.
-
 - An `out_of_spec_calls.account_parameters` entry you write for a parameter of any name is checked too, such as a transfer's `from`: the guardrail keys that parameter of the operation from the kept request, even when its name isn't one of the account names RailDash keys on its own. A payee's `to`, left unlisted, stays no key (DR-329).
-
 - A session that names a second account only in a JSON request body is a row too: a top-level body field the operation's schema lists, named `ref`, `user`, `user_id`, `account`, `account_id`, `customer` or `customer_id` (camelCase or dashes too), is keyed like a path or query parameter, and the proposal seeds it in `out_of_spec_calls.account_parameters` (DR-329).
 
-- With RailMon's `RAIL_FILE_CONTENT` on (datrail/railmon#191), the guardrail lists the served fields each written file may hold, seeded from the baseline, and a file holding a new one is a Saved files row ("ticket-note.md holds email, name, phone served by crm.example GET"), field names only (DR-337). Allow this adds them to the path's list (`saved_files.allowed_fields`, contract v9); a file that held served fields and couldn't be read again, or any written file read with no tap on the agent, while served values were dropped past the collector's cap, or (under a text name such as `.md`) past 1 MiB or as non-text, leaves the rule Unverified. The vendored evidence-bundle schemas take RailMon's `served_fields`, `content_read` and `file_content` input, and neither field is drift. Existing guardrails, and bundles without the fields, are judged as before.
+### Fixed
 
+- Importing a capture plan takes Rail Center's `GET /v1/dg-bundle` answer as it is served, the plan inside `{agent, content_hash, generated_at, plan}`, as well as a bare plan. Before, the bundle was refused with "no schema_version", and the panel named a `/v1/capture-plan` route Rail Center doesn't serve. A bundle whose agent isn't its plan's is refused.
+- The image pins opentelemetry-api 1.45.3, and the package requires it below 1.46. Its 1.46.0 changed a call fastapi's built-in telemetry makes, so an image built after 2026-12-04 17:20 UTC answered every request, health check included, with a 500 (DR-350).
+
+## [v0.2.0-rc.22] - 2026-12-03
+
+### Added
+
+- With RailMon's `RAIL_FILE_CONTENT` on (datrail/railmon#191), the guardrail lists the served fields each written file may hold, seeded from the baseline, and a file holding a new one is a Saved files row ("ticket-note.md holds email, name, phone served by crm.example GET"), field names only (DR-337). Allow this adds them to the path's list (`saved_files.allowed_fields`, contract v9); a file that held served fields and couldn't be read again, or any written file read with no tap on the agent, while served values were dropped past the collector's cap, or (under a text name such as `.md`) past 1 MiB or as non-text, leaves the rule Unverified. The vendored evidence-bundle schemas take RailMon's `served_fields`, `content_read` and `file_content` input, and neither field is drift. Existing guardrails, and bundles without the fields, are judged as before.
 - With an API spec imported for a host, an upload there is also keyed by where it goes: the path parameters of its operation that name a destination, such as the owner and repository of GitHub's contents API (DR-337). An upload to a destination the guardrail doesn't list is an Uploads row of its own, even to an upload host ("Upload to a new destination: owner=octo-mirror repo=support-dump on api.github.com"), naming the operation and the destination, never the body. The proposal lists the destinations the baseline uploaded to, and Allow this adds one (`uploads.allowed_destinations`, contract v8); existing guardrails are unchanged until a new baseline's proposal or Edit adds the list.
 
 ### Changed
 
 - The guardrail proposal and **Allow this** take Claude Code's per-session state files (`~/.claude/sessions/<pid>.json` and its key temp file, `~/.claude/projects/<cwd>/<uuid>.jsonl`, a plugin store file's temp name, MCP logs named by a dash-separated timestamp, `~/.claude.json`'s temp files and backups) as narrow globs, so a Claude Code agent's guardrail holds from one session to the next without hand edits (DR-323). The README lists each glob and what it lets through.
 - The same for Codex CLI's per-session state files (`~/.codex/sessions/<date>/rollout-<time>-<uuid>.jsonl`, a shell snapshot and its temp file, a thread's writer lock, the lock in its per-process `codex-arg0` folder), so a Codex agent's guardrail holds too (DR-341).
-
-### Fixed
-
-- Importing a capture plan takes Rail Center's `GET /v1/dg-bundle` answer as it is served, the plan inside `{agent, content_hash, generated_at, plan}`, as well as a bare plan. Before, the bundle was refused with "no schema_version", and the panel named a `/v1/capture-plan` route Rail Center doesn't serve. A bundle whose agent isn't its plan's is refused.
-- The image pins opentelemetry-api 1.45.3, and the package requires it below 1.46. Its 1.46.0 changed a call fastapi's built-in telemetry makes, so an image built after 2026-12-04 17:20 UTC answered every request, health check included, with a 500 (DR-350).
 
 ## [v0.2.0-rc.21] - 2026-12-02
 
