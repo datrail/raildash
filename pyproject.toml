@@ -16,7 +16,7 @@ dependencies = [
     "pyyaml>=6.0",
     # fastapi's telemetry calls get_logger with arguments 1.46.0 no longer
     # takes, so every request answers 500 (DR-350).
-    "opentelemetry-api<1.46",
+    "opentelemetry-api<1.47",
 ]
 
 [project.optional-dependencies]
