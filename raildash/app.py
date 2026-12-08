@@ -1431,8 +1431,8 @@ def api_capture_plan() -> dict[str, Any]:
 
 @app.post("/api/capture-plan", status_code=201, dependencies=[Depends(require_local_token)])
 async def api_import_capture_plan(request: Request) -> dict[str, Any]:
-    """**Import a capture plan** (DR-351): the body is the document Rail
-    Center serves the proxy (`GET /v1/capture-plan`, schema 1.x),
+    """**Import a capture plan** (DR-351): the body is Rail Center's
+    `GET /v1/dg-bundle` answer or the plan it carries (schema 1.x),
     replacing any plan imported before. A call one of its entries takes is
     keyed by that entry's context keys. 422 with what was wrong for a
     document the proxy would refuse, which stores nothing."""

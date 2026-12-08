@@ -29,6 +29,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Fixed
 
+- Importing a capture plan takes Rail Center's `GET /v1/dg-bundle` answer as it is served, the plan inside `{agent, content_hash, generated_at, plan}`, as well as a bare plan. Before, the bundle was refused with "no schema_version", and the panel named a `/v1/capture-plan` route Rail Center doesn't serve. A bundle whose agent isn't its plan's is refused.
 - The image pins opentelemetry-api 1.45.3, and the package requires it below 1.46. Its 1.46.0 changed a call fastapi's built-in telemetry makes, so an image built after 2026-12-04 17:20 UTC answered every request, health check included, with a 500 (DR-350).
 
 ## [v0.2.0-rc.21] - 2026-12-02
