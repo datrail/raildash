@@ -433,8 +433,8 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
     sqlite3 connection at once fail with "bad parameter or other API
     misuse" or read another statement's row, and a read during another
     thread's write transaction would see its uncommitted rows (DR-363).
-    The lock is an RLock on purpose: reads call reads (`asp_bundle` reads
-    `asp_exact_bytes`) and locked guardrail code calls public reads
+    The lock is an RLock on purpose: reads call reads (`asp_history` reads
+    `asp_count`) and locked guardrail code calls public reads
     (`latest_heartbeat_at`), so a re-entrant lock keeps each read one
     method instead of a locked wrapper around a lock-free twin.
     """
