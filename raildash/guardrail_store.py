@@ -162,6 +162,9 @@ MARK_CHECK_FAILED = "check_failed"
 # pruned.
 MARK_ASP_RECEIVED = "asp_received@{}"
 MARK_ASP_RECEIVED_BEFORE = "asp_received_before@{}"
+# DR-365: where the capture plan held came from, absent for the user's
+# import; a settings row, so the plan table and older RailDash are unchanged.
+CAPTURE_PLAN_ORIGIN_SETTING = "capture_plan_origin"
 
 GUARDRAIL_SCHEMA = """
 -- DR-184 M2: guardrail custody (design §4.2/§4.5). Additive: a database
@@ -2242,14 +2245,16 @@ class GuardrailCustody:
                 return {"plan": None}
             return {"plan": {"imported_at": row["imported_at"], **plan.summary}}
 
-    def import_capture_plan(self, raw: bytes) -> dict[str, Any]:
+    def import_capture_plan(self, raw: bytes, *, origin: str | None = None) -> dict[str, Any]:
         """**Import a capture plan** (DR-351): Rail Center's
         `GET /v1/capture-plan` answer (the plan itself), or an older
         `GET /v1/dg-bundle` answer carrying it, replacing any
         plan imported before. Raises `CapturePlanError` for one the proxy would
         refuse, and stores nothing then. Every stored request to a host
         with a v3 spec is keyed again, so a proposal reads the plan's keys
-        (`_bind_stored_sessions_locked`)."""
+        (`_bind_stored_sessions_locked`). `origin` names
+        where it came from (DR-365's `rail_center`); None is the user's
+        import."""
         plan = capture_plan.parse_plan(raw)
         with self._write_transaction():
             at = self._receive_time()
@@ -2259,6 +2264,7 @@ class GuardrailCustody:
                 "document = excluded.document",
                 (plan.summary["sha256"], at, raw.decode("utf-8")),
             )
+            self._set_capture_plan_origin_locked(origin, plan.summary["sha256"])
             rewritten = self._bind_stored_sessions_locked(self._api_specs_locked())
         if rewritten:
             self._purge_wal_after_redaction()
@@ -2267,13 +2273,49 @@ class GuardrailCustody:
     def remove_capture_plan(self) -> dict[str, Any]:
         """Remove the imported plan; calls are keyed by `ACCOUNT_NAMES`
         again, stored requests too. KeyError when there is none."""
+        if not self._remove_capture_plan(None):
+            raise KeyError("no capture plan imported")
+        return {"removed": True}
+
+    def remove_capture_plan_from(self, origin: str) -> bool:
+        """Remove the plan only if it came from `origin` (DR-365: Rail
+        Center holds none for the agent now); whether one was removed."""
+        return self._remove_capture_plan(origin)
+
+    def _remove_capture_plan(self, origin: str | None) -> bool:
         with self._write_transaction():
+            if origin is not None and self._capture_plan_origin_locked() != origin:
+                return False
             if not self._db.execute("DELETE FROM capture_plans WHERE plan_id = 1").rowcount:
-                raise KeyError("no capture plan imported")
+                return False
+            self._set_capture_plan_origin_locked(None)
             rewritten = self._bind_stored_sessions_locked(self._api_specs_locked())
         if rewritten:
             self._purge_wal_after_redaction()
-        return {"removed": True}
+        return True
+
+    def capture_plan_origin(self) -> str | None:
+        """Where the plan held came from (`import_capture_plan`'s `origin`),
+        None for the user's import or no plan."""
+        with self._lock:
+            return self._capture_plan_origin_locked()
+
+    def _capture_plan_origin_locked(self) -> str | None:
+        """The origin, only while the plan it was stored with is the one
+        held: a plan another RailDash stored isn't taken for it."""
+        row = self._db.execute("SELECT value FROM settings WHERE key = ?", (CAPTURE_PLAN_ORIGIN_SETTING,)).fetchone()
+        plan = self._db.execute("SELECT sha256 FROM capture_plans WHERE plan_id = 1").fetchone()
+        if row is None or plan is None:
+            return None
+        origin, _, sha256 = row["value"].partition(" ")
+        return origin if sha256 == plan["sha256"] else None
+
+    def _set_capture_plan_origin_locked(self, origin: str | None, sha256: str = "") -> None:
+        if origin is None:
+            self._db.execute("DELETE FROM settings WHERE key = ?", (CAPTURE_PLAN_ORIGIN_SETTING,))
+        else:
+            self._db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                             (CAPTURE_PLAN_ORIGIN_SETTING, f"{origin} {sha256}"))
 
     def import_openshell_policy(self, ref: str, raw: bytes) -> dict[str, Any]:
         """**Import OpenShell policy** (DR-248): store an uploaded policy as

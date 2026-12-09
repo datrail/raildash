@@ -18,10 +18,34 @@ import sys
 from pathlib import Path
 from typing import Callable
 
+from . import rail_center_plan
 from .ingest import normalise, read_jsonl
 from .store import Store
 
 DEFAULT_DB = "raildash.db"
+# DR-365: each flag sets its environment variable for `serve`.
+RAIL_CENTER_FLAGS = (
+    ("rc_url", rail_center_plan.URL_ENV),
+    ("rc_token_file", rail_center_plan.TOKEN_FILE_ENV),
+    ("rc_host_id", rail_center_plan.HOST_ID_ENV),
+    ("rc_sandbox_name", rail_center_plan.SANDBOX_NAME_ENV),
+    ("rc_plan_interval", rail_center_plan.INTERVAL_ENV),
+)
+
+
+def _add_rail_center_flags(parser: argparse.ArgumentParser) -> None:
+    """Fetch the capture plan from Rail Center (DR-365); each flag stands for
+    its RAILDASH_RC_* variable."""
+    group = parser.add_argument_group("Rail Center capture plan (optional)")
+    group.add_argument("--rc-url", help=f"Rail Center's base URL ({rail_center_plan.URL_ENV})")
+    group.add_argument("--rc-token-file",
+                       help=f"file holding a proxy credential ({rail_center_plan.TOKEN_FILE_ENV})")
+    group.add_argument("--rc-host-id", help=f"the agent's host_id ({rail_center_plan.HOST_ID_ENV})")
+    group.add_argument("--rc-sandbox-name",
+                       help=f"the agent's sandbox_name ({rail_center_plan.SANDBOX_NAME_ENV})")
+    group.add_argument("--rc-plan-interval", type=int,
+                       help=f"seconds between fetches, default {rail_center_plan.DEFAULT_INTERVAL} "
+                            f"({rail_center_plan.INTERVAL_ENV})")
 
 
 def _session_id_for(path: Path) -> str:
@@ -80,8 +104,17 @@ def cmd_serve(args: argparse.Namespace) -> int:
         )
         return 2
 
-    # The app reads this at import, so it has to be set before the import below.
+    # The app reads these at import, so they have to be set before the import below.
     os.environ["RAILDASH_DB"] = args.db
+    for flag, name in RAIL_CENTER_FLAGS:
+        value = getattr(args, flag, None)
+        if value is not None:
+            os.environ[name] = str(value)
+    try:
+        rail_center_plan.SourceSettings.from_env()
+    except rail_center_plan.SourceConfigError as exc:
+        print(f"raildash: Rail Center plan source: {exc}", file=sys.stderr)
+        return 2
     from . import app as app_module
 
     print(f"raildash: database {args.db}")
@@ -283,6 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
     # boundary instead.
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+    _add_rail_center_flags(serve)
     serve.set_defaults(func=cmd_serve)
 
     load = sub.add_parser("load", help="import a RailMon JSONL capture")
@@ -294,6 +328,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     load.add_argument("--host", default="127.0.0.1")
     load.add_argument("--port", type=int, default=8000)
+    _add_rail_center_flags(load)
     load.set_defaults(func=cmd_load)
 
     asp = sub.add_parser("asp", help="manage immutable Agent Security Profiles")

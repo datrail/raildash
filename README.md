@@ -352,7 +352,7 @@ token, including every read:
 | `GET /api/api-specs` | The imported API specs, one per host: title, version, operations, and how many take files or content |
 | `POST /api/api-specs?host=...` (the spec file) | Import an API spec: an OpenAPI 3.x file (JSON or YAML) for one host, replacing any it had; 422 says what was wrong with a bad host or a file that isn't a spec |
 | `DELETE /api/api-specs/{host}` | Remove a host's spec; 404 when it has none |
-| `GET /api/capture-plan` | `{"plan": ...}`: the imported capture plan's version, content hash, agent and entries, or `null` |
+| `GET /api/capture-plan` | `{"plan": ...}`: the imported capture plan's version, content hash, agent and entries, or `null`; with a Rail Center plan source set, `source` too: its host, the agent, whether the plan held is Rail Center's, and the last fetch, change and error |
 | `POST /api/capture-plan` (the plan document) | Import a capture plan: Rail Center's `GET /v1/capture-plan` answer, the plan itself (schema 1.x), or an older Rail Center's `GET /v1/dg-bundle` answer carrying it, replacing any imported before; 422 says why for one the proxy would refuse, or a bundle whose agent isn't its plan's |
 | `DELETE /api/capture-plan` | Remove the capture plan; 404 when there is none |
 | `GET /api/data-actions/tool?name=...` | One tool's classification (actions, reasons) and the schemas behind it, for the panel's **Why** |
@@ -542,6 +542,29 @@ field, a query parameter or a path segment; a key on the host, the method or
 the MCP tool names the call, not an account), read as datrail/railguard's
 proxy reads the plan, and the proposal lists those keys for its operation.
 The names above apply only to a call the plan's catch-all counts.
+
+**The capture plan from Rail Center.** With these set, RailDash fetches
+the plan itself (`GET /v1/capture-plan`) at start and on a timer, as
+datrail/railguard's proxy does, and the panel shows where it came from,
+when it was last checked and changed, or why the last fetch failed:
+
+| Variable | Flag of `raildash serve` | Meaning |
+| --- | --- | --- |
+| `RAILDASH_RC_URL` | `--rc-url` | Rail Center's base URL, `http://` or `https://`, with no user-info or query. |
+| `RAILDASH_RC_TOKEN_FILE` | `--rc-token-file` | A file holding a proxy credential. It is sent only to that URL as a bearer token, never logged or shown. |
+| `RAILDASH_RC_HOST_ID`, `RAILDASH_RC_SANDBOX_NAME` | `--rc-host-id`, `--rc-sandbox-name` | The agent whose plan is fetched. |
+| `RAILDASH_RC_PLAN_INTERVAL` | `--rc-plan-interval` | Optional: seconds between fetches, 5 to 86400, default 300, each scaled by 0.8 to 1.2. |
+
+A setting that can't be used stops RailDash starting. A plan with the same
+`content_hash` as the one held isn't imported again; a new one is imported
+as **Import a capture plan** imports it. A failed fetch (no answer, 10 s
+past, an error status, a redirect, a body past 4 MiB) or a plan RailDash
+refuses leaves the plan held in place; a failure that may pass (no answer,
+408, 429, 5xx) is retried after 5 s, doubling to 320 s or the interval. When
+Rail Center holds no plan for the agent (`204`), its plan is removed; a plan
+you imported by hand stays until Rail Center serves one, and Rail Center's
+next plan with a different `content_hash` replaces it. With none of these
+set, RailDash fetches nothing.
 
 A version with one of the three members is contract v7; each is written
 only when used, and a guardrail adopted earlier checks only the third. A
