@@ -136,7 +136,7 @@ def test_a_flag_is_sent_once_and_carries_no_captured_value(tmp_path, receiver):
     send(store, _secret_request("exfil.attacker.net"))
     assert notifier.deliver_pending() == 1
     [event] = receiver.bodies
-    assert event["kind"] == "data_action"
+    assert event["kind"] == "guardrail"
     assert event["summary"] == "Data guardrail flagged out_of_spec_calls"
     assert event["agent_ref"] == ref
     assert event["link"] == "http://127.0.0.1:8000/#guardrail-h"
@@ -158,11 +158,28 @@ def test_a_flag_reopened_after_acknowledge_is_sent_again(tmp_path, receiver):
     store.acknowledge_guardrail_row(port["row_id"])
     load(store, asp(listeners=[PORT_9000]))
     notifier.deliver_pending()
-    flags = [e["summary"] for e in receiver.bodies if e["kind"] == "data_action"]
+    flags = [e["summary"] for e in receiver.bodies if e["kind"] == "guardrail"]
     assert flags == [
         "Data guardrail flagged service_ports",
         "Data guardrail flagged service_ports again after it was acknowledged",
     ]
+    store.close()
+
+
+def test_a_failure_recording_drift_never_loses_the_asp(tmp_path, receiver, monkeypatch, capsys):
+    store, notifier = _store(tmp_path / "n.db", receiver.url)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("recording failed")
+
+    monkeypatch.setattr(store, "_notify_locked", broken)
+    _drift(store)
+    assert store.asp_count() == 2
+    # The baseline's own comparison, then the drifted ASP's, both kept.
+    states = sorted(row[0] for row in store._db.execute("SELECT has_drift FROM drift_results"))
+    assert states == [0, 1]
+    assert "couldn't be recorded" in capsys.readouterr().err
+    assert notifier.deliver_pending() == 0
     store.close()
 
 
@@ -227,7 +244,11 @@ def test_status_route_names_the_host_never_the_url(tmp_path, monkeypatch):
     store.close()
 
 
-@pytest.mark.parametrize("url", ["ftp://example.com/hook", "file:///etc/passwd", "example.com/hook"])
+@pytest.mark.parametrize("url", [
+    "ftp://example.com/hook", "file:///etc/passwd", "example.com/hook",
+    "https://user:pass@example.com/hook", "https://user@example.com/hook",
+    "http://example.com:notaport/hook", "http://example.com:99999/hook",
+])
 def test_only_an_http_or_https_url_is_taken(tmp_path, url, capsys, monkeypatch):
     store = Store(tmp_path / "n.db")
     with pytest.raises(RuntimeError):
@@ -237,4 +258,6 @@ def test_only_an_http_or_https_url_is_taken(tmp_path, url, capsys, monkeypatch):
     for name in ("RAILDASH_DB", notify.URL_ENV_VAR, notify.PUBLIC_URL_ENV_VAR):
         monkeypatch.setenv(name, "")
     assert main(["--db", str(tmp_path / "n.db"), "serve", "--notify-url", url]) == 2
-    assert "must be an http or https URL" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "must be an http or https URL with no user info" in err
+    assert url not in err and "pass" not in err

@@ -14,13 +14,15 @@ Two things send an event:
 - `drift`: a newly stored ASP drifts from its agent's active baseline. The
   same drift (agent, baseline and changes) is sent once, so a later ASP that
   drifts the same way, or a replay, sends nothing new.
-- `data_action`: the data guardrail opens a row, a new item or one
+- `guardrail`: the data guardrail opens a row, a new item or one
   re-opened by a hit after it was acknowledged. Further hits on an open row,
   and a re-check on adopt, edit, switch or Allow this, send nothing.
 
-An event names the agent, the rule or the number of changes, and links back;
-it never carries a captured body, header, query, file content, host or item,
-since it leaves the machine. Its `id` is the dedupe key, so a receiver can
+An event names the agent by its identity as RailDash names it (a compose
+agent's includes its `host_id`), the rule or the number of changes, and
+links back. Since it leaves the machine, it never carries a captured body,
+header or query value, file content or token, nor the destination host or
+item the guardrail flagged. Its `id` is the dedupe key, so a receiver can
 drop a repeat a retry caused.
 
 Each event is recorded (`notify_events`) in the ingest transaction that
@@ -28,8 +30,13 @@ caused it, keyed by its dedupe key, so it is sent once even across a
 restart, and is sent by a background thread after the commit: ingest never
 waits on the network. A send is tried `ATTEMPTS` times with backoff, each
 bounded by `REQUEST_TIMEOUT`; one that still fails is kept as `failed`, with
-its error, and counted in `GET /api/settings/notify` and the page header.
-A redirect is refused, not followed.
+its error, and counted in `GET /api/settings/notify` and the page header;
+it is not sent again. A redirect is refused, not followed. Only a process
+that started the sender records events: `raildash serve`, not
+`raildash asp load`.
+
+A failure while recording an event is rolled back to its own savepoint and
+logged, so it never undoes the ASP or capture being stored.
 """
 
 from __future__ import annotations
@@ -40,7 +47,8 @@ import os
 import sys
 import threading
 import urllib.request
-from typing import Any, Mapping
+from contextlib import contextmanager
+from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
 from .guardrail_store import agent_ref
@@ -75,11 +83,21 @@ CREATE INDEX IF NOT EXISTS notify_events_state ON notify_events(state, created_a
 
 
 def checked_url(value: str, name: str) -> str:
-    """`value` if it is an http(s) URL with a host. The error doesn't echo
-    it: a webhook URL often carries its own secret."""
+    """`value` if it is an http(s) URL with a host, a valid port if any,
+    and no user info. The error doesn't echo it: a webhook URL often carries
+    its own secret."""
     parts = urlsplit(value)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise RuntimeError(f"{name} must be an http or https URL")
+    try:
+        parts.port  # raises on a port that isn't a number in range
+    except ValueError:
+        parts = None
+    if (
+        parts is None
+        or parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or "@" in parts.netloc
+    ):
+        raise RuntimeError(f"{name} must be an http or https URL with no user info")
     return value
 
 
@@ -94,6 +112,20 @@ class NotifyStore:
 
     # Set by `start_from_env` when a URL is configured.
     notifier: Any = None
+
+    @contextmanager
+    def _notify_guard(self) -> Iterator[None]:
+        """Record an event in a savepoint of the caller's transaction, so a
+        failure loses the event, logged, and never the evidence."""
+        self._db.execute("SAVEPOINT notify_hook")
+        try:
+            yield
+        except Exception as exc:  # noqa: BLE001 - evidence must still be stored
+            self._db.execute("ROLLBACK TO notify_hook")
+            self._db.execute("RELEASE notify_hook")
+            print(f"raildash: an outbound alert couldn't be recorded: {exc!r}", file=sys.stderr)
+            return
+        self._db.execute("RELEASE notify_hook")
 
     def _notify_locked(
         self, kind: str, key: str, identity_kind: str, identity_value: str, summary: str,
@@ -125,6 +157,15 @@ class NotifyStore:
         self, identity_kind: str, identity_value: str, alignment: Mapping[str, Any],
         result: Mapping[str, Any],
     ) -> None:
+        if self.notifier is None:
+            return
+        with self._notify_guard():
+            self._notify_drift_guarded(identity_kind, identity_value, alignment, result)
+
+    def _notify_drift_guarded(
+        self, identity_kind: str, identity_value: str, alignment: Mapping[str, Any],
+        result: Mapping[str, Any],
+    ) -> None:
         key = dedupe_key(
             "drift", identity_kind, identity_value, alignment["alignment_version_id"],
             json.dumps([result["change_count"], result["changes"]], sort_keys=True),
@@ -145,10 +186,13 @@ class NotifyStore:
         self, identity_kind: str, identity_value: str, rule: str, item: str, at: str, *,
         reopened: bool,
     ) -> None:
-        key = dedupe_key("data_action", identity_kind, identity_value, rule, item, at)
+        if self.notifier is None:
+            return
+        key = dedupe_key("guardrail", identity_kind, identity_value, rule, item, at)
         what = "more items than it lists one by one" if rule.startswith("(") else rule
         summary = f"Data guardrail flagged {what}" + (" again after it was acknowledged" if reopened else "")
-        self._notify_locked("data_action", key, identity_kind, identity_value, summary)
+        with self._notify_guard():
+            self._notify_locked("guardrail", key, identity_kind, identity_value, summary)
 
     def notify_pending(self, limit: int = 100) -> list[tuple[str, str]]:
         with self._lock:

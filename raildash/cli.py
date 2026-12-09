@@ -315,7 +315,7 @@ def _add_notify_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--notify-url",
         help="POST a short JSON event here on new drift or a data guardrail flag "
-        "(or RAILDASH_NOTIFY_URL)",
+        "(or RAILDASH_NOTIFY_URL); with `load`, only with --serve",
     )
     parser.add_argument(
         "--public-url",
