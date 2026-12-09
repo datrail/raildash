@@ -126,10 +126,42 @@ def test_vendored_schema_is_byte_for_byte_identical_to_railmon(name: str):
             pytest.fail(message + "; CI must check RailMon out and set RAILMON_SCHEMAS_DIR")
         pytest.skip(message)
     vendored = SCHEMAS / name
+    if vendored.read_bytes() != railmon_schema.read_bytes() and name in _AHEAD_OF_RAILMON:
+        # DR-366: RailDash takes `redaction_version` before RailMon's master
+        # sends it, since RailMon's image job runs RailDash's master. Until
+        # RailMon's schema has it too, the copies agree once it is dropped.
+        # Remove this branch when railmon's DR-366 PR merges.
+        ours = json.loads(vendored.read_text())
+        assert ours["properties"].pop("redaction_version", None) is not None
+        assert ours == json.loads(railmon_schema.read_text()), (
+            f"raildash/schemas/{name} has drifted from RailMon's copy "
+            f"({railmon_schema}) beyond DR-366's redaction_version"
+        )
+        return
     assert vendored.read_bytes() == railmon_schema.read_bytes(), (
         f"raildash/schemas/{name} has drifted from RailMon's copy "
         f"({railmon_schema}) -- re-vendor it byte-for-byte"
     )
+
+
+#: Schemas RailDash takes a field of before RailMon's master writes it (DR-366).
+_AHEAD_OF_RAILMON = frozenset({"evidence-bundle-v1.schema.json", "evidence-bundle-v2.schema.json"})
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_bundle_may_name_its_redaction_version(version: int):
+    # DR-366: RailMon writes asp_redaction.REDACTION_VERSION beside
+    # rule_pack_version. Optional, an integer of at least 1.
+    name = f"evidence-bundle-v{version}.schema.json"
+    bundle = _v2_bundle() if version == 2 else parse_bundle(BASELINE_RAW)
+    validate(name, {**bundle, "redaction_version": 1})
+    validate(name, bundle)
+    for bad in (0, "1", 1.5):
+        with pytest.raises(ValidationError):
+            validate(name, {**bundle, "redaction_version": bad})
+    # And ingest takes it.
+    parsed = parse_bundle(json.dumps({**bundle, "redaction_version": 1}).encode())
+    assert parsed["redaction_version"] == 1
 
 
 def test_deployment_keys_match_the_schemas_closed_set():

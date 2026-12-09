@@ -43,6 +43,11 @@
       "type": "integer",
       "minimum": 1
     },
+    "redaction_version": {
+      "type": "integer",
+      "minimum": 1,
+      "$comment": "DR-366: the asp_spelling URL redaction rule (asp_redaction.REDACTION_VERSION) the bundle's values passed. Optional: a bundle from before it carries none."
+    },
     "sandbox": {
       "type": "object",
       "required": ["inputs_attempted", "attributes"],
