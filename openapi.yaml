@@ -149,6 +149,48 @@ paths:
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: ASP not found}
 
+  /api/asps/{asp_id}/visibility:
+    get:
+      operationId: getAspVisibility
+      summary: Get what datRail couldn't see for one ASP
+      description: |
+        Token-gated (`X-RailDash-Token`), read-only. `gaps` lists every
+        attribute whose evidence status is BLIND, FAILED or PARTIAL: the
+        sandbox's first, then each agent's in `agent_key` order. `scope` is
+        null in a v1 bundle, which has one scope, and `sandbox` or `agent` in
+        a v2 one. `not_collected` is what RailMon's current rule pack never
+        collects, for any agent.
+      parameters:
+        - {$ref: '#/components/parameters/AspId'}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      responses:
+        '200':
+          description: The ASP's visibility gaps
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [gaps, not_collected]
+                properties:
+                  gaps:
+                    type: array
+                    items:
+                      type: object
+                      required: [attribute, scope, agent_key, status, reason, tier, note]
+                      properties:
+                        attribute: {type: string}
+                        scope: {type: [string, 'null'], enum: [sandbox, agent, null]}
+                        agent_key: {type: [string, 'null']}
+                        status: {enum: [BLIND, FAILED, PARTIAL]}
+                        reason: {type: [string, 'null']}
+                        tier: {enum: [declared, interrogated, observed]}
+                        note: {type: [string, 'null']}
+                  not_collected:
+                    type: array
+                    items: {type: string}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: ASP not found}
+
   /api/asps/{asp_id}/drift/explained:
     get:
       operationId: getAspDriftExplained
@@ -1136,8 +1178,9 @@ components:
         The local write token: `RAILDASH_TOKEN` if set, otherwise the contents
         of `<db path>.token` (0600), which RailDash creates on first start and
         reuses across restarts. Required on every write route, on every
-        guardrail route, and on the four reads that carry exact evidence
-        (`bundle`, `raw`, `drift/explained`, `profile/kernel-file-access`).
+        guardrail route, and on the five reads that carry exact evidence
+        (`bundle`, `raw`, `visibility`, `drift/explained`,
+        `profile/kernel-file-access`).
       schema: {type: string}
     RailDashCaptureToken:
       name: X-RailDash-Token

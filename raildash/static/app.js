@@ -875,6 +875,54 @@ async function renderInspectToggle(key, aspId) {
   return wrap;
 }
 
+// What datRail couldn't see for one ASP, in one place: every attribute
+// RailMon answered only in part or not at all, then what its rule pack never
+// collects. From `GET /api/asps/{asp_id}/visibility`.
+function visibilityScope(gap) {
+  if (gap.scope === "sandbox") return "shared by the sandbox";
+  if (gap.scope === "agent") return `agent ${gap.agent_key}`;
+  return null;
+}
+
+function renderVisibilityGap(gap) {
+  const item = el("li", "asp-visibility-gap");
+  const head = el("div", "kernel-file-qualifiers");
+  const [glyph, tone] = EVIDENCE_STATUS[gap.status] || ["?", "pill-none"];
+  head.append(el("span", `pill ${tone}`, `${glyph} ${gap.status}`));
+  head.append(el("span", "asp-change-name", gap.attribute));
+  const scope = visibilityScope(gap);
+  if (scope) head.append(el("span", "muted", scope));
+  head.append(el("span", "evidence-class", `evidence: ${gap.tier}`));
+  item.append(head);
+  if (gap.reason) item.append(el("p", null, `Reason: ${guardrailReason(gap.reason)}`));
+  if (gap.note) item.append(el("p", "note", gap.note));
+  return item;
+}
+
+async function renderVisibilityGaps(aspId) {
+  const section = el("section", "asp-visibility");
+  section.append(el("h4", null, "What datRail couldn't see"));
+  let result;
+  try {
+    result = await getJSONWithToken(`/api/asps/${encodeURIComponent(aspId)}/visibility`);
+  } catch (error) {
+    section.append(errorMessage(`Could not load what datRail couldn't see: ${error.message}`));
+    return section;
+  }
+  if (result.gaps.length) {
+    const list = el("ul", "asp-visibility-gaps");
+    result.gaps.forEach((gap) => list.append(renderVisibilityGap(gap)));
+    section.append(list);
+  } else {
+    section.append(el("p", "muted", "RailMon answered every attribute this ASP's rule pack collects."));
+  }
+  section.append(el("p", "muted", "RailMon's rule pack never collects, for any agent:"));
+  const never = el("ul", "asp-visibility-never");
+  result.not_collected.forEach((entry) => never.append(el("li", null, entry)));
+  section.append(never);
+  return section;
+}
+
 const ASP_HISTORY_PAGE_SIZE = 20;
 
 function historyStatus(item) {
@@ -1186,6 +1234,7 @@ async function drawAspAlignments(focusKey, focusAction) {
     }
 
     card.append(await renderInspectToggle(key, asp.asp_id));
+    card.append(await renderVisibilityGaps(asp.asp_id));
 
     if (drift && drift.change_count > 0) {
       card.append(renderDriftGroups(drift));

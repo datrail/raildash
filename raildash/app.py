@@ -45,6 +45,7 @@ from . import openshell_policy as osp
 from . import api_specs
 from . import capture_plan
 from . import rail_center_plan
+from .visibility import visibility
 from .store import Store
 from .asp import (
     DEFAULT_DRIFT_PAGE_SIZE,
@@ -878,6 +879,19 @@ def api_asp_raw(asp_id: str) -> Response:
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@app.get("/api/asps/{asp_id}/visibility", dependencies=[Depends(require_local_token)])
+def api_asp_visibility(asp_id: str) -> dict[str, Any]:
+    """What datRail couldn't see for one ASP: every BLIND, FAILED or PARTIAL
+    attribute with its scope, reason, tier and note, and what RailMon's rule
+    pack never collects. Read-only. Token-gated like the bundle view: a note
+    can carry evidence detail the summary routes do not.
+    """
+    bundle = get_store().asp_bundle(asp_id)
+    if bundle is None:
+        raise HTTPException(404, "no such ASP")
+    return visibility(bundle)
 
 
 @app.get(
