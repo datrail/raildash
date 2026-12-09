@@ -6,9 +6,10 @@ with a plan, at main 5ec1b4e, limited to what RailDash uses:
 
 - `parse_plan`: `capture/plan.rs`'s `accept_plan`, the plan's shape and the
   proxy's ceilings, then its schema major and redaction version. A plan
-  the proxy wouldn't apply is refused whole (`CapturePlanError`). Taking
-  the plan out of Rail Center's `/v1/dg-bundle` answer first
-  (`_plan_of_bundle`) is RailDash's own; the port reads a bare plan.
+  the proxy wouldn't apply is refused whole (`CapturePlanError`). Rail
+  Center's `GET /v1/capture-plan` serves the plan bare, as the port reads
+  it; taking the plan out of an older Rail Center's `/v1/dg-bundle` answer
+  first (`_plan_of_bundle`) is RailDash's own.
 - `take`: `capture/compile.rs` and `capture/call.rs`, the first entry whose
   `match` holds for a call, in plan order, among those implying the call's
   host or none. A refused entry (an op this reader doesn't know, a path a
@@ -496,8 +497,9 @@ def _entry(value: Any) -> Entry:
 
 
 def _plan_of_bundle(document: Any) -> Any:
-    """The plan in Rail Center's `GET /v1/dg-bundle` answer (RC-562,
-    rail-center `registry/dg_bundle.py`): `{agent, content_hash,
+    """The plan in an older Rail Center's `GET /v1/dg-bundle` answer
+    (RC-562; rail-center#427 renamed the route `GET /v1/capture-plan` and
+    serves the plan bare): `{agent, content_hash,
     generated_at, plan}`, with no `schema_version` at its root. A document
     with one, or without a `plan`, is read as the plan itself. The bundle's
     `agent` is the pair the plan names, or the document isn't one plan."""
@@ -518,8 +520,9 @@ def parse_plan(raw: bytes) -> Plan:
     """A capture plan document as the proxy accepts it (`accept_plan`):
     its `schema_version`'s major, then its shape and ceilings, then its
     `redaction_version`. Raises `CapturePlanError` with why for one the
-    proxy would refuse. The document is the plan, or Rail Center's
-    `GET /v1/dg-bundle` answer carrying it (`_plan_of_bundle`); `sha256`
+    proxy would refuse. The document is the plan, as Rail Center's
+    `GET /v1/capture-plan` serves it, or an older `GET /v1/dg-bundle`
+    answer carrying it (`_plan_of_bundle`); `sha256`
     is over the bytes as given."""
     if len(raw) > MAX_PLAN_BYTES:
         raise CapturePlanError(f"a capture plan is at most {MAX_PLAN_BYTES} bytes")

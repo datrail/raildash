@@ -724,9 +724,10 @@ paths:
       operationId: importCapturePlan
       summary: Import the capture plan Rail Center serves the proxy
       description: |
-        Token-gated (DR-351, DR-353). The body is Rail Center's
-        `GET /v1/dg-bundle` answer (`{agent, content_hash, generated_at,
-        plan}`) or the plan in it (schema 1.x), at most 4 MiB, and it
+        Token-gated (DR-351, DR-353, DR-361). The body is Rail Center's
+        `GET /v1/capture-plan` answer, the plan itself (schema 1.x), or an
+        older Rail Center's `GET /v1/dg-bundle` answer carrying it
+        (`{agent, content_hash, generated_at, plan}`), at most 4 MiB, and it
         replaces any plan imported before. A bundle whose `agent` isn't its
         plan's is refused. The plan is read as the proxy reads it:
         a call one of its entries takes is keyed by that entry's context

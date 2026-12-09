@@ -206,7 +206,7 @@ def test_a_document_that_isnt_a_plan_is_refused():
 
 
 def dg_bundle(plan: dict | None = None, **changes) -> dict:
-    """Rail Center's `GET /v1/dg-bundle` answer (RC-562): the plan inside
+    """An older Rail Center's `GET /v1/dg-bundle` answer (RC-562): the plan inside
     `{agent, content_hash, generated_at, plan}`, no schema_version at the root."""
     bundle = {"agent": {"host_id": "host-1", "sandbox_name": "agent-1"},
               "content_hash": "sha256:" + "1" * 64, "generated_at": "2026-12-07T00:00:00Z",

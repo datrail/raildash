@@ -342,7 +342,7 @@ token, including both reads:
 | `POST /api/api-specs?host=...` (the spec file) | Import an API spec: an OpenAPI 3.x file (JSON or YAML) for one host, replacing any it had; 422 says what was wrong with a bad host or a file that isn't a spec |
 | `DELETE /api/api-specs/{host}` | Remove a host's spec; 404 when it has none |
 | `GET /api/capture-plan` | `{"plan": ...}`: the imported capture plan's version, content hash, agent and entries, or `null` |
-| `POST /api/capture-plan` (the plan document) | Import a capture plan: Rail Center's `GET /v1/dg-bundle` answer, or the plan in it (schema 1.x), replacing any imported before; 422 says why for one the proxy would refuse, or a bundle whose agent isn't its plan's |
+| `POST /api/capture-plan` (the plan document) | Import a capture plan: Rail Center's `GET /v1/capture-plan` answer, the plan itself (schema 1.x), or an older Rail Center's `GET /v1/dg-bundle` answer carrying it, replacing any imported before; 422 says why for one the proxy would refuse, or a bundle whose agent isn't its plan's |
 | `DELETE /api/capture-plan` | Remove the capture plan; 404 when there is none |
 | `GET /api/data-actions/tool?name=...` | One tool's classification (actions, reasons) and the schemas behind it, for the panel's **Why** |
 | `POST /api/guardrails/{agent_ref}/egress-containment` `{}` or `{"require": "allow_list_enforced"}` | Require containment: a new version that requires the agent's egress be contained; `starts_violated` says whether the newest ASP already fails it |
@@ -525,8 +525,7 @@ follow:
   spec requires". **Allow this** lists the operation in
   `out_of_spec_calls.credential_optional`.
 
-With a capture plan imported (Rail Center's `GET /v1/dg-bundle` answer, or
-the plan in it, through **Import a capture plan** in the Guardrail panel), a call one of its entries
+With a capture plan imported (Rail Center's `GET /v1/capture-plan` answer, through **Import a capture plan** in the Guardrail panel), a call one of its entries
 takes is tied to the accounts that entry's context keys name instead (a body
 field, a query parameter or a path segment; a key on the host, the method or
 the MCP tool names the call, not an account), read as datrail/railguard's
