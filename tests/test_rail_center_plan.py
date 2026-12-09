@@ -4,6 +4,7 @@ datrail/railguard's proxy polls it. Rail Center is a local HTTP server here.
 
 from __future__ import annotations
 
+import functools
 import json
 import threading
 import time
@@ -35,6 +36,9 @@ class RailCenter:
             def do_GET(self) -> None:  # noqa: N802
                 center.requests.append({"path": self.path, "headers": dict(self.headers)})
                 answer = center.answers.pop(0) if len(center.answers) > 1 else center.answers[0]
+                if answer[0] in ("trickle-head", "trickle-body"):
+                    center.trickle(self, *answer)
+                    return
                 if answer[0] == "sleep":
                     time.sleep(answer[1])
                     answer = (200, PLAN_RAW)
@@ -58,6 +62,26 @@ class RailCenter:
 
     def answer(self, *answers: tuple) -> None:
         self.answers = list(answers)
+
+    @staticmethod
+    def trickle(handler: BaseHTTPRequestHandler, how: str, every: float) -> None:
+        """One byte every `every` seconds, of the headers or of the body,
+        each wait shorter than the fetch's silence."""
+        head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(PLAN_RAW)}\r\n\r\n".encode()
+        if how == "trickle-body":
+            handler.wfile.write(head)
+            handler.wfile.flush()
+            head, rest = b"", PLAN_RAW
+        else:
+            rest = head + PLAN_RAW
+            head = b""
+        try:
+            for byte in rest:
+                handler.wfile.write(bytes([byte]))
+                handler.wfile.flush()
+                time.sleep(every)
+        except OSError:
+            pass
 
 
 @pytest.fixture
@@ -246,6 +270,36 @@ def test_a_silent_rail_center_is_a_failure_that_may_pass(store, center, token_fi
     assert fetcher.run_once() == approx(5)
     assert "couldn't be reached" in fetcher.view()["last_error"]
     assert store.capture_plan_view() == {"plan": None}
+
+
+@pytest.mark.parametrize("how", ["trickle-head", "trickle-body"])
+def test_a_trickle_is_cut_at_the_deadline(store, center, token_file, how):
+    """Each byte comes well within the silence allowed, and the fetch still
+    ends at its deadline, for the headers and for the body alike."""
+    center.answer((how, 0.1))
+    settings = rcp.SourceSettings.from_env(env(center, token_file))
+    fetcher = rcp.CapturePlanSource(store, settings, jitter=lambda: 1.0,
+                                    fetch=functools.partial(rcp.fetch, deadline=1.0, silence=0.5))
+    started = time.monotonic()
+    assert fetcher.run_once() == approx(5)
+    assert time.monotonic() - started < 2.0
+    assert "past its 1 s deadline" in fetcher.view()["last_error"]
+    assert store.capture_plan_view() == {"plan": None}
+
+
+def test_a_plan_removed_by_hand_during_a_fetch_comes_back(store, center, token_file):
+    center.answer((200, PLAN_RAW))
+    fetcher = source(store, center, token_file)
+    fetcher.run_once()
+
+    def removed_meanwhile(settings):
+        store.remove_capture_plan()
+        return rcp.fetch(settings)
+
+    fetcher._fetch = removed_meanwhile  # noqa: SLF001
+    fetcher.run_once()
+    assert store.capture_plan_view()["plan"]["content_hash"] == PLAN["content_hash"]
+    assert fetcher.view()["plan_from_source"]
 
 
 def test_a_plan_the_parser_refuses_is_kept_out(store, center, token_file):

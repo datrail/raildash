@@ -20,7 +20,8 @@ It follows the proxy's poller, datrail/railguard's
 - `GET /v1/capture-plan?host_id=…&sandbox_name=…` with `Accept:
   application/json` and `Cache-Control: no-cache`, no proxy from the
   environment and no redirect followed (a 3xx is an answer like a 4xx); 10 s
-  for the whole fetch, 5 s of silence, at most `MAX_PLAN_BYTES` read.
+  for the whole fetch (connecting, headers and body; the socket is shut at
+  the deadline), 5 s of silence, at most `MAX_PLAN_BYTES` read.
 - A fetch at start, then every interval from the start of the last fetch,
   scaled by a jitter from 0.8 to 1.2. A failure that may pass (no answer, a
   408, 429 or 5xx) backs off 5 s, doubling to 320 s or the interval if
@@ -40,26 +41,27 @@ Where RailDash differs, since it isn't the proxy:
 - A `204` removes the plan only when it came from Rail Center. A plan the
   user imported by hand stays until Rail Center serves one: the proxy holds
   no other kind, and dropping a user's import every interval would undo it.
-  A manual import replaces the fetched plan until the next fetch whose
-  `content_hash` differs from it; removing the plan by hand brings Rail
-  Center's back at the next fetch.
+  A plan imported by hand is replaced at the next fetch whenever Rail
+  Center's current plan has a different `content_hash` from it, whether or
+  not that plan is new; removing the plan by hand brings Rail Center's back
+  at the next fetch.
 - The body is asked for as `identity` only; the proxy also takes gzip.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import random
 import re
+import socket
+import ssl
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from http.client import HTTPResponse
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlencode, urlsplit
@@ -179,59 +181,94 @@ class FetchFailed(Exception):
         self.transient = transient
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is an answer, not followed: following one would carry the
-    credential elsewhere."""
+def _cut(connection: http.client.HTTPConnection) -> None:
+    """The deadline: shut the socket, so a read blocked on it returns."""
+    sock = connection.sock
+    if sock is not None:
+        try:
+            # The plain socket's: an SSL socket's own would unwrap TLS under
+            # the reader.
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            pass
 
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # noqa: D401
-        return None
+
+def _connection(url: str, silence: float) -> tuple[http.client.HTTPConnection, str]:
+    """A connection to the URL's host, and the request target. `http.client`
+    follows no redirect and reads no proxy from the environment, as the
+    proxy's client."""
+    parts = urlsplit(url)
+    target = parts.path + ("?" + parts.query if parts.query else "")
+    if parts.scheme == "https":
+        return http.client.HTTPSConnection(parts.hostname, parts.port, timeout=silence,
+                                           context=ssl.create_default_context()), target
+    return http.client.HTTPConnection(parts.hostname, parts.port, timeout=silence), target
 
 
-# No proxy from the environment, as the proxy's client.
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
-
-
-def fetch(settings: SourceSettings) -> Answer:
-    """One `GET` of the plan, as the proxy's client makes it."""
-    request = urllib.request.Request(settings.endpoint(), headers={
-        "Accept": "application/json",
-        "Accept-Encoding": "identity",
-        "Cache-Control": "no-cache",
-        "Authorization": f"Bearer {settings.token}",
-    })
-    started = time.monotonic()
+def fetch(settings: SourceSettings, *, deadline: float | None = None, silence: float | None = None) -> Answer:
+    """One `GET` of the plan, as the proxy's client makes it: `deadline`
+    (default `DEADLINE`) bounds the whole fetch, connecting, the headers and
+    the body, and `silence` (default `SILENCE`) each wait for a byte."""
+    deadline = DEADLINE if deadline is None else deadline
+    silence = SILENCE if silence is None else silence
+    ends = time.monotonic() + deadline
+    late = FetchFailed(f"the fetch ran past its {deadline:g} s deadline", transient=True)
+    connection, target = _connection(settings.endpoint(), min(silence, deadline))
+    timer: threading.Timer | None = None
     try:
-        response: HTTPResponse = _OPENER.open(request, timeout=SILENCE)  # noqa: S310 - the configured URL
-    except urllib.error.HTTPError as exc:
-        exc.close()
-        return Answer(exc.code)
-    except (urllib.error.URLError, OSError) as exc:
-        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-        raise FetchFailed(f"Rail Center couldn't be reached: {reason}", transient=True) from None
-    with response:
+        connection.connect()
+        left = ends - time.monotonic()
+        if left <= 0:
+            raise late
+        # Past the deadline the socket is shut, so headers or a body that
+        # trickle in can't hold the fetch longer.
+        timer = threading.Timer(left, _cut, (connection,))
+        timer.daemon = True
+        timer.start()
+        connection.request("GET", target, headers={
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+            "Cache-Control": "no-cache",
+            "Authorization": f"Bearer {settings.token}",
+        })
+        response = connection.getresponse()
         if response.status != 200:
             return Answer(response.status)
-        encoding = (response.headers.get("Content-Encoding") or "identity").strip().lower()
+        encoding = (response.getheader("Content-Encoding") or "identity").strip().lower()
         if encoding != "identity":
             raise FetchFailed(f"the response's Content-Encoding is {encoding[:64]}, and only identity is read",
                               transient=False)
-        length = response.headers.get("Content-Length")
+        length = response.getheader("Content-Length")
         if length and length.isdigit() and int(length) > capture_plan.MAX_PLAN_BYTES:
             raise FetchFailed(f"the response is past the {capture_plan.MAX_PLAN_BYTES} bytes read", transient=False)
         body = bytearray()
-        try:
-            while chunk := response.read(64 * 1024):
-                body += chunk
-                if len(body) > capture_plan.MAX_PLAN_BYTES:
-                    raise FetchFailed(f"the response is past the {capture_plan.MAX_PLAN_BYTES} bytes read",
-                                      transient=False)
-                if time.monotonic() - started > DEADLINE:
-                    raise FetchFailed(f"the fetch ran past its {DEADLINE:g} s deadline", transient=True)
-        except OSError as exc:
-            raise FetchFailed(f"Rail Center's answer broke off: {exc}", transient=True) from None
-    if time.monotonic() - started > DEADLINE:
-        raise FetchFailed(f"the fetch ran past its {DEADLINE:g} s deadline", transient=True)
-    return Answer(200, bytes(body))
+        while True:
+            left = ends - time.monotonic()
+            if left <= 0:
+                raise late
+            if connection.sock is not None:
+                connection.sock.settimeout(min(silence, left))
+            chunk = response.read1(64 * 1024)
+            if not chunk:
+                break
+            body += chunk
+            if len(body) > capture_plan.MAX_PLAN_BYTES:
+                raise FetchFailed(f"the response is past the {capture_plan.MAX_PLAN_BYTES} bytes read",
+                                  transient=False)
+        if time.monotonic() >= ends:
+            raise late  # the body may have ended only because the socket was shut
+        return Answer(200, bytes(body))
+    except FetchFailed:
+        raise
+    except (OSError, http.client.HTTPException) as exc:
+        if time.monotonic() >= ends:
+            raise late from None
+        reason = exc if str(exc) else type(exc).__name__
+        raise FetchFailed(f"Rail Center couldn't be reached or broke off: {reason}", transient=True) from None
+    finally:
+        if timer is not None:
+            timer.cancel()
+        connection.close()
 
 
 def _answered(status: int) -> FetchFailed:
@@ -306,9 +343,15 @@ class CapturePlanSource:
 
     def _attempt(self) -> bool:
         """Whether the wait before the next fetch backs off."""
-        held = self.store.capture_plan_view()["plan"]
         try:
             answer = self._fetch(self.settings)
+        except FetchFailed as exc:
+            self._failed(str(exc))
+            return exc.transient or self._held() is None
+        # The plan held is read after the fetch, so one removed by hand
+        # meanwhile is imported again rather than taken as unchanged.
+        held = self._held()
+        try:
             if answer.status == 204:
                 self._no_plan()
                 return False
@@ -318,6 +361,9 @@ class CapturePlanSource:
         except FetchFailed as exc:
             self._failed(str(exc))
             return exc.transient or held is None
+
+    def _held(self) -> dict[str, Any] | None:
+        return self.store.capture_plan_view()["plan"]
 
     def _plan(self, body: bytes, held: dict[str, Any] | None) -> bool:
         try:

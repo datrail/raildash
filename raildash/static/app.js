@@ -1810,7 +1810,7 @@ function capturePlanSourceLine(plan, source) {
       ? "Rail Center holds no plan for this agent; the plan imported by hand stays"
       : "Rail Center holds no plan for this agent");
   } else if (plan && !source.plan_from_source && !source.last_error) {
-    parts.push("the plan shown was imported by hand; Rail Center's next different plan replaces it");
+    parts.push("the plan shown was imported by hand; the next check replaces it if Rail Center's current plan differs");
   }
   line.append(el("span", "muted", parts.join(" · ")));
   if (source.last_error) {

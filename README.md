@@ -562,8 +562,10 @@ past, an error status, a redirect, a body past 4 MiB) or a plan RailDash
 refuses leaves the plan held in place; a failure that may pass (no answer,
 408, 429, 5xx) is retried after 5 s, doubling to 320 s or the interval. When
 Rail Center holds no plan for the agent (`204`), its plan is removed; a plan
-you imported by hand stays until Rail Center serves one, and Rail Center's
-next plan with a different `content_hash` replaces it. With none of these
+you imported by hand stays until Rail Center serves one. A plan imported by
+hand is replaced at the next fetch whenever Rail Center's current plan has a
+different `content_hash`, even if Rail Center's plan hasn't changed; a plan
+removed by hand comes back at the next fetch. With none of these
 set, RailDash fetches nothing.
 
 A version with one of the three members is contract v7; each is written

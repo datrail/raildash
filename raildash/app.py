@@ -105,7 +105,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         if capture_plan_source is not None:
-            capture_plan_source.stop()
+            # Off the event loop: the join waits for a fetch in flight.
+            await run_in_threadpool(capture_plan_source.stop)
             capture_plan_source = None
 
 
