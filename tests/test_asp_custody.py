@@ -541,3 +541,46 @@ def test_acceptance_oracle_refuses_an_existing_database(tmp_path):
             main()
         finally:
             sys.argv = old_argv
+
+
+def test_drift_explained_says_whether_a_change_is_the_agents_or_only_visibility(tmp_path):
+    """DR-359: a change only in what RailMon could see (a source's reach, a
+    BLIND side, or qualifiers alone) is `visibility`; a new destination is the
+    agent's. The counts cover every change held, not just the page."""
+    store = Store(tmp_path / "raildash.db")
+    baseline = store.load_asp(FIXTURE.read_bytes())
+    version = store.lock_alignment(baseline["asp_id"], "v1.0")
+    store.switch_alignment(version["alignment_version_id"])
+    value = copy.deepcopy(parse_bundle(FIXTURE.read_bytes()))
+    value["bundle_id"] = "bnd-causes"
+    value["collected_at"] = "2026-09-24T01:00:00Z"
+    attributes = value["attributes"]
+    # RailMon could not read the tool names before and can now.
+    attributes["tool_names"] = {
+        "status": "ANSWERED", "tier": "observed", "value": ["search"], "authored_by": "none",
+        "method": "AgentSight snapshot",
+    }
+    # The same empty list, read another way: qualifiers alone.
+    attributes["credential_inventory"]["method"] = "env scan, second pass"
+    # The image layers are reachable now.
+    value["inputs_attempted"]["image"] = {"attempted": True, "reached": True}
+    # And the agent itself declares a new destination.
+    attributes["declared_destinations"] = {
+        "status": "ANSWERED", "tier": "declared", "value": ["new.example"], "authored_by": "none",
+    }
+    current = store.load_asp(json.dumps(value, sort_keys=True).encode())
+
+    explained = store.drift_explained(current["asp_id"])
+    causes = {change["name"]: change["cause"] for change in explained["changes"]}
+    assert causes == {
+        "tool_names": "visibility",
+        "credential_inventory": "visibility",
+        "image": "visibility",
+        "declared_destinations": "agent",
+    }
+    assert explained["cause_counts"] == {"agent": 1, "visibility": 3}
+
+    page = store.drift_explained(current["asp_id"], limit=1, offset=0)
+    assert len(page["changes"]) == 1
+    assert page["cause_counts"] == {"agent": 1, "visibility": 3}
+    store.close()

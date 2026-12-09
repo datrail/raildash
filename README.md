@@ -891,6 +891,16 @@ for byte as `raildash/asp_spelling.py` and `raildash/asp_normalize.py`, and CI
 checks them against RailMon's copies. The stored bundle keeps every value as
 RailMon sent it, and drift-explained shows those values.
 
+Drift-explained also says whose each change is. A change is `visibility`
+when it is only in what RailMon could see: a source it reached or not, an
+attribute it could not read on either side (`BLIND` or `FAILED`), or the
+same value with only its status, reason, tier, method or note moved. Every
+other change, including an attribute added or removed and a change of
+`authored_by` or `attestation_ref`, is `agent`. The view tags each row, and
+says so up front when no change is the agent's, as after a baseline locked
+from a scan-only run; when the result was capped, it says the changes not
+kept may be the agent's instead.
+
 A v2 bundle whose sandbox scope and an agent scope give different readings
 of one attribute is refused at intake, as Rail Center refuses it. RailMon
 gives each attribute to one scope, so such a bundle comes from a broken

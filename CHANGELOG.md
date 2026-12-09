@@ -8,9 +8,16 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Added
+
+- The drift view says whose each change is: one only in what datRail could see (a source RailMon reached or not, an attribute it couldn't read before or now, or the same value read another way) is tagged as such and no longer reads like the agent doing something new, and when no change is the agent's the view says so up front. `GET /api/asps/{id}/drift/explained` gives each change a `cause` (`agent` or `visibility`) and the response `cause_counts` (DR-359).
+
+## [v0.2.0-rc.24] - 2026-12-09
+
 ### Changed
 
 - An ASP that can't be compared because RailMon's rule pack or bundle version differs from the baseline's says which changed ("RailMon's rule pack upgraded from 22 to 23") and that this alone doesn't mean the agent changed, beside the offer to lock it as the next version (DR-356).
+- The image pins opentelemetry-api 1.46.1 and the package allows it below 1.47; 1.46.1 no longer breaks the call fastapi's telemetry makes, which DR-350 had held back 1.46.0 for (#165).
 
 ## [v0.2.0-rc.23] - 2026-12-07
 
@@ -275,6 +282,9 @@ into that one commit.
 
 - `INSTALL.md`, the canonical install guide, linked from the README ([#16](https://github.com/datrail/raildash/pull/16)).
 
+[v0.2.0-rc.24]: https://github.com/datrail/raildash/compare/v0.2.0-rc.23...v0.2.0-rc.24
+[v0.2.0-rc.23]: https://github.com/datrail/raildash/compare/v0.2.0-rc.22...v0.2.0-rc.23
+[v0.2.0-rc.22]: https://github.com/datrail/raildash/compare/v0.2.0-rc.21...v0.2.0-rc.22
 [v0.2.0-rc.21]: https://github.com/datrail/raildash/compare/v0.2.0-rc.20...v0.2.0-rc.21
 [v0.2.0-rc.20]: https://github.com/datrail/raildash/compare/v0.2.0-rc.19...v0.2.0-rc.20
 [v0.2.0-rc.19]: https://github.com/datrail/raildash/compare/v0.2.0-rc.18...v0.2.0-rc.19
