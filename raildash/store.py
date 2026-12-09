@@ -62,6 +62,7 @@ from .guardrail_store import EVERY_AGENT, GUARDRAIL_SCHEMA, MARK_CHECK_FAILED, G
 from . import tool_schemas as _tool_schemas
 from .data_actions_store import DATA_ACTIONS_SCHEMA, DataActionsStore, capture_ref
 from .learning_store import LEARNING_SCHEMA, LearningStore, learning_hours
+from .notify import NOTIFY_SCHEMA, NotifyStore
 
 CREDENTIAL_REDACTION_SCHEMA_VERSION = 1
 MIGRATION_BATCH_ROWS = 16
@@ -306,7 +307,7 @@ BEGIN SELECT RAISE(ABORT, 'alignment versions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS alignment_versions_immutable_delete
 BEFORE DELETE ON alignment_versions
 BEGIN SELECT RAISE(ABORT, 'alignment versions are immutable'); END;
-""" + GUARDRAIL_SCHEMA + DATA_ACTIONS_SCHEMA + LEARNING_SCHEMA
+""" + GUARDRAIL_SCHEMA + DATA_ACTIONS_SCHEMA + LEARNING_SCHEMA + NOTIFY_SCHEMA
 
 SCHEMA_TABLES = frozenset(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA))
 # Columns `_ensure_multi_agent_columns`/`_ensure_content_columns` add to a
@@ -420,7 +421,7 @@ def _reads(method):
     return locked
 
 
-class Store(GuardrailCustody, DataActionsStore, LearningStore):
+class Store(GuardrailCustody, DataActionsStore, LearningStore, NotifyStore):
     """A SQLite-backed store. Safe to share across FastAPI's threadpool.
 
     `check_same_thread=False` plus one lock rather than a connection pool:
@@ -1011,7 +1012,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
                     identity_value,
                 ),
             )
-            self._compare_active_locked(asp_id, raw, identity_kind, identity_value)
+            self._compare_active_locked(asp_id, raw, identity_kind, identity_value, notify=True)
             self._learning_on_asp_locked(asp_id, identity_kind, identity_value, stored_at)
             self._guardrail_asp_received(asp_id, identity_kind, identity_value)
             self._guardrail_on_asp(asp_id, bundle, identity_kind, identity_value)
@@ -1041,7 +1042,8 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         ).fetchone() is not None
 
     def _compare_active_locked(
-        self, asp_id: str, raw: bytes, identity_kind: str, identity_value: str
+        self, asp_id: str, raw: bytes, identity_kind: str, identity_value: str,
+        *, notify: bool = False,
     ) -> None:
         active = self._db.execute(
             """SELECT v.*, a.exact_bundle AS baseline_bundle
@@ -1075,6 +1077,9 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
                 json.dumps(result, ensure_ascii=False, separators=(",", ":")),
             ),
         )
+        # Only a newly stored ASP alerts (DR-364); a switch is made on the page.
+        if notify and result["has_drift"]:
+            self._notify_drift_locked(identity_kind, identity_value, active, result)
 
     @contextmanager
     def _write_transaction(self) -> Iterator[None]:

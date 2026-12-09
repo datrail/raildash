@@ -88,6 +88,40 @@ images from source.
 covers prerequisites, platform support, settings (including the RailDash
 token), published images, verification, and troubleshooting.
 
+## Alerts
+
+RailDash can tell you about new drift or a Data Guardrail flag without the
+page open: set one URL, and it POSTs a short JSON event there. Put a generic
+webhook, Slack, mail or a pager behind it. Off unless set:
+
+| Setting | Meaning |
+| --- | --- |
+| `RAILDASH_NOTIFY_URL` or `raildash serve --notify-url` | The http or https URL events are POSTed to. |
+| `RAILDASH_PUBLIC_URL` or `--public-url` | Optional: the address RailDash is opened at, so the event's `link` is absolute; otherwise it is a path. |
+
+```json
+{"id": "625a52ee…", "kind": "drift", "time": "2026-12-09T10:50:02.246020Z",
+ "agent": {"kind": "deployment_environment", "value": {"deployment": "payments-agent", "namespace": "production"}},
+ "agent_ref": "agt-d4378865d691552a29127d71",
+ "summary": "2 changes against baseline v1.0 (2 attributes)",
+ "link": "http://127.0.0.1:8000/#asp-alignment-h"}
+```
+
+`drift` is sent when a newly stored ASP drifts from the agent's active
+baseline, once per agent, baseline and set of changes. `data_action` is sent
+when the guardrail opens a row, or a hit re-opens an acknowledged one
+(`"summary": "Data guardrail flagged uploads"`); further hits on an open row,
+and the re-check when a guardrail is adopted, edited or switched, send
+nothing. An event never carries a captured body, header, query, file
+content, host or token. `id` is the same on a retry, so a receiver can drop a
+repeat.
+
+Events are kept in the database, so one is sent once across a restart too,
+by a background thread: ingest never waits for it. A send is tried four
+times with backoff, 5 s each, and a redirect is refused. The header shows
+where alerts go (the host only) and how many were sent or failed;
+`GET /api/settings/notify` gives the same, with the last failure's reason.
+
 ## Architecture
 
 ```mermaid

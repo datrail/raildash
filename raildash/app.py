@@ -46,6 +46,7 @@ from . import api_specs
 from . import capture_plan
 from . import rail_center_plan
 from .visibility import visibility
+from . import notify
 from .store import Store
 from .asp import (
     DEFAULT_DRIFT_PAGE_SIZE,
@@ -125,6 +126,8 @@ store = Store(os.environ.get("RAILDASH_DB", "raildash.db"))
 # DR-205: the data-actions classifier's opt-in model step; off unless
 # RAILDASH_CLASSIFIER_MODEL_URL and _MODEL are set (classifier_model.py).
 classifier_model.start_from_env(store)
+# DR-364: outbound alerts; off unless RAILDASH_NOTIFY_URL is set (notify.py).
+notify.start_from_env(store)
 
 
 def get_store() -> Store:
@@ -1019,6 +1022,14 @@ def api_get_asp_retention() -> dict[str, int]:
     """Current ASP retention bounds. Read-only and unauthenticated like the
     other settings-adjacent metadata above -- it carries counts, not evidence."""
     return get_store().get_asp_retention()
+
+
+@app.get("/api/settings/notify")
+def api_get_notify() -> dict[str, Any]:
+    """Whether outbound alerts are on, the host they go to (never the URL,
+    which may hold a secret) and how delivery went (DR-364). Counts and an
+    error reason, not evidence, like the retention bounds above."""
+    return get_store().notify_status()
 
 
 @app.post(

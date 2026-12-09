@@ -128,6 +128,39 @@ def test_asp_alignment_survives_refresh_focus_and_theme_switch(tmp_path):
             process.wait(timeout=5)
 
 
+def test_the_header_says_where_alerts_go_only_when_they_are_on(tmp_path):
+    for notify_url, expected in ((None, None), ("http://127.0.0.1:9/secret-path", "Alerts to 127.0.0.1: 0 sent")):
+        port = _free_port()
+        url = f"http://127.0.0.1:{port}"
+        command = [sys.executable, "-m", "raildash.cli", "--db", str(tmp_path / "raildash.db"),
+                   "serve", "--host", "127.0.0.1", "--port", str(port)]
+        if notify_url:
+            command += ["--notify-url", notify_url]
+        env = {k: v for k, v in os.environ.items() if k != "RAILDASH_NOTIFY_URL"}
+        process = subprocess.Popen(command, cwd=ROOT, env=env, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            _wait_until_ready(url, process)
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                page = browser.new_page()
+                page.goto(url, wait_until="networkidle")
+                line = page.locator("#notify-status")
+                if expected is None:
+                    assert line.is_hidden()
+                else:
+                    assert line.inner_text() == expected
+                    assert "secret-path" not in page.content()
+                browser.close()
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
 KEYED_FIXTURE = ROOT / "tests" / "fixtures" / "keyed-capture.jsonl"
 
 

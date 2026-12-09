@@ -20,6 +20,7 @@ from typing import Callable
 
 from . import rail_center_plan
 from .ingest import normalise, read_jsonl
+from .notify import checked_url
 from .store import Store
 
 DEFAULT_DB = "raildash.db"
@@ -115,6 +116,19 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except rail_center_plan.SourceConfigError as exc:
         print(f"raildash: Rail Center plan source: {exc}", file=sys.stderr)
         return 2
+    # Checked here too, so a bad URL is one line, not an import traceback.
+    for name, value in (
+        ("RAILDASH_NOTIFY_URL", getattr(args, "notify_url", None)),
+        ("RAILDASH_PUBLIC_URL", getattr(args, "public_url", None)),
+    ):
+        if value:
+            os.environ[name] = value
+        if os.environ.get(name, "").strip():
+            try:
+                checked_url(os.environ[name].strip(), name)
+            except RuntimeError as exc:
+                print(f"raildash: {exc}", file=sys.stderr)
+                return 2
     from . import app as app_module
 
     print(f"raildash: database {args.db}")
@@ -296,6 +310,19 @@ def cmd_asp_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_notify_arguments(parser: argparse.ArgumentParser) -> None:
+    # DR-364: off unless set; see raildash/notify.py.
+    parser.add_argument(
+        "--notify-url",
+        help="POST a short JSON event here on new drift or a data guardrail flag "
+        "(or RAILDASH_NOTIFY_URL)",
+    )
+    parser.add_argument(
+        "--public-url",
+        help="the address RailDash is opened at, for the event's link (or RAILDASH_PUBLIC_URL)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="raildash",
@@ -317,6 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     _add_rail_center_flags(serve)
+    _add_notify_arguments(serve)
     serve.set_defaults(func=cmd_serve)
 
     load = sub.add_parser("load", help="import a RailMon JSONL capture")
@@ -329,6 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
     load.add_argument("--host", default="127.0.0.1")
     load.add_argument("--port", type=int, default=8000)
     _add_rail_center_flags(load)
+    _add_notify_arguments(load)
     load.set_defaults(func=cmd_load)
 
     asp = sub.add_parser("asp", help="manage immutable Agent Security Profiles")
