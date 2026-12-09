@@ -176,13 +176,16 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [attribute, scope, agent_key, status, reason, tier, note]
+                      required: [attribute, scope, agent_key, status, reason, reason_text, tier, note]
                       properties:
                         attribute: {type: string}
                         scope: {type: [string, 'null'], enum: [sandbox, agent, null]}
                         agent_key: {type: [string, 'null']}
                         status: {enum: [BLIND, FAILED, PARTIAL]}
                         reason: {type: [string, 'null']}
+                        reason_text:
+                          type: [string, 'null']
+                          description: The reason in words; an unknown code as it is.
                         tier: {enum: [declared, interrogated, observed]}
                         note: {type: [string, 'null']}
                   not_collected:

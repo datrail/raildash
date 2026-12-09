@@ -24,6 +24,31 @@ NOT_COLLECTED = (
     "The status of a call whose reply body the agent never reads",
 )
 
+# The evidence bundle's reason codes (the vendored schemas' `reason` enum),
+# in words. A code not here is shown as it is.
+REASON_TEXT = {
+    "NO_SOURCE_ACCESS": "RailMon had no access to the source that holds it",
+    "NOT_FIRST_PARTY": "the source isn't the agent's own",
+    "SOURCE_OK_NOT_PRESENT": "RailMon read the source, and it doesn't say",
+    "UNKNOWN_HARNESS": "RailMon doesn't know this agent's harness, so it couldn't read the field",
+    "NOT_COLLECTED_BY_PACK": "this rule pack doesn't collect it",
+    "PRIVATE_STORE": "it is kept in a private store RailMon can't read",
+    "CODE_CONSTRUCTED": "the agent builds it in code at run time, so no file states it",
+    "GATEWAY_MANAGED": "a gateway outside the agent manages it",
+    "ORCHESTRATOR_MANAGED": "the orchestrator manages it, outside the agent",
+    "PROVIDER_HOSTED": "the provider hosts it, outside the agent",
+    "TEMPLATE_UNRESOLVED": "it is a template RailMon couldn't resolve",
+    "PARSE_FAILED": "RailMon couldn't parse what it read",
+    "SIZE_CAP_EXCEEDED": "it was past RailMon's size cap, so it was cut short",
+    "MULTI_AGENT_SCOPE_UNRESOLVED": (
+        "the sandbox runs several agents, and RailMon couldn't tell which one it belongs to"
+    ),
+}
+
+
+def reason_text(reason: str | None) -> str | None:
+    return None if reason is None else REASON_TEXT.get(reason, reason)
+
 
 def _scope_gaps(
     attributes: dict[str, Any], scope: str | None, agent_key: str | None
@@ -35,6 +60,7 @@ def _scope_gaps(
             "agent_key": agent_key,
             "status": attribute["status"],
             "reason": attribute.get("reason"),
+            "reason_text": reason_text(attribute.get("reason")),
             "tier": attribute["tier"],
             "note": attribute.get("note"),
         }

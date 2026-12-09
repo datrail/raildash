@@ -894,7 +894,7 @@ function renderVisibilityGap(gap) {
   if (scope) head.append(el("span", "muted", scope));
   head.append(el("span", "evidence-class", `evidence: ${gap.tier}`));
   item.append(head);
-  if (gap.reason) item.append(el("p", null, `Reason: ${guardrailReason(gap.reason)}`));
+  if (gap.reason) item.append(el("p", null, `Reason: ${gap.reason_text}`));
   if (gap.note) item.append(el("p", "note", gap.note));
   return item;
 }

@@ -21,13 +21,13 @@ ROOT = Path(__file__).parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
 
 
-def test_the_asp_card_lists_what_datrail_couldnt_see(tmp_path):
+def _card_text(tmp_path: Path, fixture: str) -> str:
+    """The card's text on a dashboard holding one ASP. One ASP, so one card:
+    the page's parallel /state reads of several ASPs can meet an unlocked
+    shared SQLite connection (a known, separate issue in Store)."""
     database = tmp_path / "raildash.db"
     store = Store(database)
-    # The v1 fixture's approval_policy is BLIND (GATEWAY_MANAGED); the v2
-    # fixture answers every attribute it carries.
-    store.load_asp((FIXTURES / "evidence-bundle-v1.json").read_bytes())
-    store.load_asp((FIXTURES / "evidence-bundle-v2-two-agents.json").read_bytes())
+    store.load_asp((FIXTURES / fixture).read_bytes())
     store.close()
 
     port = _free_port()
@@ -56,29 +56,12 @@ def test_the_asp_card_lists_what_datrail_couldnt_see(tmp_path):
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             page.goto(url, wait_until="networkidle")
-            sections = page.locator(".asp-visibility")
-            sections.nth(1).wait_for()
-            texts = [sections.nth(index).inner_text() for index in range(sections.count())]
-            assert len(texts) == 2
-            blind = next(text for text in texts if "approval_policy" in text)
-            answered = next(text for text in texts if text is not blind)
-
-            assert "What datRail couldn't see" in blind
-            assert "⊘ BLIND" in blind
-            assert "Reason: GATEWAY_MANAGED" in blind
-            assert "evidence: declared" in blind
-            assert "absence is NOT evidence of restriction" in blind
-            assert "RailMon answered every attribute" not in blind
-            for entry in NOT_COLLECTED:
-                assert entry in blind
-
-            assert "RailMon answered every attribute this ASP's rule pack collects." in answered
-            assert "BLIND" not in answered
-            for entry in NOT_COLLECTED:
-                assert entry in answered
-
+            section = page.locator(".asp-visibility")
+            section.wait_for()
+            text = section.inner_text()
             assert errors == []
             browser.close()
+            return text
     finally:
         process.terminate()
         try:
@@ -86,3 +69,28 @@ def test_the_asp_card_lists_what_datrail_couldnt_see(tmp_path):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_the_asp_card_lists_what_datrail_couldnt_see(tmp_path):
+    # The v1 fixture's approval_policy is BLIND (GATEWAY_MANAGED).
+    text = _card_text(tmp_path, "evidence-bundle-v1.json")
+
+    assert "What datRail couldn't see" in text
+    assert "⊘ BLIND" in text
+    assert "approval_policy" in text
+    assert "Reason: a gateway outside the agent manages it" in text
+    assert "evidence: declared" in text
+    assert "absence is NOT evidence of restriction" in text
+    assert "RailMon answered every attribute" not in text
+    for entry in NOT_COLLECTED:
+        assert entry in text
+
+
+def test_an_asp_with_no_gaps_says_railmon_answered_every_attribute(tmp_path):
+    # The v2 fixture answers every attribute it carries.
+    text = _card_text(tmp_path, "evidence-bundle-v2-two-agents.json")
+
+    assert "RailMon answered every attribute this ASP's rule pack collects." in text
+    assert "BLIND" not in text
+    for entry in NOT_COLLECTED:
+        assert entry in text

@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from raildash import app as app_module
 from raildash.asp import bundle_problems, parse_bundle
 from raildash.store import Store
-from raildash.visibility import NOT_COLLECTED, visibility_gaps
+from raildash.visibility import NOT_COLLECTED, REASON_TEXT, reason_text, visibility_gaps
 
 FIXTURES = Path(__file__).parent / "fixtures"
 V1_FIXTURE = FIXTURES / "evidence-bundle-v1.json"
@@ -39,6 +39,7 @@ def test_v1_gaps_are_every_blind_failed_or_partial_attribute_in_name_order():
         "agent_key": None,
         "status": "BLIND",
         "reason": "GATEWAY_MANAGED",
+        "reason_text": "a gateway outside the agent manages it",
         "tier": "declared",
         "note": bundle["attributes"]["approval_policy"]["note"],
     }
@@ -68,6 +69,17 @@ def test_v2_gaps_are_scoped_sandbox_first_then_agents_in_key_order():
     assert gaps[0]["reason"] == "NO_SOURCE_ACCESS"
     assert gaps[1]["reason"] is None
     assert gaps[1]["note"] == "one of two configs read"
+
+
+def test_every_reason_code_the_schemas_list_has_words_and_an_unknown_one_stays_a_code():
+    schemas = Path(app_module.__file__).parent / "schemas"
+    codes = set()
+    for version in (1, 2):
+        schema = json.loads((schemas / f"evidence-bundle-v{version}.schema.json").read_text())
+        codes |= set(schema["$defs"]["reason"]["enum"])
+    assert codes == set(REASON_TEXT)
+    assert reason_text("SOMETHING_NEW") == "SOMETHING_NEW"
+    assert reason_text(None) is None
 
 
 def test_an_all_answered_bundle_has_no_gaps():
