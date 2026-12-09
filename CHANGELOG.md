@@ -21,6 +21,10 @@ Each PR adds its line under `## Unreleased`.
 
 - `webhook_server.py`, the compatibility module from the one-file demo server (`uvicorn webhook_server:app`; start RailDash with `raildash serve` or `raildash.app:app`, as the image does), its two read routes `GET /webhook/sessions` and `GET /webhook/sessions/{id}` (use `GET /api/sessions` and `GET /api/interactions?session_id=`), and `docs/archive/`. The capture webhooks RailMon posts to are unchanged (DR-371).
 
+### Fixed
+
+- The dashboard's parallel reads no longer fail at random with a 500. Every read of RailDash's one SQLite connection now holds the lock its writes hold, so two requests can't run statements on it at once (seen as `GET /api/asps/{asp_id}/state` answering 500 with "bad parameter or other API misuse" when the page loaded several ASPs), and a read can't see another request's uncommitted write (DR-363).
+
 ## [v0.2.0-rc.24] - 2026-12-09
 
 ### Changed
