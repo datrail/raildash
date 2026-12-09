@@ -147,8 +147,8 @@ ASP the baseline, or accepting a drifted one, is idempotent: an ASP is locked
 at most once, so repeating the action reuses its alignment version.
 Each agent's card also says **What datRail couldn't see**: every attribute
 RailMon answered only in part or not at all (PARTIAL, BLIND, FAILED), with its
-scope, reason and note, then what RailMon's rule pack never collects
-(`GET /api/asps/{asp_id}/visibility`, token-gated).
+scope, reason and note, and every agent RailMon couldn't find, then what
+RailMon doesn't capture (`GET /api/asps/{asp_id}/visibility`, token-gated).
 
 An ASP from another rule pack or bundle version than the baseline's is not
 compared (`CONTRACT_MISMATCH`). After a RailMon upgrade that is every agent's

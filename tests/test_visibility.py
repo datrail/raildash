@@ -37,9 +37,10 @@ def test_v1_gaps_are_every_blind_failed_or_partial_attribute_in_name_order():
         "attribute": "approval_policy",
         "scope": None,
         "agent_key": None,
+        "discovery_status": None,
         "status": "BLIND",
         "reason": "GATEWAY_MANAGED",
-        "reason_text": "a gateway outside the agent manages it",
+        "reason_text": "the agent's own config doesn't state it; something outside the agent, such as a gateway, may manage it",
         "tier": "declared",
         "note": bundle["attributes"]["approval_policy"]["note"],
     }
@@ -55,7 +56,7 @@ def test_v2_gaps_are_scoped_sandbox_first_then_agents_in_key_order():
     executor, planner = sorted(bundle["agents"], key=lambda agent: agent["agent_key"])
     partial = copy.deepcopy(executor["attributes"]["model_name"])
     partial.update(status="PARTIAL", note="one of two configs read")
-    planner["attributes"]["model_name"] = partial
+    planner.update(discovery_status="available", attributes={"model_name": partial})
     # A TEMPLATED attribute is an answer, not a gap.
     executor["attributes"]["model_name"]["status"] = "TEMPLATED"
     assert bundle_problems(bundle) == []
@@ -82,8 +83,39 @@ def test_every_reason_code_the_schemas_list_has_words_and_an_unknown_one_stays_a
     assert reason_text(None) is None
 
 
+def test_an_agent_railmon_couldnt_find_is_a_gap_of_its_own():
+    bundle = parse_bundle(V2_FIXTURE.read_bytes())
+    executor, planner = bundle["agents"]
+    # RailMon writes a manifest agent it didn't find with no attributes.
+    assert (planner["discovery_status"], planner["attributes"]) == ("not_found", {})
+
+    assert visibility_gaps(bundle) == [{
+        "attribute": None,
+        "scope": "agent",
+        "agent_key": "planner",
+        "discovery_status": "not_found",
+        "status": None,
+        "reason": None,
+        "reason_text": "RailMon couldn't find this agent, so none of its attributes were collected",
+        "tier": None,
+        "note": None,
+    }]
+    planner["discovery_status"] = "ambiguous"
+    assert visibility_gaps(bundle)[0]["reason_text"] == (
+        "RailMon couldn't tell which process is this agent, so none of its attributes were collected"
+    )
+
+
+def answered_v2_bundle() -> dict:
+    """The v2 fixture with its not_found agent found: every attribute answered."""
+    bundle = parse_bundle(V2_FIXTURE.read_bytes())
+    bundle["agents"][1]["discovery_status"] = "available"
+    assert bundle_problems(bundle) == []
+    return bundle
+
+
 def test_an_all_answered_bundle_has_no_gaps():
-    assert visibility_gaps(parse_bundle(V2_FIXTURE.read_bytes())) == []
+    assert visibility_gaps(answered_v2_bundle()) == []
 
 
 @pytest.fixture()

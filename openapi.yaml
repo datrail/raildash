@@ -156,10 +156,12 @@ paths:
       description: |
         Token-gated (`X-RailDash-Token`), read-only. `gaps` lists every
         attribute whose evidence status is BLIND, FAILED or PARTIAL: the
-        sandbox's first, then each agent's in `agent_key` order. `scope` is
-        null in a v1 bundle, which has one scope, and `sandbox` or `agent` in
-        a v2 one. `not_collected` is what RailMon's current rule pack never
-        collects, for any agent.
+        sandbox's first, then each agent's in `agent_key` order. A v2 agent
+        whose `discovery_status` isn't `available` (RailMon couldn't find it,
+        so it carries no attributes) is one entry of its own, with
+        `attribute`, `status` and `tier` null. `scope` is null in a v1 bundle,
+        which has one scope, and `sandbox` or `agent` in a v2 one.
+        `not_collected` is what RailMon doesn't capture, for any agent.
       parameters:
         - {$ref: '#/components/parameters/AspId'}
         - {$ref: '#/components/parameters/RailDashToken'}
@@ -176,17 +178,18 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [attribute, scope, agent_key, status, reason, reason_text, tier, note]
+                      required: [attribute, scope, agent_key, discovery_status, status, reason, reason_text, tier, note]
                       properties:
-                        attribute: {type: string}
+                        attribute: {type: [string, 'null']}
                         scope: {type: [string, 'null'], enum: [sandbox, agent, null]}
                         agent_key: {type: [string, 'null']}
-                        status: {enum: [BLIND, FAILED, PARTIAL]}
+                        discovery_status: {enum: [not_found, ambiguous, null]}
+                        status: {enum: [BLIND, FAILED, PARTIAL, null]}
                         reason: {type: [string, 'null']}
                         reason_text:
                           type: [string, 'null']
-                          description: The reason in words; an unknown code as it is.
-                        tier: {enum: [declared, interrogated, observed]}
+                          description: The reason, or why an agent wasn't found, in words; an unknown code as it is.
+                        tier: {enum: [declared, interrogated, observed, null]}
                         note: {type: [string, 'null']}
                   not_collected:
                     type: array

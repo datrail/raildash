@@ -876,8 +876,8 @@ async function renderInspectToggle(key, aspId) {
 }
 
 // What datRail couldn't see for one ASP, in one place: every attribute
-// RailMon answered only in part or not at all, then what its rule pack never
-// collects. From `GET /api/asps/{asp_id}/visibility`.
+// RailMon answered only in part or not at all, every agent it couldn't find,
+// then what RailMon doesn't capture. From `GET /api/asps/{asp_id}/visibility`.
 function visibilityScope(gap) {
   if (gap.scope === "sandbox") return "shared by the sandbox";
   if (gap.scope === "agent") return `agent ${gap.agent_key}`;
@@ -887,6 +887,13 @@ function visibilityScope(gap) {
 function renderVisibilityGap(gap) {
   const item = el("li", "asp-visibility-gap");
   const head = el("div", "kernel-file-qualifiers");
+  if (gap.attribute === null) {
+    // A v2 agent RailMon couldn't find: no attribute of it was collected.
+    head.append(el("span", "pill pill-none", `⊘ ${gap.discovery_status.replace("_", " ")}`));
+    head.append(el("span", "asp-change-name", visibilityScope(gap)));
+    item.append(head, el("p", null, gap.reason_text));
+    return item;
+  }
   const [glyph, tone] = EVIDENCE_STATUS[gap.status] || ["?", "pill-none"];
   head.append(el("span", `pill ${tone}`, `${glyph} ${gap.status}`));
   head.append(el("span", "asp-change-name", gap.attribute));
@@ -899,12 +906,26 @@ function renderVisibilityGap(gap) {
   return item;
 }
 
+// An ASP's stored bytes never change, so neither does its answer: each is
+// fetched once. Bounded, since every new ASP adds one.
+const aspVisibility = new Map();
+const MAX_ASP_VISIBILITY = 50;
+
+async function fetchAspVisibility(aspId) {
+  if (!aspVisibility.has(aspId)) {
+    const result = await getJSONWithToken(`/api/asps/${encodeURIComponent(aspId)}/visibility`);
+    if (aspVisibility.size >= MAX_ASP_VISIBILITY) aspVisibility.clear();
+    aspVisibility.set(aspId, result);
+  }
+  return aspVisibility.get(aspId);
+}
+
 async function renderVisibilityGaps(aspId) {
   const section = el("section", "asp-visibility");
   section.append(el("h4", null, "What datRail couldn't see"));
   let result;
   try {
-    result = await getJSONWithToken(`/api/asps/${encodeURIComponent(aspId)}/visibility`);
+    result = await fetchAspVisibility(aspId);
   } catch (error) {
     section.append(errorMessage(`Could not load what datRail couldn't see: ${error.message}`));
     return section;
@@ -916,7 +937,7 @@ async function renderVisibilityGaps(aspId) {
   } else {
     section.append(el("p", "muted", "RailMon answered every attribute this ASP's rule pack collects."));
   }
-  section.append(el("p", "muted", "RailMon's rule pack never collects, for any agent:"));
+  section.append(el("p", "muted", "What RailMon doesn't capture, for any agent:"));
   const never = el("ul", "asp-visibility-never");
   result.not_collected.forEach((entry) => never.append(el("li", null, entry)));
   section.append(never);
