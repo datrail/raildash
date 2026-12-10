@@ -367,6 +367,8 @@ def test_retention_never_prunes_locked_asp(tmp_path):
 
 
 def test_configured_default_retention_runs_after_load(tmp_path, monkeypatch):
+    # Without a learning period, which keeps a new agent's first ASP (DR-370).
+    monkeypatch.setenv("RAILDASH_LEARNING_HOURS", "0")
     monkeypatch.setenv("RAILDASH_ASP_RETENTION_COUNT", "1")
     monkeypatch.setenv("RAILDASH_ASP_RETENTION_DAYS", "30")
     store = Store(tmp_path / "raildash.db")

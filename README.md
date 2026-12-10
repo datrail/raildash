@@ -214,7 +214,9 @@ retention bounds; the same bounds run automatically after each load. Set
 `RAILDASH_ASP_RETENTION_COUNT`/`RAILDASH_ASP_RETENTION_DAYS`, or persist a
 change with `raildash asp retention-set --keep-count N --max-age-days N` (or
 the dashboard's retention settings panel) so it survives a restart without
-re-exporting an env var. Locked versions and their ASPs are never pruned.
+re-exporting an env var. Locked versions and their ASPs are never pruned,
+and neither is the first ASP of an agent still learning (`RAILDASH_LEARNING_HOURS`,
+default 24; `0` turns learning off and releases those ASPs to these bounds).
 
 ### HTTP: evidence-bundle ingest
 

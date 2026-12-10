@@ -60,6 +60,7 @@ from .capture_rows import UNSAFE_LEGACY_CAPTURE, file_type, safe_raw
 from .guardrail_store import EVERY_AGENT, GUARDRAIL_SCHEMA, MARK_CHECK_FAILED, GuardrailCustody
 from . import tool_schemas as _tool_schemas
 from .data_actions_store import DATA_ACTIONS_SCHEMA, DataActionsStore, capture_ref
+from .learning_store import LEARNING_SCHEMA, LearningStore, learning_hours
 
 CREDENTIAL_REDACTION_SCHEMA_VERSION = 1
 MIGRATION_BATCH_ROWS = 16
@@ -304,7 +305,7 @@ BEGIN SELECT RAISE(ABORT, 'alignment versions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS alignment_versions_immutable_delete
 BEFORE DELETE ON alignment_versions
 BEGIN SELECT RAISE(ABORT, 'alignment versions are immutable'); END;
-""" + GUARDRAIL_SCHEMA + DATA_ACTIONS_SCHEMA
+""" + GUARDRAIL_SCHEMA + DATA_ACTIONS_SCHEMA + LEARNING_SCHEMA
 
 SCHEMA_TABLES = frozenset(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA))
 # Columns `_ensure_multi_agent_columns`/`_ensure_content_columns` add to a
@@ -407,7 +408,7 @@ def _session_scope(session_id: str, agent_key: str | None) -> tuple[str, list[st
     return scope, params
 
 
-class Store(GuardrailCustody, DataActionsStore):
+class Store(GuardrailCustody, DataActionsStore, LearningStore):
     """A SQLite-backed store. Safe to share across FastAPI's threadpool.
 
     `check_same_thread=False` plus one lock rather than a connection pool:
@@ -432,6 +433,8 @@ class Store(GuardrailCustody, DataActionsStore):
         # Read once now so a bad guardrail setting stops startup instead of
         # failing every ingest hook later (`guardrail_store`).
         self._guardrail_settings()
+        # DR-370: `RAILDASH_LEARNING_HOURS`, 0 for no learning period.
+        self._learning_hours = learning_hours()
         self._lock = threading.Lock()
         self._db = sqlite3.connect(
             self.path, timeout=BUSY_TIMEOUT_SECONDS, check_same_thread=False
@@ -986,6 +989,7 @@ class Store(GuardrailCustody, DataActionsStore):
                 ),
             )
             self._compare_active_locked(asp_id, raw, identity_kind, identity_value)
+            self._learning_on_asp_locked(asp_id, identity_kind, identity_value, stored_at)
             self._guardrail_asp_received(asp_id, identity_kind, identity_value)
             self._guardrail_on_asp(asp_id, bundle, identity_kind, identity_value)
             self._prune_asp_history_locked(**self._retention_locked())
@@ -1150,6 +1154,8 @@ class Store(GuardrailCustody, DataActionsStore):
 
     def _switch_locked(self, version: sqlite3.Row) -> dict[str, Any]:
         switched_at = self._now()
+        # DR-370: an active baseline, by any route, ends a learning period.
+        self._end_learning_locked(version["identity_kind"], version["identity_value"], "baseline")
         self._db.execute(
             """INSERT INTO active_bindings (
                    identity_kind, identity_value, alignment_version_id, switched_at
@@ -1214,27 +1220,30 @@ class Store(GuardrailCustody, DataActionsStore):
             asp = self._db.execute("SELECT * FROM asps WHERE asp_id = ?", (asp_id,)).fetchone()
             if asp is None:
                 raise KeyError("no such ASP")
-            row = self._locked_version_of(asp_id)
-            locked = row is None
-            if locked:
-                if version is None:
-                    raise ValueError("a version label is required to lock this ASP")
-                row = self._lock_locked(asp, version)
-            active = self._db.execute(
-                """SELECT * FROM active_bindings
-                   WHERE identity_kind = ? AND identity_value = ?""",
-                (row["identity_kind"], row["identity_value"]),
-            ).fetchone()
-            if active is not None and active["alignment_version_id"] == row["alignment_version_id"]:
-                binding, switched = self._binding_contract(row, active["switched_at"]), False
-            else:
-                binding, switched = self._switch_locked(row), True
-            return {
-                "alignment_version": self._alignment_contract(row),
-                "binding": binding,
-                "locked": locked,
-                "switched": switched,
-            }
+            return self._make_baseline_locked(asp, version)
+
+    def _make_baseline_locked(self, asp: sqlite3.Row, version: str | None) -> dict[str, Any]:
+        row = self._locked_version_of(asp["asp_id"])
+        locked = row is None
+        if locked:
+            if version is None:
+                raise ValueError("a version label is required to lock this ASP")
+            row = self._lock_locked(asp, version)
+        active = self._db.execute(
+            """SELECT * FROM active_bindings
+               WHERE identity_kind = ? AND identity_value = ?""",
+            (row["identity_kind"], row["identity_value"]),
+        ).fetchone()
+        if active is not None and active["alignment_version_id"] == row["alignment_version_id"]:
+            binding, switched = self._binding_contract(row, active["switched_at"]), False
+        else:
+            binding, switched = self._switch_locked(row), True
+        return {
+            "alignment_version": self._alignment_contract(row),
+            "binding": binding,
+            "locked": locked,
+            "switched": switched,
+        }
 
     def asp_history(self, *, limit: int, offset: int = 0) -> dict[str, Any]:
         """Received ASPs, newest first, each with where it stands now.
@@ -1653,9 +1662,18 @@ class Store(GuardrailCustody, DataActionsStore):
             )
 
     def _prune_asp_history_locked(self, *, keep_count: int, max_age_days: int) -> int:
+        # DR-370: a learning agent's first ASP is kept only while learning is
+        # on; with RAILDASH_LEARNING_HOURS=0 no agent shows as learning, so
+        # nothing would ever release it.
+        learning_clause = (
+            "AND asp_id NOT IN (SELECT first_asp_id FROM learning WHERE ended_at IS NULL)"
+            if self._learning_hours > 0
+            else ""
+        )
         rows = self._db.execute(
-                """SELECT asp_id, stored_at FROM asps
+                f"""SELECT asp_id, stored_at FROM asps
                    WHERE asp_id NOT IN (SELECT asp_id FROM alignment_versions)
+                     {learning_clause}
                    ORDER BY stored_at DESC"""
         ).fetchall()
         cutoff = datetime.now(timezone.utc).timestamp() - max_age_days * 86400
