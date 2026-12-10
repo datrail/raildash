@@ -557,7 +557,10 @@ class GuardrailCustody:
                UNION SELECT identity_kind, identity_value FROM guardrail_versions
                ORDER BY 1, 2"""
         ).fetchall()
-        return [(row[0], row[1]) for row in rows]
+        known = {(row[0], row[1]) for row in rows}
+        # DR-370: and every agent in a learning period.
+        known.update(self._learning_identities_locked())
+        return sorted(known)
 
     def _resolve_agent_ref(self, ref: str) -> tuple[str, str]:
         for kind, value in self._known_identities():
@@ -1410,8 +1413,20 @@ class GuardrailCustody:
         locked_at = _instant(alignment["locked_at"])
         start = locked_at - g.PROPOSAL_LOOKBACK
         mine = self._owned_requests_locked(kind, value, start, locked_at)
+        return self._proposal_over_locked(
+            kind, value, self._alignment_contract(alignment), bundle, mine, start, locked_at,
+            cache_key=alignment["alignment_version_id"],
+        )
+
+    def _proposal_over_locked(
+        self, kind: str, value: str, alignment: Mapping[str, Any], bundle: Mapping[str, Any],
+        mine: list[dict[str, Any]], start: datetime, locked_at: datetime, *, cache_key: Any,
+    ) -> dict[str, Any]:
+        """§4.4's proposal from one baseline contract (`alignment`, a locked
+        one or, for a learning period's review, the one a lock would make)
+        over the agent's requests `mine`, read from `start` to `locked_at`."""
         result = g.propose_guardrail(
-            self._alignment_contract(alignment), bundle, mine,
+            alignment, bundle, mine,
             guardrail_version_id="grd-proposed",
             version=self._next_version_label(kind, value),
             created_at=self._receive_time(),
@@ -1429,7 +1444,9 @@ class GuardrailCustody:
             # (trusted hosts, declared servers) can change it; a capture
             # after the lock, or a schema seen again, can't.
             stamp = (
-                alignment["alignment_version_id"],
+                cache_key,
+                # The requests read, for a read that stops at the cap.
+                (len(mine), mine[0]["id"], mine[-1]["id"]) if mine else (),
                 tuple(self._db.execute(
                     "SELECT max(id), count(*) FROM interactions WHERE authenticated = 1 "
                     "AND timestamp_ns BETWEEN ? AND ?",
@@ -1459,6 +1476,24 @@ class GuardrailCustody:
     ) -> list[dict[str, Any]]:
         """This agent's authenticated captured requests between two instants,
         given to it the way `guardrail.request_owner` gives a request."""
+        candidates = self._owner_candidates_locked(kind, value)
+        rows = self._db.execute(
+            """SELECT * FROM interactions
+               WHERE authenticated = 1 AND timestamp_ns BETWEEN ? AND ?
+               ORDER BY timestamp_ns DESC, id DESC LIMIT ?""",
+            (int(start.timestamp() * 1e9), int(end.timestamp() * 1e9), PROPOSAL_MAX_REQUESTS),
+        ).fetchall()
+        return [request for request in map(dict, rows) if self._owned_by(request, candidates, kind, value)]
+
+    def _owned_by(
+        self, request: Mapping[str, Any], candidates: list[dict[str, Any]], kind: str, value: str,
+    ) -> bool:
+        owner = g.request_owner(request, candidates, authenticated=True)
+        return owner["decision"] == "guardrail" and self._identity_columns(owner["identity"]) == (kind, value)
+
+    def _owner_candidates_locked(self, kind: str, value: str) -> list[dict[str, Any]]:
+        """The identities a request may be given to: every agent with an
+        active baseline, and this one."""
         candidates = [
             {
                 "identity": self._identity_object(row[0], row[1]),
@@ -1470,19 +1505,7 @@ class GuardrailCustody:
             candidates.append(
                 {"identity": self._identity_object(kind, value), "sandboxes": self._sandboxes(kind, value)}
             )
-        rows = self._db.execute(
-            """SELECT * FROM interactions
-               WHERE authenticated = 1 AND timestamp_ns BETWEEN ? AND ?
-               ORDER BY timestamp_ns DESC, id DESC LIMIT ?""",
-            (int(start.timestamp() * 1e9), int(end.timestamp() * 1e9), PROPOSAL_MAX_REQUESTS),
-        ).fetchall()
-        mine = []
-        for row in rows:
-            request = dict(row)
-            owner = g.request_owner(request, candidates, authenticated=True)
-            if owner["decision"] == "guardrail" and self._identity_columns(owner["identity"]) == (kind, value):
-                mine.append(request)
-        return mine
+        return candidates
 
     # ------------------------------------------------------ data actions
 
@@ -2663,7 +2686,8 @@ class GuardrailCustody:
         return summary, active, rows
 
     def guardrail_agents(self, *, now: datetime | None = None) -> list[dict[str, Any]]:
-        """Every agent with a baseline or a guardrail, and its state. No item
+        """Every agent with a baseline, a guardrail or a learning period
+        (DR-370), and its state. No item
         values: hosts, paths and ports are in the token-gated detail."""
         agents = []
         with self._lock:
@@ -2680,6 +2704,7 @@ class GuardrailCustody:
                         if active is not None else None
                     ),
                     "counting_rows": sum(1 for row in rows if row["counts"]),
+                    "learning": self._learning_view_locked(kind, value, now),
                 })
         return agents
 
@@ -2750,6 +2775,7 @@ class GuardrailCustody:
             return {
                 "agent_ref": ref,
                 "agent_identity": self._identity_object(kind, value),
+                "learning": self._learning_view_locked(kind, value, now),
                 "data_actions_offer_available": self._data_actions_offer_available_locked(kind, value),
                 "narrow_uploads_offer": self._narrow_offer_locked(kind, value) if active is not None else None,
                 "egress": self._egress_locked(kind, value),

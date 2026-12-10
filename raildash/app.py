@@ -1154,7 +1154,8 @@ GUARDRAIL_ROW_ID = PathParam(ge=1, le=2**63 - 1)
 
 @app.get("/api/guardrails", dependencies=[Depends(require_local_token)])
 def api_guardrails() -> list[dict[str, Any]]:
-    """Every agent with a baseline or a guardrail: its state (`held`,
+    """Every agent with a baseline, a guardrail or a learning period (DR-370,
+    `learning`): its state (`held`,
     `violated`, `unverified`, `no_guardrail`), each rule's state and reason,
     the active version's label and how many rows count. No item values."""
     return get_store().guardrail_agents()
@@ -1288,6 +1289,43 @@ def api_data_action_tool(name: str = Query(..., min_length=1, max_length=1024)) 
     if found is None:
         raise HTTPException(404, "no call of that tool was recorded")
     return found
+
+
+@app.get("/api/agents/{agent_ref}/learning", dependencies=[Depends(require_local_token)])
+def api_learning_review(agent_ref: str) -> dict[str, Any]:
+    """DR-370: a learning agent's review screen -- its newest ASP as the
+    proposed baseline, what changed while it learned, the guardrail
+    proposed from its own requests of the period with the would-be
+    violations, and `proposal_digest` over all of it. 404 when the agent
+    isn't learning. Token-gated: it names the agent's hosts, paths and ports."""
+    return _guardrail_call(get_store().learning_review, agent_ref)
+
+
+@app.post(
+    "/api/agents/{agent_ref}/learning/adopt",
+    status_code=201,
+    dependencies=[Depends(require_local_token)],
+)
+async def api_adopt_learning(agent_ref: str, request: Request) -> dict[str, Any]:
+    """DR-370 **Adopt**: body `{"asp_id", "version", "proposal_digest",
+    "allow": [<would-be violation ids>]}`. In one transaction: 409 if the
+    screen for `asp_id` no longer has that digest, else the ASP becomes the
+    active baseline (locked under `version` if it isn't yet) and the
+    proposal, with the listed items allowed, the first guardrail version
+    (`created_by: "learn"`). Both or neither."""
+    body = await _json_body(request, max_bytes=MAX_GUARDRAIL_BODY_BYTES)
+    if not isinstance(body, dict):
+        raise HTTPException(422, "expected an object")
+    asp_id, version, digest, allow = (
+        body.get("asp_id"), body.get("version"), body.get("proposal_digest"), body.get("allow", []),
+    )
+    if not isinstance(asp_id, str) or not isinstance(digest, str):
+        raise HTTPException(422, "asp_id and proposal_digest must be strings")
+    if version is not None and not isinstance(version, str):
+        raise HTTPException(422, "version must be a string")
+    if not isinstance(allow, list) or not all(isinstance(item, str) for item in allow):
+        raise HTTPException(422, "allow must be a list of would-be violation ids")
+    return _guardrail_call(get_store().adopt_learning, agent_ref, asp_id, version, digest, allow)
 
 
 @app.get("/api/guardrails/{agent_ref}/data-actions-offer", dependencies=[Depends(require_local_token)])

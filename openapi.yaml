@@ -283,13 +283,15 @@ paths:
   /api/guardrails:
     get:
       operationId: listGuardrails
-      summary: Every agent with a baseline or a guardrail, and its Data Guardrail state
+      summary: Every agent with a baseline, a guardrail or a learning period, and its Data Guardrail state
       description: |
         Token-gated (DR-184), like every guardrail route: states (`held`,
         `violated`, `unverified`, `no_guardrail`), each rule's state and
         reason, the active version's label and the number of counting rows.
         A rule is `violated` exactly while it has a counting row, the same
-        rows that make the agent `violated`. No hosts, paths or ports.
+        rows that make the agent `violated`. `learning` (DR-370) is
+        `{state: learning | ready, hours_left, ...}` while the agent is in
+        its learning period, else null. No hosts, paths or ports.
       parameters:
         - {$ref: '#/components/parameters/RailDashToken'}
       responses:
@@ -376,6 +378,64 @@ paths:
         '404': {description: No such id}
         '409': {description: The agent's current state refuses this action}
         '422': {description: The rules break the guardrail contract}
+
+  /api/agents/{agent_ref}/learning:
+    get:
+      operationId: reviewLearning
+      summary: A learning agent's review screen - the proposed baseline and guardrail together
+      description: |
+        Token-gated (DR-370): it names the agent's hosts, paths and ports.
+        `proposed_baseline` is the agent's newest ASP;
+        `changed_while_learning` compares the period's first ASP with it the
+        way drift does (`CONTRACT_MISMATCH` when RailMon's rule pack or
+        bundle version changed between them); `proposal` is the guardrail
+        proposed from the agent's own requests from the period's start to
+        now (at least 24 h), each would-be violation with an `id` and
+        whether one click can allow it (`allowable`); `window.capped` and
+        `window.covers_from` say which part of the period it covers when
+        the agent made more requests than the proposal reads. A multi-agent
+        baseline gets no guardrail (`lock_only`). `proposal_digest` is over
+        all of it for that ASP.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      responses:
+        '200': {description: The review screen}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: No such agent, or it isn't learning}
+
+  /api/agents/{agent_ref}/learning/adopt:
+    post:
+      operationId: adoptLearning
+      summary: Lock the baseline and adopt the guardrail from the review screen, in one transaction
+      description: >-
+        Token-gated (DR-370). Recomputes the screen for `asp_id` and refuses
+        with 409 if its digest isn't `proposal_digest`; otherwise makes the
+        ASP the active baseline (locked under `version` if it isn't yet) and
+        adopts the proposal, with the would-be violations listed in `allow`
+        allowed, as the agent's first guardrail version (`created_by:
+        learn`). Both are stored or neither.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [asp_id, proposal_digest]
+              properties:
+                asp_id: {type: string}
+                version: {type: string, description: "The label to lock under; needed unless the ASP is locked already"}
+                proposal_digest: {type: string}
+                allow: {type: array, items: {type: string}, description: "Ids of the would-be violations to allow"}
+      responses:
+        '201': {description: "`baseline` (as POST /api/asps/{asp_id}/baseline answers) and `guardrail`, the active version or null for a multi-agent baseline"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: No such agent or ASP of it, or the agent isn't learning}
+        '409': {description: "The screen changed since it was shown, an id isn't on it or can't be allowed, a version label is missing or taken, or a guardrail is already active. Nothing was stored"}
+        '422': {description: A malformed body, or the version this would create breaks the guardrail contract}
 
   /api/guardrail-versions/{guardrail_version_id}/edit:
     post:

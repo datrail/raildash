@@ -317,7 +317,9 @@ def test_a_v2_collection_locks_over_http_and_drift_is_scoped_to_one_agent(client
 # --------------------------------------------------------- retention / prune
 
 
-def test_retention_get_is_unauthenticated_but_set_and_prune_are_gated(client):
+def test_retention_get_is_unauthenticated_but_set_and_prune_are_gated(client, monkeypatch):
+    # Without a learning period, which keeps a new agent's first ASP (DR-370).
+    monkeypatch.setattr(app_module.store, "_learning_hours", 0)
     baseline = client.get("/api/settings/asp-retention").json()
     assert baseline["keep_count"] > 0 and baseline["max_age_days"] > 0
 
@@ -370,7 +372,9 @@ def test_retention_get_is_unauthenticated_but_set_and_prune_are_gated(client):
     assert loaded["asp_id"] not in remaining
 
 
-def test_prune_accepts_a_one_off_override_without_changing_the_saved_setting(client):
+def test_prune_accepts_a_one_off_override_without_changing_the_saved_setting(client, monkeypatch):
+    # Without a learning period, which keeps a new agent's first ASP (DR-370).
+    monkeypatch.setattr(app_module.store, "_learning_hours", 0)
     client.post("/v1/evidence-bundles", content=ASP_FIXTURE.read_bytes(), headers=auth())
     client.post(
         "/v1/evidence-bundles",

@@ -11,6 +11,7 @@ Each PR adds its line under `## Unreleased`.
 ### Added
 
 - The drift view says whose each change is: one only in what datRail could see (a source RailMon reached or not, an attribute it couldn't read before or now, or the same value read another way) is tagged as such and no longer reads like the agent doing something new, and when no change is the agent's the view says so up front. `GET /api/asps/{id}/drift/explained` gives each change a `cause` (`agent` or `visibility`) and the response `cause_counts` (DR-359).
+- A new agent starts a learning period (`RAILDASH_LEARNING_HOURS`, default 24; `0` turns it off). `GET /api/guardrails` says whether each agent is learning or ready to review; `GET /api/agents/{agent_ref}/learning` proposes its baseline and guardrail together from everything it did in the period, with what changed while it learned; and `POST /api/agents/{agent_ref}/learning/adopt` locks the baseline and adopts the guardrail in one transaction, refused when the screen changed since it was shown (DR-370).
 
 ### Changed
 

@@ -224,9 +224,11 @@ def test_index_names_the_database_for_copyable_commands(client):
 # ------------------------------------------- two processes, one database
 
 
-def test_a_retention_change_from_another_process_takes_effect_at_once(tmp_path):
+def test_a_retention_change_from_another_process_takes_effect_at_once(tmp_path, monkeypatch):
     """`raildash asp retention-set` beside a running server: the server must
     prune under the new bounds, not a copy it read at startup."""
+    # Without a learning period, which keeps a new agent's first ASP (DR-370).
+    monkeypatch.setenv("RAILDASH_LEARNING_HOURS", "0")
     database = tmp_path / "shared.db"
     server = Store(database)
     cli = Store(database)
