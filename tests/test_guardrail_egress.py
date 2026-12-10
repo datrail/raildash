@@ -2,7 +2,7 @@
 
 The ASPs are RailMon's real v1 fixture (`test_guardrail`'s helpers) carrying
 `egress_containment` and `egress_proxy_declared` the way RailMon's rule
-pack 11 writes them (railmon `tools/scan/egress_containment.py`), stored
+pack 11 writes them (railmon `app/scan/egress_containment.py`), stored
 through `Store.load_asp`, which runs the ASP hook.
 """
 

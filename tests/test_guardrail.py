@@ -476,7 +476,7 @@ def test_each_asp_rule_against_each_evidence_status(store, rule, status, items, 
         assert result["violations"][0]["detail"]["kind"] == ".zip"
 
 
-# RailMon's note on a capped file list (railmon `tools/scan/evidence_bundle.py`),
+# RailMon's note on a capped file list (railmon `app/scan/evidence_bundle.py`),
 # with each gap it can name ahead of the read cap's or after it.
 FILES_MISSING = ": files may be missing from this list"
 READS_LEFT_OUT = "more distinct files than the cap (reads are left out first)"

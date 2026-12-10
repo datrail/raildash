@@ -907,7 +907,7 @@ _MKTEMP_DEFAULT = re.compile(r"(?P<prefix>tmp\.)(?P<random>[A-Za-z0-9]{10})")
 _MKDTEMP_RANDOM = re.compile(r"[A-Z0-9]")
 _MKDTEMP_ROOTS = ("/tmp/", "/var/tmp/", "/dev/shm/")
 # RailMon's note on a file list whose cap left reads out, whatever its
-# reason (railmon `tools/scan/evidence_bundle.py`, unchanged through rule pack 13).
+# reason (railmon `app/scan/evidence_bundle.py`, unchanged through rule pack 13).
 # A reworded note only turns the rule off, which reports drift, not less.
 _READS_LEFT_OUT = "more distinct files than the cap (reads are left out first)"
 _FILES_MAY_BE_MISSING = ": files may be missing from this list"
