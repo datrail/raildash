@@ -1276,16 +1276,26 @@ def test_a_v1_written_files_served_fields_and_content_read_are_not_drift():
     )) == [("ATTRIBUTE_CHANGED", "observed_file_access", ["value"])]
 
 
+def _railmon_composer(railmon):
+    # RailMon's Python moved from tools/ to app/ (DR-372); read whichever
+    # the checkout has.
+    for top in ("app", "tools"):
+        composer = railmon / top / "scan" / "compose_evidence_bundle_v2.py"
+        if composer.is_file():
+            return composer
+    return railmon / "app" / "scan" / "compose_evidence_bundle_v2.py"
+
+
 def test_the_v1_window_ignore_when_present_table_is_railmons():
     schemas = _railmon_schema("evidence-bundle-v2.schema.json")
     composer = (
         None if schemas is None
-        else schemas.parents[1] / "tools" / "scan" / "compose_evidence_bundle_v2.py"
+        else _railmon_composer(schemas.parents[1])
     )
     if composer is None or not composer.is_file():
-        message = "no RailMon checkout with tools/scan -- can't check V1_WINDOW_IGNORE_WHEN_PRESENT"
+        message = "no RailMon checkout with app/scan -- can't check V1_WINDOW_IGNORE_WHEN_PRESENT"
         if _running_in_ci():
-            pytest.fail(message + "; CI must check RailMon's tools/scan out")
+            pytest.fail(message + "; CI must check RailMon's app/scan out")
         pytest.skip(message)
     table = next(
         (node.value
@@ -1304,12 +1314,12 @@ def test_the_v1_window_table_is_railmons():
     schemas = _railmon_schema("evidence-bundle-v2.schema.json")
     composer = (
         None if schemas is None
-        else schemas.parents[1] / "tools" / "scan" / "compose_evidence_bundle_v2.py"
+        else _railmon_composer(schemas.parents[1])
     )
     if composer is None or not composer.is_file():
-        message = "no RailMon checkout with tools/scan -- can't check V1_WINDOW_LISTS"
+        message = "no RailMon checkout with app/scan -- can't check V1_WINDOW_LISTS"
         if _running_in_ci():
-            pytest.fail(message + "; CI must check RailMon's tools/scan out")
+            pytest.fail(message + "; CI must check RailMon's app/scan out")
         pytest.skip(message)
     table = next(
         node.value
