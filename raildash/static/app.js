@@ -2691,8 +2691,9 @@ function renderLearningChanges(changed) {
     const why = LEARNING_NOT_COMPARABLE[changed.reason] || changed.reason;
     let text = `Not compared: ${why}.`;
     if (changed.reason === "CONTRACT_MISMATCH" && changed.contracts) {
-      text += ` First ASP: rule pack ${changed.contracts.first.rule_pack_version}; ` +
-        `this one: rule pack ${changed.contracts.proposed.rule_pack_version}.`;
+      const { first, proposed } = changed.contracts;
+      text += ` First ASP: bundle ${first.bundle_version}, rule pack ${first.rule_pack_version}; ` +
+        `this one: bundle ${proposed.bundle_version}, rule pack ${proposed.rule_pack_version}.`;
     }
     section.append(el("p", "muted", text));
     return section;
@@ -2748,6 +2749,12 @@ function renderLearningReview(agentRef, screen, refresh, reload) {
         if (violation.allowable) allow.push(box);
         label.append(box, " ", el("code", null, violation.item),
           el("span", "muted", ` ${GUARDRAIL_RULE_LABELS[violation.rule] || violation.rule}, ${violation.evidence_class}`));
+        if (violation.rule === "out_of_spec_calls" && SPEC_ROW_KINDS.includes(violation.detail.kind)) {
+          label.append(el("span", "muted", ` · ${describeSpecRow(violation.detail)}`));
+        }
+        if (violation.rule === "out_of_spec_calls" && SESSION_ROW_KINDS.includes(violation.detail.kind)) {
+          label.append(el("span", "muted", ` · ${describeSessionRow(violation.detail)}`));
+        }
         if (!violation.allowable) label.append(el("span", "muted", " · can't be allowed in one click; edit the guardrail after adopting"));
         item.append(label);
         list.append(item);

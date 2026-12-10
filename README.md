@@ -313,6 +313,13 @@ routes.
 
 ### HTTP: the Data Guardrail
 
+A new agent first learns for `RAILDASH_LEARNING_HOURS` (default 24; `0` turns it
+off). Its card in the Guardrail panel reads *Learning, N h left*, then *Ready to
+review*. *Review now* (*Review* once ready) opens one screen with the proposed
+baseline and guardrail, each would-be violation checked to allow, and one
+**Adopt** that stores both.
+Nothing is locked or checked until then.
+
 The guardrail checks every ASP and every authenticated capture of an agent
 against the rules the user adopted: allowed uploads, saved-file kinds, no
 service ports, no out-of-spec calls, and the data actions each MCP tool may
@@ -321,13 +328,7 @@ take (the
 defines these five), plus contained egress when required (**Egress
 containment** below). The store checks them as
 evidence arrives, whichever way it arrives. Every guardrail route needs the
-token, including both reads:
-
-A new agent first learns for `RAILDASH_LEARNING_HOURS` (default 24; `0` turns it
-off). Its card in the Guardrail panel reads *Learning, N h left*, then *Ready to
-review*. *Review now* opens one screen with the proposed baseline and guardrail,
-each would-be violation checked to allow, and one **Adopt** that stores both.
-Nothing is locked or checked until then.
+token, including every read:
 
 | Route | What it does |
 | --- | --- |
