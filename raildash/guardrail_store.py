@@ -2221,7 +2221,8 @@ class GuardrailCustody:
 
     def import_capture_plan(self, raw: bytes) -> dict[str, Any]:
         """**Import a capture plan** (DR-351): Rail Center's
-        `GET /v1/dg-bundle` answer or the plan it carries, replacing any
+        `GET /v1/capture-plan` answer (the plan itself), or an older
+        `GET /v1/dg-bundle` answer carrying it, replacing any
         plan imported before. Raises `CapturePlanError` for one the proxy would
         refuse, and stores nothing then. Every stored request to a host
         with a v3 spec is keyed again, so a proposal reads the plan's keys

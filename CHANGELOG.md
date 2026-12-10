@@ -12,6 +12,10 @@ Each PR adds its line under `## Unreleased`.
 
 - The drift view says whose each change is: one only in what datRail could see (a source RailMon reached or not, an attribute it couldn't read before or now, or the same value read another way) is tagged as such and no longer reads like the agent doing something new, and when no change is the agent's the view says so up front. `GET /api/asps/{id}/drift/explained` gives each change a `cause` (`agent` or `visibility`) and the response `cause_counts` (DR-359).
 
+### Changed
+
+- The capture plan import names Rail Center's `GET /v1/capture-plan`, which serves the plan bare since railxia/rail-center#427; an older Rail Center's `GET /v1/dg-bundle` answer is still taken. The package excludes only opentelemetry-api 1.46.0, now that 1.46.1 fixed what DR-350 pinned around (DR-361).
+
 ## [v0.2.0-rc.24] - 2026-12-09
 
 ### Changed

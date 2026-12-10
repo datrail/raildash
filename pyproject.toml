@@ -14,9 +14,9 @@ dependencies = [
     "uvicorn>=0.23.0",
     "jsonschema>=4.25.0",
     "pyyaml>=6.0",
-    # fastapi's telemetry calls get_logger with arguments 1.46.0 no longer
-    # takes, so every request answers 500 (DR-350).
-    "opentelemetry-api<1.47",
+    # 1.46.0 changed a call fastapi's telemetry makes, so every request
+    # answered 500 (DR-350); 1.46.1 fixed it.
+    "opentelemetry-api!=1.46.0",
 ]
 
 [project.optional-dependencies]
