@@ -16,6 +16,10 @@ Each PR adds its line under `## Unreleased`.
 
 - The capture plan import names Rail Center's `GET /v1/capture-plan`, which serves the plan bare since railxia/rail-center#427; an older Rail Center's `GET /v1/dg-bundle` answer is still taken. The package excludes only opentelemetry-api 1.46.0, now that 1.46.1 fixed what DR-350 pinned around (DR-361).
 
+### Removed
+
+- `webhook_server.py`, the compatibility module from the one-file demo server (`uvicorn webhook_server:app`; start RailDash with `raildash serve` or `raildash.app:app`, as the image does), its two read routes `GET /webhook/sessions` and `GET /webhook/sessions/{id}` (use `GET /api/sessions` and `GET /api/interactions?session_id=`), and `docs/archive/`. The capture webhooks RailMon posts to are unchanged (DR-371).
+
 ## [v0.2.0-rc.24] - 2026-12-09
 
 ### Changed

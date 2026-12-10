@@ -320,8 +320,8 @@ def test_open_read_routes_do_not_reveal_the_authenticated_mark(client):
     client.post("/webhook/http-interactions", json=payload, headers=auth())
     listing = client.get("/api/interactions").json()
     detail = client.get(f"/api/interactions/{listing['items'][0]['id']}").json()
-    session = client.get("/webhook/sessions/s").json()
-    assert "authenticated" not in json.dumps([listing, detail, session])
+    sessions = client.get("/api/sessions").json()
+    assert "authenticated" not in json.dumps([listing, detail, sessions])
 
 
 def test_cli_load_is_stored_unauthenticated(tmp_path, capsys):

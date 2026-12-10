@@ -52,9 +52,8 @@ exact evidence)
 require the local write token in an `X-RailDash-Token` header. The README's
 "local write safety" section describes it.
 
-The dashboard, its `/api/*` query routes, the compatibility
-`/webhook/sessions*` reads, and FastAPI's OpenAPI pages can read the resulting
-SQLite database. The write routes accept UTF-8 JSON only. A request is capped
+The dashboard, its `/api/*` query routes and FastAPI's OpenAPI pages can read
+the resulting SQLite database. The write routes accept UTF-8 JSON only. A request is capped
 by route: 16 MiB for the capture webhooks, 1 MiB by default for an evidence
 bundle, and 4 KiB for `POST /webhook/heartbeat` and the ASP control routes.
 The capture webhooks also cap a batch at 1,000 items, and a JSON body is
@@ -76,8 +75,8 @@ Known and deliberate, in the current scope:
   write token guards the Agent Security Profile routes listed above and
   `POST /webhook/heartbeat`; on the capture webhooks it is optional and only
   marks a batch as authenticated, which is all the Data Guardrail reads.
-- **No tenancy.** `GET /webhook/sessions/{id}` returns any session to any
-  caller.
+- **No tenancy.** `GET /api/sessions` and `GET /api/interactions` return every
+  session to any caller.
 - **No source authentication.** A process that can reach either webhook can
   submit fabricated capture data. Browsers cannot use a CORS-simple
   `text/plain` request to do so, but another local process can.

@@ -13,7 +13,7 @@ $(VENV):
 	python3 -m venv $(VENV) && $(VENV)/bin/pip install -q -r requirements-dev.txt || { rm -rf $(VENV); exit 1; }
 
 test: $(VENV)
-	$(PY) -m py_compile webhook_server.py raildash/*.py
+	$(PY) -m py_compile raildash/*.py
 	$(PY) -m pytest -q --ignore=tests/test_browser.py --ignore=tests/test_browser_asp_write_routes.py \
 		--ignore=tests/test_browser_guardrail.py
 

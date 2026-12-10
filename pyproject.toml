@@ -30,10 +30,9 @@ raildash = "raildash.cli:main"
 raildash-asp-acceptance = "raildash.acceptance:main"
 
 [tool.setuptools]
-# Explicit, because the repo root also holds webhook_server.py and tools/,
+# Explicit, because the repo root also holds tools/,
 # and auto-discovery refuses a layout it cannot classify.
 packages = ["raildash"]
-py-modules = ["webhook_server"]
 
 [tool.setuptools.package-data]
 raildash = ["static/*", "schemas/*.json"]
