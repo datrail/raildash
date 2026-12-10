@@ -3153,6 +3153,22 @@ function initAspRetention() {
   });
 }
 
+// DR-364: one line on where alerts go and how delivery went; hidden when off.
+async function loadNotifyStatus() {
+  const status = await getJSON("/api/settings/notify");
+  const line = $("notify-status");
+  line.hidden = !status.configured;
+  if (!status.configured) return;
+  let text = `Alerts to ${status.host}: ${status.sent} sent`;
+  if (status.pending) text += `, ${status.pending} pending`;
+  if (status.failed) text += `, ${status.failed} failed`;
+  line.textContent = text;
+  line.dataset.state = status.failed ? "failed" : "ok";
+  line.title = status.last_failure
+    ? `Last failure ${status.last_failure.at}: ${status.last_failure.error}`
+    : "";
+}
+
 /* ----------------------------------------------------------------- filters */
 
 function filterParams() {
@@ -4128,7 +4144,7 @@ async function refresh() {
     renderActiveFilter();
     await Promise.all([
       loadOverview(), loadProfile(), loadLog(), loadUnattributed(), loadAspAlignments(),
-      loadGuardrails(),
+      loadGuardrails(), staticDemo ? null : loadNotifyStatus(),
     ]);
     await loadDrift();
     await loadFilterOptions();

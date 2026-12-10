@@ -799,6 +799,18 @@ paths:
         '403': {description: Missing or invalid X-RailDash-Token}
         '422': {description: keep_count/max_age_days must be positive integers}
 
+  /api/settings/notify:
+    get:
+      operationId: getNotifyStatus
+      summary: Whether outbound alerts are on and how delivery went
+      description: |
+        `configured` is whether `RAILDASH_NOTIFY_URL` is set; `host` is its
+        host, never the URL, which may hold a secret. `pending`, `sent` and
+        `failed` count recorded events; `last_failure` is `{kind, at, error}`
+        or null.
+      responses:
+        '200': {description: The alert settings and delivery counts}
+
   /api/asps/prune:
     post:
       operationId: pruneAsps

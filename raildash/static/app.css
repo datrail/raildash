@@ -199,6 +199,8 @@ code { font-family: var(--mono); }
 }
 .conn[data-state="stale"] .conn-dot { background: var(--warn); }
 .conn[data-state="down"]  .conn-dot { background: var(--fail); }
+.notify-status { font-size: 11px; color: var(--ink-faint); }
+.notify-status[data-state="failed"] { color: var(--fail); }
 
 .btn {
   font: inherit; font-size: 12px;

@@ -686,6 +686,9 @@ class GuardrailCustody:
                  violation["evidence_class"], json.dumps(violation["detail"], sort_keys=True),
                  at, at, version_id, source["kind"], str(source["id"])),
             )
+            if not recheck:
+                self._notify_flag_locked(kind, value, violation["rule"], violation["item"], at,
+                                         reopened=False)
             return
         detail = _merged_detail(
             violation["rule"], json.loads(existing["detail_json"]), violation["detail"]
@@ -700,6 +703,9 @@ class GuardrailCustody:
             (violation["evidence_class"], json.dumps(detail, sort_keys=True), at, version_id,
              source["kind"], str(source["id"]), existing["row_id"]),
         )
+        if existing["acknowledged_at"] is not None and not recheck:
+            self._notify_flag_locked(kind, value, violation["rule"], violation["item"], at,
+                                     reopened=True)
 
     def _record_overflow(
         self, kind: str, value: str, version_id: str, violation: Mapping[str, Any], at: str,
@@ -714,12 +720,16 @@ class GuardrailCustody:
         which items it counted before: a re-check creates the row if there
         is none but never counts or re-opens an existing one."""
         source = violation["source"]
-        if recheck and self._db.execute(
-            "SELECT 1 FROM guardrail_rows WHERE identity_kind = ? AND identity_value = ? "
-            "AND rule = ? AND item = ?",
+        existing = self._db.execute(
+            "SELECT acknowledged_at FROM guardrail_rows WHERE identity_kind = ? "
+            "AND identity_value = ? AND rule = ? AND item = ?",
             (kind, value, OVERFLOW_RULE, OVERFLOW_ITEM),
-        ).fetchone() is not None:
+        ).fetchone()
+        if recheck and existing is not None:
             return
+        if not recheck and (existing is None or existing[0] is not None):
+            self._notify_flag_locked(kind, value, OVERFLOW_RULE, OVERFLOW_ITEM, at,
+                                     reopened=existing is not None)
         self._db.execute(
             """INSERT INTO guardrail_rows (
                    identity_kind, identity_value, rule, item, overflow, evidence_class,
