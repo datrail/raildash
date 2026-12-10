@@ -1093,32 +1093,6 @@ paths:
         '415': {description: Content-Type is not application/json}
         '422': {description: 'Not an object, an unknown or missing field, or a field out of range'}
 
-  /webhook/sessions:
-    get:
-      operationId: listWebhookSessions
-      summary: List capture sessions (compatibility route)
-      description: Kept for clients of the earlier webhook server; prefer /api/sessions.
-      responses:
-        '200':
-          description: |
-            Array of {session_id, agent, capture_start, event_count,
-            interaction_count}.
-
-  /webhook/sessions/{session_id}:
-    get:
-      operationId: getWebhookSession
-      summary: One capture session with up to 500 of its interactions (compatibility route)
-      parameters:
-        - name: session_id
-          in: path
-          required: true
-          schema: {type: string}
-      responses:
-        '200':
-          description: The session's fields plus http_interactions[].
-        '404':
-          description: Session not found
-
   /webhook/health:
     get:
       operationId: healthCheck

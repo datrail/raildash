@@ -1546,41 +1546,6 @@ async def ingest_openshell_denials(sandbox: str, request: Request) -> dict[str, 
         raise HTTPException(422, str(exc)) from exc
 
 
-# --------------------------------------------------------- legacy JSON routes
-# Kept because the previous server documented them in its own index page and
-# openapi.yaml. Same paths, same meaning.
-
-
-@app.get("/webhook/sessions")
-def legacy_sessions() -> list[dict[str, Any]]:
-    return [
-        {
-            "session_id": s["session_id"],
-            "agent": s["agent"],
-            "capture_start": s["capture_start"],
-            "event_count": s["event_count"],
-            "interaction_count": s["interaction_count"],
-        }
-        for s in get_store().sessions()
-    ]
-
-
-@app.get("/webhook/sessions/{session_id}")
-def legacy_session(session_id: str) -> JSONResponse:
-    db = get_store()
-    match = [s for s in db.sessions() if s["session_id"] == session_id]
-    if not match:
-        # The demo server returned 200 with {"error": ...}, which means a
-        # client cannot tell a missing session from a working one without
-        # parsing the body. 404 is what the openapi.yaml already promises.
-        return JSONResponse({"error": "Session not found"}, status_code=404)
-    session = dict(match[0])
-    session["http_interactions"] = db.interactions(
-        session_id=session_id, limit=500
-    )["items"]
-    return JSONResponse(session)
-
-
 # ------------------------------------------------------------------------ UI
 
 

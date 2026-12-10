@@ -971,17 +971,6 @@ def test_migration_page_budget_does_not_discard_one_safe_large_row(
     migrated.close()
 
 
-def test_legacy_session_detail_404s_instead_of_200_with_an_error(client):
-    assert client.get("/webhook/sessions/nope").status_code == 404
-
-
-def test_legacy_sessions_list_keeps_its_shape(client):
-    row = client.get("/webhook/sessions").json()[0]
-    assert set(row) == {
-        "session_id", "agent", "capture_start", "event_count", "interaction_count"
-    }
-
-
 def test_index_and_assets_are_served(client):
     assert client.get("/").status_code == 200
     assert "RailDash" in client.get("/").text
