@@ -967,3 +967,7 @@ pre {
 .guardrail-openshell-denials h5 { margin: 4px 0 2px; }
 .guardrail-openshell-denials p { margin: 0 0 2px; }
 .guardrail-openshell-denial-list { margin: 2px 0; padding-left: 18px; font: 11.5px var(--mono); overflow-wrap: anywhere; }
+
+/* DR-370: the learning period's review screen. */
+.learning-approves { font-weight: 600; }
+.learning-would-be label { cursor: pointer; }

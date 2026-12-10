@@ -323,11 +323,19 @@ containment** below). The store checks them as
 evidence arrives, whichever way it arrives. Every guardrail route needs the
 token, including both reads:
 
+A new agent first learns for `RAILDASH_LEARNING_HOURS` (default 24; `0` turns it
+off). Its card in the Guardrail panel reads *Learning, N h left*, then *Ready to
+review*. *Review now* opens one screen with the proposed baseline and guardrail,
+each would-be violation checked to allow, and one **Adopt** that stores both.
+Nothing is locked or checked until then.
+
 | Route | What it does |
 | --- | --- |
 | `GET /api/guardrails` | each agent's state (`held`, `violated`, `unverified`, `no_guardrail`), without item values |
 | `GET /api/guardrails/{agent_ref}` | state, rows, *declared since gN* offers, versions, history, and the proposal before one is adopted |
 | `POST /api/alignments/{id}/guardrail` `{}` or `{"rules": {...}}` | Adopt the proposal, or the proposal as edited |
+| `GET /api/agents/{agent_ref}/learning` | a learning agent's review: the newest ASP as the proposed baseline, what changed while it learned, the guardrail proposed from its own requests of the period, the would-be violations, and `proposal_digest` |
+| `POST /api/agents/{agent_ref}/learning/adopt` `{"asp_id", "version", "proposal_digest", "allow": [...]}` | Adopt: the baseline and the guardrail in one transaction, with the listed would-be violations allowed; 409 if the review changed since it was shown |
 | `POST /api/guardrail-versions/{id}/edit` `{"rules": {...}}` | Edit: a new version from the active one |
 | `POST /api/guardrail-versions/{id}/switch` | Switch to an earlier version |
 | `POST /api/guardrails/{agent_ref}/turn-off` | Turn off (No guardrail) |

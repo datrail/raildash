@@ -2667,6 +2667,164 @@ function restoreGuardrailView(body, before, focusKey) {
   if (target && target !== document.activeElement) target.focus();
 }
 
+// DR-370: a new agent's learning period. The card says how long is left
+// and how many ASPs arrived; the review screen (token-gated, it names hosts,
+// paths and ports) shows the proposed baseline, what changed while it
+// learned, the guardrail proposed from the whole period and the would-be
+// violations, and one Adopt stores the baseline and the guardrail together.
+const LEARNING_NOT_COMPARABLE = {
+  CONTRACT_MISMATCH: "RailMon's rule pack or bundle version changed during the period, so changes aren't listed",
+  FIRST_ASP_MISSING: "the period's first ASP is no longer stored",
+  IDENTITY_MISMATCH: "the period's first ASP names another agent",
+};
+
+function learningStatePresentation(learning) {
+  return learning.state === "ready"
+    ? ["Ready to review", "warn"]
+    : [`Learning, ${learning.hours_left} h left`, "neutral"];
+}
+
+function renderLearningChanges(changed) {
+  const section = el("section", "learning-changed");
+  section.append(el("h4", null, "Changed while learning"));
+  if (changed.comparable === false) {
+    const why = LEARNING_NOT_COMPARABLE[changed.reason] || changed.reason;
+    let text = `Not compared: ${why}.`;
+    if (changed.reason === "CONTRACT_MISMATCH" && changed.contracts) {
+      text += ` First ASP: rule pack ${changed.contracts.first.rule_pack_version}; ` +
+        `this one: rule pack ${changed.contracts.proposed.rule_pack_version}.`;
+    }
+    section.append(el("p", "muted", text));
+    return section;
+  }
+  if (!(changed.changes || []).length) {
+    section.append(el("p", "muted", "Nothing changed between the period's first ASP and this one."));
+    return section;
+  }
+  section.append(el("p", "muted",
+    "The period's first ASP compared with this one, the way drift compares. Adopting baselines what is here now."));
+  section.append(renderDriftGroups(changed));
+  return section;
+}
+
+function renderLearningReview(agentRef, screen, refresh, reload) {
+  const wrap = el("div", "learning-review-body");
+  wrap.append(el("p", "learning-approves", screen.approves));
+  const baseline = screen.proposed_baseline;
+  wrap.append(el("p", "muted",
+    `Proposed baseline: the newest ASP, ${baseline.asp_id}, collected ${fmtDateTime(baseline.collected_at)} ` +
+    `(rule pack ${baseline.contract.rule_pack_version}).`));
+  wrap.append(renderLearningChanges(screen.changed_while_learning));
+
+  const proposal = screen.proposal;
+  const guardrail = el("section", "learning-guardrail");
+  guardrail.append(el("h4", null, "Proposed guardrail"));
+  const period = screen.window;
+  guardrail.append(el("p", "muted", period.capped
+    ? `Read from this agent's newest ${fmtInt(period.requests_read)} requests, which cover ` +
+      `${fmtDateTime(period.covers_from)} to ${fmtDateTime(period.end)}; it made more than the proposal reads.`
+    : `Read from all ${fmtInt(period.requests_read)} of this agent's requests from ` +
+      `${fmtDateTime(period.start)} to ${fmtDateTime(period.end)}.`));
+  const allow = [];
+  if (screen.lock_only) {
+    guardrail.append(el("p", "muted",
+      `No guardrail can be proposed: ${guardrailReason(proposal.reason)}. Adopting locks the baseline only.`));
+  } else {
+    guardrail.append(renderGuardrailPolicy(proposal.guardrail.rules, openshellEnforced(proposal.egress)));
+    if (proposal.openshell) guardrail.append(renderOpenshellSeed(proposal.openshell));
+    guardrail.append(renderDataActionsBlocked(proposal.data_actions_blocked));
+    if (proposal.would_be_violations.length) {
+      guardrail.append(el("p", null,
+        "Under this proposal these would be violations. Checked ones are allowed when you adopt:"));
+      const list = el("ul", "guardrail-would-be learning-would-be");
+      proposal.would_be_violations.forEach((violation) => {
+        const item = el("li");
+        const label = el("label");
+        const box = el("input");
+        box.type = "checkbox";
+        box.value = violation.id;
+        box.checked = violation.allowable;
+        box.disabled = !violation.allowable;
+        if (violation.allowable) allow.push(box);
+        label.append(box, " ", el("code", null, violation.item),
+          el("span", "muted", ` ${GUARDRAIL_RULE_LABELS[violation.rule] || violation.rule}, ${violation.evidence_class}`));
+        if (!violation.allowable) label.append(el("span", "muted", " · can't be allowed in one click; edit the guardrail after adopting"));
+        item.append(label);
+        list.append(item);
+      });
+      guardrail.append(list);
+    }
+  }
+  wrap.append(guardrail);
+
+  const form = el("div", "asp-inline-form");
+  const input = el("input");
+  input.type = "text";
+  input.value = "v1.0";
+  input.setAttribute("aria-label", "Baseline version label");
+  form.append(input);
+  const actions = el("div", "asp-actions");
+  actions.append(form, guardrailButton(screen.lock_only ? "Adopt the baseline" : "Adopt", async () => {
+    const version = input.value.trim();
+    if (!version) throw new Error("A version label is required.");
+    try {
+      await postJSON(`/api/agents/${encodeURIComponent(agentRef)}/learning/adopt`, {
+        asp_id: baseline.asp_id,
+        version,
+        proposal_digest: screen.proposal_digest,
+        allow: allow.filter((box) => box.checked).map((box) => box.value),
+      });
+    } catch (error) {
+      // 409: something arrived since the screen was drawn. Draw it again,
+      // with the reason on top, so what is adopted is what was seen.
+      if (/changed since this screen was shown/.test(error.message)) {
+        reload(error.message);
+        return;
+      }
+      throw error;
+    }
+    refresh();
+    loadAspAlignments().catch((error) => console.error(error));
+  }, { key: "learning-adopt" }));
+  wrap.append(actions);
+  return wrap;
+}
+
+function renderLearning(detail, refresh) {
+  const learning = detail.learning;
+  const section = el("section", "asp-banner learning-period");
+  section.append(el("h4", null, learningStatePresentation(learning)[0]));
+  section.append(el("p", "muted",
+    `Started ${fmtDateTime(learning.started_at)}, ends ${fmtDateTime(learning.ends_at)}. ` +
+    `${fmtInt(learning.asps_received)} ASP${learning.asps_received === 1 ? "" : "s"} received so far. ` +
+    "Nothing is locked or checked until you review and adopt."));
+  const review = el("details", "learning-review");
+  review.dataset.key = "learning-review";
+  review.append(el("summary", null, learning.state === "ready" ? "Review" : "Review now"));
+  const content = el("div");
+  review.append(content);
+  const load = async (notice = null) => {
+    content.replaceChildren(el("p", "muted", "Loading…"));
+    try {
+      const screen = await getJSONWithToken(`/api/agents/${encodeURIComponent(detail.agent_ref)}/learning`);
+      const drawn = renderLearningReview(detail.agent_ref, screen, refresh, load);
+      if (notice) {
+        const note = el("p", "asp-status-msg learning-notice", `${notice}. This is the screen as it is now.`);
+        note.dataset.tone = "err";
+        drawn.prepend(note);
+      }
+      content.replaceChildren(drawn);
+    } catch (error) {
+      content.replaceChildren(errorMessage(`The review couldn't be read: ${error.message}`));
+    }
+  };
+  review.addEventListener("toggle", () => {
+    if (review.open) load();
+  });
+  section.append(review);
+  return section;
+}
+
 async function loadGuardrails(focusKey = null) {
   const body = $("guardrail-body");
   if (staticDemo) {
@@ -2676,7 +2834,7 @@ async function loadGuardrails(focusKey = null) {
   // An open editor, or an open Why · Override (its boxes are unsaved), isn't
   // redrawn under the user.
   if (focusKey === null && (guardrailBusy > 0
-    || body.querySelector('.guardrail-editor[open], .guardrail-why[data-dirty="true"]'))) return;
+    || body.querySelector('.guardrail-editor[open], .guardrail-why[data-dirty="true"], .learning-review[open]'))) return;
   const generation = ++guardrailGeneration;
   let details;
   let specs = [];
@@ -2718,7 +2876,9 @@ async function loadGuardrails(focusKey = null) {
     const title = el("div");
     title.append(el("h3", null, identityLabel(detail.agent_identity)));
     if (detail.active) title.append(el("span", "asp-subject", `version ${detail.active.guardrail.version}`));
-    const [label, tone] = guardrailStatePresentation(detail.state);
+    const [label, tone] = detail.learning && !detail.active
+      ? learningStatePresentation(detail.learning)
+      : guardrailStatePresentation(detail.state);
     head.append(title, el("span", `asp-state asp-state-${tone}`, label));
     card.append(head);
     if (detail.error) {
@@ -2780,7 +2940,8 @@ async function loadGuardrails(focusKey = null) {
         refresh();
       }));
     } else {
-      if (detail.proposal) card.append(renderGuardrailProposal(detail.proposal, refresh));
+      if (detail.learning) card.append(renderLearning(detail, refresh));
+      else if (detail.proposal) card.append(renderGuardrailProposal(detail.proposal, refresh));
       else card.append(el("p", "muted", "Make a baseline active above to get a proposal."));
       if (detail.versions.length) {
         card.append(el("p", "muted", "A guardrail was turned off. Switch back to a version, or adopt a new one."));
@@ -2797,7 +2958,8 @@ async function loadGuardrails(focusKey = null) {
   }
   restoreGuardrailView(body, before, focusKey);
   const announcement = details
-    .map((detail) => `${identityLabel(detail.agent_identity)}: ${guardrailStatePresentation(detail.state)[0]}`)
+    .map((detail) => `${identityLabel(detail.agent_identity)}: ${(detail.learning && !detail.active
+      ? learningStatePresentation(detail.learning) : guardrailStatePresentation(detail.state))[0]}`)
     .join("; ");
   if (announcement !== lastGuardrailAnnouncement) {
     $("guardrail-status-announcement").textContent = announcement;

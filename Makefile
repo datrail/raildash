@@ -15,14 +15,14 @@ $(VENV):
 test: $(VENV)
 	$(PY) -m py_compile raildash/*.py
 	$(PY) -m pytest -q --ignore=tests/test_browser.py --ignore=tests/test_browser_asp_write_routes.py \
-		--ignore=tests/test_browser_guardrail.py
+		--ignore=tests/test_browser_guardrail.py --ignore=tests/test_browser_learning.py
 
 # Browser installation is intentionally separate from ordinary unit tests:
 # Playwright's Chromium is a large host dependency, while CI and acceptance
 # environments explicitly install it before exercising the real dashboard.
 browser-test: $(VENV)
 	$(PY) -m pytest -q tests/test_browser.py tests/test_browser_asp_write_routes.py \
-		tests/test_browser_guardrail.py
+		tests/test_browser_guardrail.py tests/test_browser_learning.py
 
 # The front end ships as three static files with no build step, so the check
 # that matters is that they parse and that every id the script reaches for
