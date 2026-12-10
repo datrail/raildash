@@ -145,6 +145,10 @@ baseline, locked, or a candidate. Any of them can be made the baseline from
 that list, and each can be downloaded exactly as it was received. Making an
 ASP the baseline, or accepting a drifted one, is idempotent: an ASP is locked
 at most once, so repeating the action reuses its alignment version.
+Each agent's card also says **What datRail couldn't see**: every attribute
+RailMon answered only in part or not at all (PARTIAL, BLIND, FAILED), with its
+scope, reason and note, and every agent RailMon couldn't find, then what
+RailMon doesn't capture (`GET /api/asps/{asp_id}/visibility`, token-gated).
 
 An ASP from another rule pack or bundle version than the baseline's is not
 compared (`CONTRACT_MISMATCH`). After a RailMon upgrade that is every agent's
@@ -251,9 +255,9 @@ sandbox (see "Multi-agent collections" below).
 `state`/`drift`, and `GET /api/settings/asp-retention` are unauthenticated,
 redacted metadata (counts, change names and field names, never evidence
 values or digests). Everything that mutates
-custody state, plus the five reads that carry exact evidence
+custody state, plus the six reads that carry exact evidence
 (`GET /api/asps/{asp_id}/bundle`, `GET /api/asps/{asp_id}/raw`,
-`GET /api/asps/{asp_id}/drift/explained`,
+`GET /api/asps/{asp_id}/visibility`, `GET /api/asps/{asp_id}/drift/explained`,
 which is the per-attribute old/new/tier detail the dashboard shows under a
 drifted ASP's change list, and `GET /api/profile/kernel-file-access`, described under
 "Files: asked and kernel-observed" above, and a guardrail's detail, described

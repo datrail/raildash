@@ -491,6 +491,13 @@ code { font-family: var(--mono); }
 .guardrail-offers p, .guardrail-rows p { margin: 0; font-size: 11.5px; }
 .guardrail-history ol { margin: 6px 0 0; padding-left: 18px; font: 11px var(--mono); }
 
+.asp-visibility { display: grid; gap: 6px; }
+.asp-visibility h4 { margin: 0; font-size: 12.5px; }
+.asp-visibility p { margin: 0; font-size: 11.5px; }
+.asp-visibility ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.asp-visibility-gap { display: grid; gap: 3px; }
+.asp-visibility ul.asp-visibility-never { gap: 2px; padding-left: 18px; list-style: disc; font-size: 11.5px; }
+
 .asp-diff-table { display: grid; gap: 8px; margin-top: 6px; }
 .asp-diff-row {
   display: grid; gap: 4px;
