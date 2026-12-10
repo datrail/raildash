@@ -1662,10 +1662,18 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
             )
 
     def _prune_asp_history_locked(self, *, keep_count: int, max_age_days: int) -> int:
+        # DR-370: a learning agent's first ASP is kept only while learning is
+        # on; with RAILDASH_LEARNING_HOURS=0 no agent shows as learning, so
+        # nothing would ever release it.
+        learning_clause = (
+            "AND asp_id NOT IN (SELECT first_asp_id FROM learning WHERE ended_at IS NULL)"
+            if self._learning_hours > 0
+            else ""
+        )
         rows = self._db.execute(
-                """SELECT asp_id, stored_at FROM asps
+                f"""SELECT asp_id, stored_at FROM asps
                    WHERE asp_id NOT IN (SELECT asp_id FROM alignment_versions)
-                     AND asp_id NOT IN (SELECT first_asp_id FROM learning WHERE ended_at IS NULL)
+                     {learning_clause}
                    ORDER BY stored_at DESC"""
         ).fetchall()
         cutoff = datetime.now(timezone.utc).timestamp() - max_age_days * 86400

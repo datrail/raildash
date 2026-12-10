@@ -148,6 +148,23 @@ def test_retention_keeps_the_first_asp_while_the_agent_learns(store):
     assert {row[0] for row in store._db.execute("SELECT asp_id FROM asps")} == {newest, after}
 
 
+
+def test_turning_learning_off_releases_the_first_asp_to_retention(tmp_path, monkeypatch):
+    db = Store(tmp_path / "off.db")
+    try:
+        db.set_asp_retention(keep_count=1, max_age_days=30)
+        first = load(db, asp())
+        assert learning_row(db)["first_asp_id"] == first
+    finally:
+        db.close()
+    monkeypatch.setenv(ls.LEARNING_HOURS_ENV, "0")
+    db = Store(tmp_path / "off.db")
+    try:
+        newest = load(db, asp())
+        assert {row[0] for row in db._db.execute("SELECT asp_id FROM asps")} == {newest}
+    finally:
+        db.close()
+
 # ----------------------------------------------------------- the screen
 
 
