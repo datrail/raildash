@@ -14,6 +14,7 @@ locally with no control plane behind it.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -408,6 +409,17 @@ def _session_scope(session_id: str, agent_key: str | None) -> tuple[str, list[st
     return scope, params
 
 
+def _reads(method):
+    """Run a read method holding the store's lock (`Store`, DR-363)."""
+
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
 class Store(GuardrailCustody, DataActionsStore, LearningStore):
     """A SQLite-backed store. Safe to share across FastAPI's threadpool.
 
@@ -415,6 +427,16 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
     the write volume here is a webhook batch every few seconds, and the
     read volume is one person with a browser open. A pool would be
     complexity bought for load that does not exist.
+
+    Every use of the one connection holds the lock, reads too (`@_reads`
+    or a `with self._lock` block): two threads running statements on one
+    sqlite3 connection at once fail with "bad parameter or other API
+    misuse" or read another statement's row, and a read during another
+    thread's write transaction would see its uncommitted rows (DR-363).
+    The lock is an RLock on purpose: reads call reads (`asp_history` reads
+    `asp_count`) and locked guardrail code calls public reads
+    (`latest_heartbeat_at`), so a re-entrant lock keeps each read one
+    method instead of a locked wrapper around a lock-free twin.
     """
 
     def __init__(self, path: str | Path = "raildash.db") -> None:
@@ -435,13 +457,14 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         self._guardrail_settings()
         # DR-370: `RAILDASH_LEARNING_HOURS`, 0 for no learning period.
         self._learning_hours = learning_hours()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._db = sqlite3.connect(
             self.path, timeout=BUSY_TIMEOUT_SECONDS, check_same_thread=False
         )
         self._db.row_factory = sqlite3.Row
-        # WAL so a read while a webhook is writing does not block; the
-        # dashboard polls, and a stalled poll looks like a hung page. Entered
+        # WAL so a read in another process (`raildash asp ...`) while a
+        # webhook is writing does not block; in this process the lock above
+        # orders them, and each write transaction is short. Entered
         # in NORMAL locking mode on purpose: SQLite only lets a WAL connection
         # drop an exclusive lock again if it did not first enter WAL while
         # exclusive, and the lock below has to be dropped once startup ends.
@@ -1245,6 +1268,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
             "switched": switched,
         }
 
+    @_reads
     def asp_history(self, *, limit: int, offset: int = 0) -> dict[str, Any]:
         """Received ASPs, newest first, each with where it stands now.
 
@@ -1321,6 +1345,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
             )
         return {"total": self.asp_count(), "items": items, "limit": limit, "offset": offset}
 
+    @_reads
     def asp_summaries(
         self,
         *,
@@ -1339,6 +1364,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
             for row in rows
         ]
 
+    @_reads
     def alignment_summaries(
         self,
         *,
@@ -1366,6 +1392,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
             for row in rows
         ]
 
+    @_reads
     def asp_state(self, asp_id: str) -> dict[str, Any] | None:
         asp = self._db.execute("SELECT * FROM asps WHERE asp_id = ?", (asp_id,)).fetchone()
         if asp is None:
@@ -1398,14 +1425,17 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
             "drift": result,
         }
 
+    @_reads
     def asp_count(self) -> int:
         return int(self._db.execute("SELECT COUNT(*) FROM asps").fetchone()[0])
 
+    @_reads
     def alignment_count(self) -> int:
         return int(
             self._db.execute("SELECT COUNT(*) FROM alignment_versions").fetchone()[0]
         )
 
+    @_reads
     def drift_page(self, asp_id: str, *, limit: int = DEFAULT_DRIFT_PAGE_SIZE, offset: int = 0) -> dict[str, Any] | None:
         _check_drift_page(limit, offset)
         row = self._db.execute(
@@ -1428,6 +1458,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         result["limit"] = limit
         return result
 
+    @_reads
     def asp_exact_bytes(self, asp_id: str) -> bytes | None:
         row = self._db.execute("SELECT exact_bundle FROM asps WHERE asp_id = ?", (asp_id,)).fetchone()
         return None if row is None else bytes(row["exact_bundle"])
@@ -1442,6 +1473,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         raw = self.asp_exact_bytes(asp_id)
         return None if raw is None else parse_bundle(raw)
 
+    @_reads
     def drift_detail(self, asp_id: str) -> dict[str, Any] | None:
         """Return full local evidence for an owner-only CLI export."""
         row = self._db.execute(
@@ -1473,6 +1505,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
             "current": parse_bundle(bytes(row["current_bundle"])),
         }
 
+    @_reads
     def kernel_file_access(
         self, session_id: str, agent_key: str | None = None
     ) -> dict[str, Any] | None:
@@ -2084,6 +2117,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
 
     # ----------------------------------------------------------------- read
 
+    @_reads
     def latest_capture_refusal_at(self) -> str | None:
         """The newest refusal of an authenticated capture batch, or None.
 
@@ -2096,6 +2130,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         ).fetchone()
         return row[0]
 
+    @_reads
     def latest_heartbeat_at(self) -> str | None:
         """The newest authenticated heartbeat over every collector, or None.
 
@@ -2108,6 +2143,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         ).fetchone()
         return row[0]
 
+    @_reads
     def collector_heartbeat(self, collector_id: str) -> dict[str, Any] | None:
         """One collector's last heartbeat: `{collector_id, last_heartbeat_at,
         taps_attached, sent_at}`, or None if it never sent one."""
@@ -2117,6 +2153,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         ).fetchone()
         return dict(row) if row is not None else None
 
+    @_reads
     def collector_heartbeats(self) -> list[dict[str, Any]]:
         """Every collector's last heartbeat, most recently heard first."""
         rows = self._db.execute(
@@ -2125,6 +2162,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         ).fetchall()
         return [dict(row) for row in rows]
 
+    @_reads
     def sessions(self) -> list[dict[str, Any]]:
         rows = self._db.execute(
             """
@@ -2141,6 +2179,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         ).fetchall()
         return [dict(r) for r in rows]
 
+    @_reads
     def overview(self, session_id: str | None = None) -> dict[str, Any]:
         where, params = ("WHERE session_id = ?", (session_id,)) if session_id else ("", ())
 
@@ -2204,6 +2243,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
             "statuses": [dict(r) for r in statuses],
         }
 
+    @_reads
     def observed_profile(
         self, session_id: str, agent_key: str | None = None
     ) -> dict[str, Any] | None:
@@ -2624,6 +2664,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         entries = sorted(merged.values(), key=lambda item: item["last_seen"], reverse=True)
         return sorted(entries, key=lambda item: not ("upload" in item["actions"] or item["unreadable"]))
 
+    @_reads
     def interactions(
         self,
         session_id: str | None = None,
@@ -2692,6 +2733,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         ).fetchall()
         return {"total": total, "items": [dict(r) for r in rows]}
 
+    @_reads
     def interaction(self, row_id: int) -> dict[str, Any] | None:
         """One stored row, for RailDash's own use (the guardrail, tests).
 
@@ -2812,6 +2854,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         summary["tool_names"] = self._tool_names(raw)
         return summary
 
+    @_reads
     def investigation(self, row_id: int, nearby_each_side: int = 3) -> dict[str, Any] | None:
         """Detail, same pid/tid context, and notable-event navigation."""
         current_row = self._db.execute(
@@ -2897,6 +2940,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore):
         current["navigation"] = navigation
         return current
 
+    @_reads
     def distinct(self, column: str, session_id: str | None = None) -> list[str]:
         if column not in {"host", "method", "agent_key"}:
             raise ValueError(f"not a filterable column: {column}")
