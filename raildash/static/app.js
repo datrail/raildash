@@ -1796,10 +1796,36 @@ function renderApiSpecs(specs, refresh) {
   return section;
 }
 
+// DR-365: where the capture plan comes from, when RailDash fetches it from
+// Rail Center itself: the host, when it last asked and when the plan last
+// changed, or what went wrong in words.
+function capturePlanSourceLine(plan, source) {
+  const line = el("p", "capture-plan-source");
+  line.dataset.state = source.last_error ? "error" : "ok";
+  const parts = [`From Rail Center (${source.host})`];
+  parts.push(source.checked_at ? `checked ${fmtDateTime(source.checked_at)}` : "not checked yet");
+  if (source.changed_at) parts.push(`changed ${fmtDateTime(source.changed_at)}`);
+  if (source.no_plan && !source.last_error) {
+    parts.push(plan
+      ? "Rail Center holds no plan for this agent; the plan imported by hand stays"
+      : "Rail Center holds no plan for this agent");
+  } else if (plan && !source.plan_from_source && !source.last_error) {
+    parts.push("the plan shown was imported by hand; the next check replaces it if Rail Center's current plan differs");
+  }
+  line.append(el("span", "muted", parts.join(" · ")));
+  if (source.last_error) {
+    const error = el("span", "asp-status-msg", ` · last fetch failed: ${source.last_error}`);
+    error.dataset.tone = "err";
+    line.append(error);
+  }
+  line.title = `host_id ${source.host_id}, sandbox_name ${source.sandbox_name}, every ${source.interval_seconds} s`;
+  return line;
+}
+
 // DR-351: the capture plan Rail Center serves the proxy, imported as it is.
 // A call one of its entries takes is keyed by that entry's context keys; the
 // parameter names are only the fallback for a call no entry takes.
-function renderCapturePlan(plan, refresh) {
+function renderCapturePlan(plan, source, refresh) {
   const section = el("section", "guardrail-capture-plan");
   section.dataset.agentRef = "capture-plan";
   section.append(el("h4", null, "Capture plan"));
@@ -1820,6 +1846,7 @@ function renderCapturePlan(plan, refresh) {
     }, { quiet: true, key: "capture-plan-remove" }));
     section.append(line);
   }
+  if (source) section.append(capturePlanSourceLine(plan, source));
   const form = el("div", "guardrail-action");
   const input = el("input");
   input.type = "file";
@@ -2846,11 +2873,14 @@ async function loadGuardrails(focusKey = null) {
   let details;
   let specs = [];
   let plan = null;
+  let planSource = null;
   try {
     const agents = await getJSONWithToken("/api/guardrails");
     // The specs list failing doesn't take the agents' cards down with it.
     specs = await getJSONWithToken("/api/api-specs").then((found) => (found && Array.isArray(found.specs) ? found.specs : []), () => []);
-    plan = await getJSONWithToken("/api/capture-plan").then((found) => (found && found.plan) || null, () => null);
+    const planView = await getJSONWithToken("/api/capture-plan").then((found) => found || {}, () => ({}));
+    plan = planView.plan || null;
+    planSource = planView.source || null;
     // One agent's failure is shown in its card, not as the dashboard down.
     const settled = await Promise.allSettled(agents.map(
       (agent) => getJSONWithToken(`/api/guardrails/${encodeURIComponent(agent.agent_ref)}`)
@@ -2865,7 +2895,7 @@ async function loadGuardrails(focusKey = null) {
     return;
   }
   if (generation !== guardrailGeneration) return;  // a later load draws instead
-  const fingerprint = JSON.stringify([details, specs, plan]);
+  const fingerprint = JSON.stringify([details, specs, plan, planSource]);
   if (focusKey === null && fingerprint === lastGuardrailRender) return;
   lastGuardrailRender = fingerprint;
 
@@ -2959,9 +2989,10 @@ async function loadGuardrails(focusKey = null) {
     if (detail.events.length) card.append(renderGuardrailHistory(detail.events));
     body.append(card);
   });
-  if (details.length || specs.length || plan) {
+  if (details.length || specs.length || plan || planSource) {
     body.append(renderApiSpecs(specs, () => loadGuardrails("api-specs").catch((error) => console.error(error))));
-    body.append(renderCapturePlan(plan, () => loadGuardrails("capture-plan").catch((error) => console.error(error))));
+    body.append(renderCapturePlan(plan, planSource,
+      () => loadGuardrails("capture-plan").catch((error) => console.error(error))));
   }
   restoreGuardrailView(body, before, focusKey);
   const announcement = details

@@ -1041,6 +1041,67 @@ def test_a_capture_plan_is_imported_shown_and_removed(tmp_path):
             process.wait(timeout=5)
 
 
+def test_a_capture_plan_fetched_from_rail_center_shows_where_it_came_from(tmp_path):
+    """DR-365: `serve --rc-*` fetches the plan from Rail Center by itself; the
+    panel says which host it came from and when, and a failed fetch in words
+    with the plan held kept."""
+    from test_capture_plan import PLAN_RAW
+    from test_rail_center_plan import RailCenter
+
+    center = RailCenter()
+    center.answer((200, PLAN_RAW))
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    asp_id = store.load_asp(json.dumps(asp(listeners=[DEMO_LISTENER])).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    store.adopt_guardrail(alignment["alignment_version_id"])
+    store.close()
+    token_file = tmp_path / "rc.token"
+    token_file.write_text("proxy-token_ABC123")
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port),
+         "--rc-url", center.url, "--rc-token-file", str(token_file),
+         "--rc-host-id", "host-1", "--rc-sandbox-name", "agent-1", "--rc-plan-interval", "5"],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            section = page.locator("#guardrail-body .guardrail-capture-plan")
+            expect(section).to_contain_text("plan 3 · 1 entries, 1 with account keys", timeout=TIMEOUT)
+            source = section.locator(".capture-plan-source")
+            expect(source).to_contain_text(f"From Rail Center ({center.url.removeprefix('http://')})",
+                                           timeout=TIMEOUT)
+            expect(source).to_contain_text("checked")
+            expect(source).to_contain_text("changed")
+            center.answer((500, b""))
+            expect(source).to_contain_text("last fetch failed: Rail Center answered 500", timeout=TIMEOUT)
+            expect(section).to_contain_text("plan 3 · 1 entries")
+            assert "proxy-token" not in section.inner_text()
+            if os.environ.get("RAILDASH_SHOT_DIR"):
+                section.screenshot(path=os.path.join(os.environ["RAILDASH_SHOT_DIR"], "capture-plan-source.png"))
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+        center.server.shutdown()
+        center.server.server_close()
+
+
 def test_an_api_spec_is_imported_for_a_host_and_listed(tmp_path):
     """REST uploads M3: **Import an API spec** takes a host and a file; the
     panel lists the spec with how many operations take files or content,

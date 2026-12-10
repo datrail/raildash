@@ -22,8 +22,8 @@ import os
 import re
 import secrets
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from html import escape as html_escape
 from pathlib import Path
@@ -44,6 +44,7 @@ from . import classifier_model
 from . import openshell_policy as osp
 from . import api_specs
 from . import capture_plan
+from . import rail_center_plan
 from .store import Store
 from .asp import (
     DEFAULT_DRIFT_PAGE_SIZE,
@@ -85,10 +86,35 @@ MAX_EVIDENCE_BUNDLE_BYTES = int(
     os.environ.get("RAILDASH_MAX_EVIDENCE_BUNDLE_BYTES", str(MAX_ASP_BUNDLE_BYTES))
 )
 
+# DR-365: Rail Center's capture plan, fetched on a timer, when
+# RAILDASH_RC_URL and the rest are set (rail_center_plan.py); read here so a
+# setting that can't be used stops the start rather than a later fetch.
+RAIL_CENTER_PLAN = rail_center_plan.SourceSettings.from_env()
+capture_plan_source: rail_center_plan.CapturePlanSource | None = None
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Fetch Rail Center's capture plan while the app serves, when
+    configured; nothing is started when it isn't."""
+    global capture_plan_source
+    if RAIL_CENTER_PLAN is not None:
+        capture_plan_source = rail_center_plan.CapturePlanSource(get_store(), RAIL_CENTER_PLAN)
+        capture_plan_source.start()
+    try:
+        yield
+    finally:
+        if capture_plan_source is not None:
+            # Off the event loop: the join waits for a fetch in flight.
+            await run_in_threadpool(capture_plan_source.stop)
+            capture_plan_source = None
+
+
 app = FastAPI(
     title="RailDash",
     version="0.2.0",
     description="Local dashboard for RailMon captures. No control plane required.",
+    lifespan=lifespan,
 )
 
 # One store for the process. RAILDASH_DB lets the container mount a volume and
@@ -1463,8 +1489,13 @@ def api_remove_api_spec(host: str) -> dict[str, Any]:
 @app.get("/api/capture-plan", dependencies=[Depends(require_local_token)])
 def api_capture_plan() -> dict[str, Any]:
     """DR-351: `{"plan": ...}`, the imported capture plan's summary, or
-    `null`."""
-    return get_store().capture_plan_view()
+    `null`. With a Rail Center plan source configured (DR-365), `source`
+    too: its host, the pair, whether the plan held is its, and the last
+    fetch, change and error."""
+    view = get_store().capture_plan_view()
+    if capture_plan_source is not None:
+        view["source"] = capture_plan_source.view()
+    return view
 
 
 @app.post("/api/capture-plan", status_code=201, dependencies=[Depends(require_local_token)])
@@ -1472,7 +1503,9 @@ async def api_import_capture_plan(request: Request) -> dict[str, Any]:
     """**Import a capture plan** (DR-351): the body is Rail Center's
     `GET /v1/capture-plan` answer, the plan itself (schema 1.x), or an
     older `GET /v1/dg-bundle` answer carrying it,
-    replacing any plan imported before. A call one of its entries takes is
+    replacing any plan imported before. With a Rail Center
+    source configured (DR-365), its next fetch whose `content_hash`
+    differs replaces this one. A call one of its entries takes is
     keyed by that entry's context keys. 422 with what was wrong for a
     document the proxy would refuse, which stores nothing."""
     raw = await _bounded_raw_body(request, capture_plan.MAX_PLAN_BYTES)

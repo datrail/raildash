@@ -774,7 +774,11 @@ paths:
       summary: The imported capture plan, or null
       description: |
         Token-gated (DR-351). `{"plan": ...}`: the plan's version, content
-        hash, agent and entries, or `null` when none is imported.
+        hash, agent and entries, or `null` when none is imported. With a
+        Rail Center plan source configured (`RAILDASH_RC_URL`, DR-365),
+        `source` too: `{kind, host, host_id, sandbox_name, interval_seconds,
+        plan_from_source, no_plan, checked_at, changed_at, last_error,
+        error_at}`, never the credential.
       parameters:
         - {$ref: '#/components/parameters/RailDashToken'}
       responses:
