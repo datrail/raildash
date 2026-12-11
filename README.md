@@ -116,10 +116,10 @@ nothing. `learning_ended` is sent once when a new agent's learning period
 (`RAILDASH_LEARNING_HOURS`) is over and it has no baseline yet, so its review
 is ready (`"summary": "Learning period over after 24 h (3 ASPs received):
 review the proposed baseline and guardrail"`); the server checks for ended
-periods at least once a minute. An event carries the agent's identity as RailDash names it (a
-compose agent's includes its `host_id`). It never carries a captured body,
-header or query value, file content or token, nor the destination host or
-item the guardrail flagged. `id` is the same on a retry, so a receiver can
+periods about once a minute. An event carries the agent's identity as
+RailDash names it (a compose agent's includes its `host_id`). It never
+carries a captured body, header or query value, file content or token, nor
+the destination host or item the guardrail flagged. `id` is the same on a retry, so a receiver can
 drop a repeat.
 
 Events are kept in the database, so one is sent once across a restart too,
