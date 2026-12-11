@@ -48,6 +48,59 @@
       "minimum": 1,
       "$comment": "DR-366: the asp_spelling URL redaction rule (asp_redaction.REDACTION_VERSION) the bundle's values passed. Optional: a bundle from before it carries none."
     },
+    "rule_pack_compatible_from": {
+      "type": "integer",
+      "minimum": 1,
+      "$comment": "DR-367: the oldest rule pack a baseline may come from and still be compared with this bundle. Optional: a bundle without it (or without rule_pack_added) is comparable within its own pack only."
+    },
+    "rule_pack_added": {
+      "type": "object",
+      "required": [
+        "attributes",
+        "sources",
+        "item_fields"
+      ],
+      "additionalProperties": false,
+      "$comment": "DR-367: what the packs after rule_pack_compatible_from added, each name with the pack that added it: attribute names, inputs_attempted source names, and fields of an attribute's list items. Optional, written together with rule_pack_compatible_from.",
+      "properties": {
+        "attributes": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "sources": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "item_fields": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": {
+              "minLength": 1
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
     "inputs_attempted": {
       "type": "object",
       "required": [

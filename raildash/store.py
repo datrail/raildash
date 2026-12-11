@@ -1663,16 +1663,19 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore, NotifyStore):
         # Each change's cause (DR-359) is counted over every change held, not
         # just this page, so the view can say up front when none is the agent's.
         causes = {"agent": 0, "visibility": 0}
+        if "rule_packs" in summary:
+            # DR-367: across rule packs, what a newer pack added is its own.
+            causes["pack"] = 0
         explained = []
         for index, change in enumerate(all_changes):
             kind = change["type"].split("_")[0]
             before, after = lookup(kind, change)
-            cause = drift_cause(change, before, after)
+            cause = "pack" if change.get("pack_changed") else drift_cause(change, before, after)
             causes[cause] += 1
             if offset <= index < offset + limit:
                 explained.append({**change, "cause": cause, "baseline": before, "current": after})
 
-        return {
+        explained_result = {
             "alignment_version_id": detail["alignment_version_id"],
             "current_asp_id": asp_id,
             "compared_at": detail["compared_at"],
@@ -1687,6 +1690,9 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore, NotifyStore):
             "limit": limit,
             "offset": offset,
         }
+        if "rule_packs" in summary:
+            explained_result["rule_packs"] = summary["rule_packs"]
+        return explained_result
 
     def prune_asp_history(self, *, keep_count: int = ASP_RETENTION_COUNT, max_age_days: int = ASP_RETENTION_DAYS) -> int:
         if keep_count < 0 or max_age_days < 0:

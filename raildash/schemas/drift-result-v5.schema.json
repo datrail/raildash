@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:datrail:asp:drift-result:5",
+  "title": "DatRail ASP drift result v5 (evidence bundle v1 comparisons across rule packs RailMon declared additive)",
+  "$comment": "DR-367: drift result v3 computed across rule packs. Emitted only for a comparable result whose ASP's rule pack is newer than its baseline's and declares the baseline's comparable; within one pack, and for every non-comparable result, RailDash emits v3.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "drift_contract_version",
+    "spelling_version",
+    "rule_packs",
+    "comparable",
+    "has_drift",
+    "reason",
+    "change_count",
+    "changes",
+    "truncated"
+  ],
+  "properties": {
+    "drift_contract_version": {
+      "const": 5
+    },
+    "spelling_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The asp_spelling SPELLING_VERSION the values were compared in."
+    },
+    "rule_packs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baseline",
+        "current",
+        "added"
+      ],
+      "description": "The baseline's rule pack, the ASP's newer one, and what the packs after the baseline's added (the entries of the ASP's rule_pack_added that apply). Item fields named here were left out of both sides' list items.",
+      "properties": {
+        "baseline": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "current": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "added": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "attributes",
+            "sources",
+            "item_fields"
+          ],
+          "properties": {
+            "attributes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "item_fields": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "comparable": {
+      "const": true
+    },
+    "has_drift": {
+      "type": "boolean",
+      "description": "True when any change is not pack_changed: what a newer pack added is listed, not drift."
+    },
+    "reason": {
+      "const": null
+    },
+    "change_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "changes": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "$ref": "#/$defs/change"
+      }
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "$defs": {
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "name",
+        "fields"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "ATTRIBUTE_ADDED",
+            "ATTRIBUTE_REMOVED",
+            "ATTRIBUTE_CHANGED",
+            "SOURCE_ADDED",
+            "SOURCE_REMOVED",
+            "SOURCE_CHANGED",
+            "ATTESTATION_ADDED",
+            "ATTESTATION_REMOVED",
+            "ATTESTATION_CHANGED"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "pack_changed": {
+          "const": true,
+          "description": "An attribute or source a pack newer than the baseline's added, present only in the newer ASP: the pack's, not drift."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "pack_changed"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "ATTRIBUTE_ADDED",
+                  "SOURCE_ADDED"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

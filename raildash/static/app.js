@@ -329,6 +329,31 @@ function contractChange(current, baseline) {
   return null;
 }
 
+// DR-367: a comparison across rule packs RailMon declared additive. Says
+// which packs and what the newer ones added, or null within one pack.
+function rulePackComparison(drift) {
+  const packs = drift && drift.rule_packs;
+  if (!packs) return null;
+  const added = packs.added || {};
+  const count = (n, noun) => `${fmtInt(n)} ${noun}${n === 1 ? "" : "s"}`;
+  const fieldCount = Object.values(added.item_fields || {})
+    .reduce((total, fields) => total + fields.length, 0);
+  const parts = [];
+  if ((added.attributes || []).length) parts.push(count(added.attributes.length, "attribute"));
+  if ((added.sources || []).length) parts.push(count(added.sources.length, "source"));
+  if (fieldCount) parts.push(count(fieldCount, "item field"));
+  const what = packs.current - packs.baseline === 1 ? "the pack" : "the packs";
+  let text = `Compared across rule packs ${packs.baseline} → ${packs.current}; `;
+  const listed = parts.length > 1
+    ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`
+    : parts[0];
+  text += parts.length ? `${what} added ${listed}.` : `${what} added nothing this comparison reads.`;
+  if (parts.length) {
+    text += " What a newer pack added is listed as the pack's, not as drift; item fields it added aren't compared.";
+  }
+  return text;
+}
+
 // DR-109: a v2 (multi-agent) comparison scopes every change -- null is the
 // shared sandbox, otherwise one agent_key. A v1 change carries no scope.
 function changeLabel(change) {
@@ -354,6 +379,9 @@ function renderDriftGroups(result) {
       const item = el("li");
       item.append(el("span", "asp-change-name", changeLabel(change)));
       item.append(el("span", "asp-change-type", change.type));
+      if (change.pack_changed) {
+        item.append(el("span", "asp-change-pack", "added by the newer rule pack, not drift"));
+      }
       if ((change.fields || []).length) {
         item.append(el("span", "asp-change-fields", change.fields.join(", ")));
       }
@@ -664,13 +692,16 @@ function describeFileAccessRecord(record) {
 // DR-359: whose a drift is. The server marks a change `visibility` when it is
 // only in what RailMon could see, so it reads differently from the agent
 // doing something new.
+// DR-367: across rule packs, an attribute or source the newer pack added
+// is `pack`, not drift.
 const DRIFT_CAUSE_TEXT = {
   agent: "Your agent's evidence changed",
   visibility: "Only what datRail could see changed, not necessarily the agent",
+  pack: "Added by the newer RailMon rule pack, not drift",
 };
 
 function driftCauseTag(change) {
-  const cause = change.cause === "visibility" ? "visibility" : "agent";
+  const cause = change.cause === "visibility" || change.cause === "pack" ? change.cause : "agent";
   const tag = el("span", `drift-cause drift-cause-${cause}`, DRIFT_CAUSE_TEXT[cause]);
   tag.dataset.cause = cause;
   return tag;
@@ -683,13 +714,14 @@ function driftCauseSummary(explained) {
   const counts = explained.cause_counts;
   const agent = (counts && counts.agent) || 0;
   const visibility = (counts && counts.visibility) || 0;
+  const pack = (counts && counts.pack) || 0;
   if (!visibility) return null;
-  const held = agent + visibility;
+  const held = agent + visibility + pack;
   const complete = !explained.truncated && explained.change_count === held;
   const what = "a source RailMon reached or not, an attribute it couldn't read before or now, " +
     "or the same value read another way";
   let text;
-  if (agent || !complete) {
+  if (agent || pack || !complete) {
     text = `${fmtInt(visibility)} of the ${fmtInt(held)} changes kept are only in what datRail could see ` +
       `(${what}).`;
     if (!complete) {
@@ -1244,6 +1276,17 @@ async function drawAspAlignments(focusKey, focusAction) {
       card.append(aspCommand(raildashCommand("asp load evidence-bundle.json")));
     } else if (alignment.state === "ALIGNED") {
       card.append(versionPicker());
+    }
+
+    // DR-367: compared across rule packs. Say so, and keep DR-356's re-lock,
+    // so later ASPs can be compared within the new pack.
+    const packComparison = rulePackComparison(alignment.drift);
+    if (packComparison) {
+      card.append(el("p", "asp-pack-comparison", packComparison));
+      if (alignment.state === "ALIGNED") {
+        card.append(nextVersionForm("Lock as new baseline", doMakeBaseline));
+        card.append(baselineCommand(suggestNextVersion(versions)));
+      }
     }
 
     if (alignment.state === "DRIFT_DETECTED") {

@@ -379,6 +379,8 @@ code { font-family: var(--mono); }
 }
 .asp-reason { margin: 0; font: 12px var(--mono); }
 .asp-contract-change { margin: 0; }
+.asp-pack-comparison { margin: 0; }
+.asp-change-pack { color: var(--ink-faint); }
 .asp-drift-groups { display: grid; gap: 10px; }
 .asp-drift-group h4 {
   margin: 0 0 5px; color: var(--ink-faint);
@@ -517,6 +519,7 @@ code { font-family: var(--mono); }
 .drift-cause { font-size: 0.85em; }
 .drift-cause-agent { color: var(--warn); }
 .drift-cause-visibility { color: var(--ink-faint); }
+.drift-cause-pack { color: var(--ink-faint); }
 .drift-cause-summary { margin: 0 0 6px; }
 .asp-file-kind { width: auto; min-width: 104px; }
 

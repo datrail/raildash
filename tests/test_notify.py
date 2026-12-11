@@ -261,3 +261,34 @@ def test_only_an_http_or_https_url_is_taken(tmp_path, url, capsys, monkeypatch):
     err = capsys.readouterr().err
     assert "must be an http or https URL with no user info" in err
     assert url not in err and "pass" not in err
+
+
+def test_drift_across_rule_packs_says_so_and_what_the_pack_added_alone_is_not_sent(tmp_path, receiver):
+    # DR-367: an attribute only the newer pack added is not drift, so it
+    # alerts nobody; a real change beside it does, naming both packs.
+    store, notifier = _store(tmp_path / "n.db", receiver.url)
+    baseline = json.loads(FIXTURE.read_bytes())
+    loaded = store.load_asp(FIXTURE.read_bytes())
+    store.make_baseline(loaded["asp_id"], "v1.0")
+    pack = baseline["rule_pack_version"]
+    added = copy.deepcopy(baseline)
+    added.update(
+        bundle_id="bnd-notify-pack", rule_pack_version=pack + 1, rule_pack_compatible_from=pack,
+        rule_pack_added={"attributes": {"pack_added": pack + 1}, "sources": {}, "item_fields": {}},
+    )
+    added["attributes"]["pack_added"] = {
+        "value": True, "status": "ANSWERED", "tier": "observed", "authored_by": "none",
+    }
+    store.load_asp(json.dumps(added).encode())
+    assert notifier.deliver_pending() == 0
+    added["bundle_id"] = "bnd-notify-pack-drift"
+    added["attributes"]["declared_destinations"] = {
+        "value": ["new.example"], "status": "ANSWERED", "tier": "declared", "authored_by": "none",
+    }
+    store.load_asp(json.dumps(added).encode())
+    assert notifier.deliver_pending() == 1
+    [event] = receiver.bodies
+    assert event["summary"] == (
+        f"2 changes against baseline v1.0 (2 attributes), compared across rule packs {pack} to {pack + 1}"
+    )
+    store.close()

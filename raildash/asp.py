@@ -82,6 +82,13 @@ DRIFT_CONTRACT_VERSION_V2 = 2
 # stay readable as they are.
 DRIFT_CONTRACT_VERSION_V3 = 3
 DRIFT_CONTRACT_VERSION_V4 = 4
+# DR-367: a comparison across rule packs RailMon declared additive. v5 is v3
+# and v6 is v4, each with `rule_packs` naming both packs and what the newer
+# ones added, and `pack_changed` on an attribute or source a newer pack added.
+# Used only across packs: a comparison within one pack still emits v3 or v4.
+DRIFT_CONTRACT_VERSION_V5 = 5
+DRIFT_CONTRACT_VERSION_V6 = 6
+RULE_PACK_ADDED_KINDS = ("attributes", "sources", "item_fields")
 # The shipped redacted RailMon sample is about 5 KiB.  The contract suite's
 # valid 1,000-attribute high-cardinality bundle is about 432 KiB, so 1 MiB gives
 # it more than 2x headroom while avoiding the webhook's much larger interaction
@@ -580,11 +587,18 @@ def compare_alignment(
         return not_comparable("INVALID_BUNDLE")
 
     expected_contract = alignment["contract"]
-    for bundle in (baseline, current):
-        if (
-            bundle["bundle_version"] != expected_contract["bundle_version"]
-            or bundle["rule_pack_version"] != expected_contract["rule_pack_version"]
-        ):
+    if (
+        baseline["bundle_version"] != expected_contract["bundle_version"]
+        or baseline["rule_pack_version"] != expected_contract["rule_pack_version"]
+        or current["bundle_version"] != expected_contract["bundle_version"]
+    ):
+        return not_comparable("CONTRACT_MISMATCH")
+    added = None
+    if current["rule_pack_version"] != expected_contract["rule_pack_version"]:
+        # DR-367: across packs only when the current bundle declares the
+        # baseline's pack comparable; anything else is today's mismatch.
+        added = rule_pack_additions(expected_contract["rule_pack_version"], current)
+        if added is None:
             return not_comparable("CONTRACT_MISMATCH")
 
     expected_identity = alignment["agent_identity"]
@@ -607,18 +621,58 @@ def compare_alignment(
     if current_identity != expected_identity:
         return not_comparable("IDENTITY_MISMATCH")
 
-    changes = _bundle_changes_v2(baseline, current) if is_v2 else _bundle_changes(baseline, current)
+    if added is None:
+        changes = _bundle_changes_v2(baseline, current) if is_v2 else _bundle_changes(baseline, current)
+        result = {
+            "drift_contract_version": contract_version,
+            "spelling_version": SPELLING_VERSION,
+            "comparable": True,
+            "has_drift": bool(changes),
+            "reason": None,
+            "change_count": len(changes),
+            "changes": [],
+            "truncated": False,
+        }
+    else:
+        changes = (
+            _bundle_changes_v2(baseline, current, added)
+            if is_v2
+            else _bundle_changes(baseline, current, added)
+        )
+        # An attribute or source a newer pack added, on the newer side only,
+        # is the pack's. In a v2 collection that holds in every scope.
+        packs_own = {
+            *(("ATTRIBUTE_ADDED", name) for name in added["attributes"]),
+            *(("SOURCE_ADDED", name) for name in added["sources"]),
+        }
+        for change in changes:
+            if (change["type"], change["name"]) in packs_own:
+                change["pack_changed"] = True
+        result = {
+            "drift_contract_version": (
+                DRIFT_CONTRACT_VERSION_V6 if is_v2 else DRIFT_CONTRACT_VERSION_V5
+            ),
+            "spelling_version": SPELLING_VERSION,
+            "rule_packs": {
+                "baseline": expected_contract["rule_pack_version"],
+                "current": current["rule_pack_version"],
+                "added": {
+                    "attributes": sorted(added["attributes"]),
+                    "sources": sorted(added["sources"]),
+                    "item_fields": {
+                        name: sorted(fields) for name, fields in sorted(added["item_fields"].items())
+                    },
+                },
+            },
+            "comparable": True,
+            # What a newer pack added is listed, not drift.
+            "has_drift": any(not change.get("pack_changed") for change in changes),
+            "reason": None,
+            "change_count": len(changes),
+            "changes": [],
+            "truncated": False,
+        }
     total = len(changes)
-    result = {
-        "drift_contract_version": contract_version,
-        "spelling_version": SPELLING_VERSION,
-        "comparable": True,
-        "has_drift": bool(changes),
-        "reason": None,
-        "change_count": total,
-        "changes": [],
-        "truncated": False,
-    }
     for change in changes[:MAX_DRIFT_CHANGES]:
         result["changes"].append(change)
         if _serialized_size(result) > MAX_DRIFT_RESULT_BYTES:
@@ -626,6 +680,81 @@ def compare_alignment(
             break
     result["truncated"] = len(result["changes"]) < total
     return result
+
+
+def rule_pack_additions(baseline_pack: int, current: dict[str, Any]) -> dict[str, Any] | None:
+    """What the packs after `baseline_pack` added, if `current` may be compared with it.
+
+    DR-367: RailMon declares in each bundle the oldest pack it can be compared
+    with (`rule_pack_compatible_from`, F) and what the packs since then added
+    (`rule_pack_added`, each name with its pack P, F < P <= the bundle's own
+    pack C). A baseline from pack B is comparable when F <= B < C. Only what
+    a pack newer than B added applies: a name B's pack already carried is
+    compared as usual. Returns `{"attributes": set, "sources": set,
+    "item_fields": {attribute: set}}`, or None when the declaration is
+    missing, malformed or doesn't cover B, which is a contract mismatch.
+    """
+    pack = current.get("rule_pack_version")
+    compatible_from = current.get("rule_pack_compatible_from")
+    declared = current.get("rule_pack_added")
+    if not (
+        _positive_integer(pack)
+        and _positive_integer(baseline_pack)
+        and _positive_integer(compatible_from)
+        and compatible_from <= baseline_pack < pack
+    ):
+        return None
+    if not isinstance(declared, dict) or set(declared) != set(RULE_PACK_ADDED_KINDS):
+        return None
+
+    def newer(packs: Any) -> set[str] | None:
+        # Names with their packs; None if any entry is outside F < P <= C.
+        if not isinstance(packs, dict):
+            return None
+        names: set[str] = set()
+        for name, added_in in packs.items():
+            if not (
+                isinstance(name, str)
+                and name
+                and _positive_integer(added_in)
+                and compatible_from < added_in <= pack
+            ):
+                return None
+            if added_in > baseline_pack:
+                names.add(name)
+        return names
+
+    attributes = newer(declared["attributes"])
+    sources = newer(declared["sources"])
+    item_fields: dict[str, set[str]] = {}
+    if not isinstance(declared["item_fields"], dict):
+        return None
+    for name, fields in declared["item_fields"].items():
+        applying = newer(fields)
+        if not isinstance(name, str) or not name or applying is None:
+            return None
+        if applying:
+            item_fields[name] = applying
+    if attributes is None or sources is None:
+        return None
+    return {"attributes": attributes, "sources": sources, "item_fields": item_fields}
+
+
+def _without_item_fields(
+    attributes: dict[str, Any], item_fields: dict[str, set[str]]
+) -> dict[str, Any]:
+    """Each named attribute with the named fields left out of its list's
+    items (DR-367): a field a newer rule pack added to an item is no drift,
+    as a window's `ignore` keys are not. A copy; the bundle is untouched."""
+    projected = dict(attributes)
+    for name, fields in item_fields.items():
+        attribute = projected.get(name)
+        if isinstance(attribute, dict) and isinstance(attribute.get("value"), list):
+            projected[name] = {
+                **attribute,
+                "value": [_without(item, fields) for item in attribute["value"]],
+            }
+    return projected
 
 
 def _serialized_size(value: dict[str, Any]) -> int:
@@ -651,16 +780,19 @@ def _not_comparable(reason: str, contract_version: int) -> dict[str, Any]:
 
 
 def _bundle_changes(
-    baseline: dict[str, Any], current: dict[str, Any]
+    baseline: dict[str, Any],
+    current: dict[str, Any],
+    added: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     changes: list[dict[str, Any]] = []
+    item_fields = (added or {}).get("item_fields") or {}
     # The producer repeats copy identity in container_identity's value, and a
     # dynamic attribute's value is where this copy runs. Preserve their
     # evidence qualifiers as drift, but omit only those copy-specific values
     # after the explicit logical-identity gate (`_comparison_attributes`).
     baseline_attributes, current_attributes = _window_attributes(
-        _comparison_attributes(baseline["attributes"]),
-        _comparison_attributes(current["attributes"]),
+        _comparison_attributes(_without_item_fields(baseline["attributes"], item_fields)),
+        _comparison_attributes(_without_item_fields(current["attributes"], item_fields)),
         implied=_V1_IMPLIED_WINDOWS,
     )
     changes.extend(
@@ -698,14 +830,18 @@ def _attestation_changes(
 
 
 def _scope_changes(
-    scope: dict[str, Any], baseline: dict[str, Any], current: dict[str, Any]
+    scope: dict[str, Any],
+    baseline: dict[str, Any],
+    current: dict[str, Any],
+    added: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """One v2 scope's attribute and source changes, each tagged with the
     scope's `agent_key` (null for the shared sandbox scope)."""
+    item_fields = (added or {}).get("item_fields") or {}
     changes = _map_changes(
         *_window_attributes(
-            _comparison_attributes(baseline["attributes"]),
-            _comparison_attributes(current["attributes"]),
+            _comparison_attributes(_without_item_fields(baseline["attributes"], item_fields)),
+            _comparison_attributes(_without_item_fields(current["attributes"], item_fields)),
         ),
         "ATTRIBUTE",
         ATTRIBUTE_FIELD_ORDER,
@@ -723,7 +859,9 @@ def _scope_changes(
 
 
 def _bundle_changes_v2(
-    baseline: dict[str, Any], current: dict[str, Any]
+    baseline: dict[str, Any],
+    current: dict[str, Any],
+    added: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Compare two evidence-bundle v2 collections scope by scope (DR-109).
 
@@ -735,7 +873,7 @@ def _bundle_changes_v2(
     agent RailMon can no longer find is `not_found`) is AGENT_CHANGED,
     followed by whatever its attributes and sources did as a result.
     """
-    changes = _scope_changes({"agent_key": None}, baseline["sandbox"], current["sandbox"])
+    changes = _scope_changes({"agent_key": None}, baseline["sandbox"], current["sandbox"], added)
     baseline_agents = {agent["agent_key"]: agent for agent in baseline["agents"]}
     current_agents = {agent["agent_key"]: agent for agent in current["agents"]}
     for key in sorted(baseline_agents.keys() - current_agents.keys()):
@@ -749,7 +887,7 @@ def _bundle_changes_v2(
             changes.append(
                 {"agent_key": key, "type": "AGENT_CHANGED", "name": key, "fields": fields}
             )
-        changes.extend(_scope_changes({"agent_key": key}, before, after))
+        changes.extend(_scope_changes({"agent_key": key}, before, after, added))
     changes.extend(
         {"agent_key": None, **change} for change in _attestation_changes(baseline, current)
     )
