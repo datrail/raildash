@@ -20,7 +20,8 @@ Three things send an event:
 - `learning_ended` (DR-370): a new agent's learning period is over and it
   has no baseline yet, so its review is ready. Sent once per period. The
   period ends with time, not with an ingest, so the sender looks for ended
-  periods on each pass (at least every `POLL_SECONDS`), before it sends.
+  periods at the start of each pass (every `POLL_SECONDS` when idle), before
+  it sends.
 
 An event names the agent by its identity as RailDash names it (a compose
 agent's includes its `host_id`), the rule or the number of changes, and
@@ -30,8 +31,8 @@ item the guardrail flagged. Its `id` is the dedupe key, so a receiver can
 drop a repeat a retry caused.
 
 Each event is recorded (`notify_events`) in the ingest transaction that
-caused it, keyed by its dedupe key, so it is sent once even across a
-restart, and is sent by a background thread after the commit: ingest never
+caused it (`learning_ended` in the sender's own pass), keyed by its dedupe
+key, so it is sent once even across a restart, and is sent by a background thread after the commit: ingest never
 waits on the network. A send is tried `ATTEMPTS` times with backoff, each
 bounded by `REQUEST_TIMEOUT`; one that still fails is kept as `failed`, with
 its error, and counted in `GET /api/settings/notify` and the page header;
