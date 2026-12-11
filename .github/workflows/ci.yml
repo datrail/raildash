@@ -49,7 +49,8 @@ jobs:
       # byte for byte and fails (rather than skips) under CI when RailMon's
       # copy is missing. Its default branch, not a pin: a RailMon schema change
       # RailDash has not re-vendored is exactly the break to surface here.
-      # Sparse, so pytest never sees RailMon's own tests. `tools/scan` is for
+      # Sparse, so pytest never sees RailMon's own tests. `app/scan` (`tools/scan`
+      # before RailMon's DR-372) is for
       # the composer's WINDOW_LISTS, which v1 comparisons read (DR-217); the
       # test parses it and never imports it. `python/asp_spelling` holds the
       # spelling and normalization modules RailDash vendors byte for byte
@@ -60,6 +61,7 @@ jobs:
           path: .ci/railmon
           sparse-checkout: |
             schemas
+            app/scan
             tools/scan
             python/asp_spelling
           persist-credentials: false
