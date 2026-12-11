@@ -1063,3 +1063,57 @@ def test_the_data_actions_group_shows_uploads_first_with_their_reasons(tmp_path)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_an_asp_compared_across_rule_packs_says_so_and_offers_the_relock(tmp_path):
+    # DR-367: a newer pack that declares the baseline's comparable is
+    # compared; the card names both packs and still offers DR-356's re-lock.
+    from raildash.store import Store
+
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    baseline = json.loads(FIXTURE.read_text())
+    pack = baseline["rule_pack_version"]
+    loaded = store.load_asp(FIXTURE.read_bytes())
+    store.make_baseline(loaded["asp_id"], "v1.0")
+    current = dict(baseline, bundle_id="bnd-browser-next-pack", rule_pack_version=pack + 1,
+                   rule_pack_compatible_from=pack,
+                   rule_pack_added={"attributes": {"pack_added": pack + 1}, "sources": {},
+                                    "item_fields": {}})
+    current["attributes"] = {**baseline["attributes"], "pack_added": {
+        "value": True, "status": "ANSWERED", "tier": "observed", "authored_by": "none"}}
+    store.load_asp(json.dumps(current).encode())
+    store.close()
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database), "serve",
+         "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url, wait_until="networkidle")
+            card = page.locator(".asp-state-card").first
+            assert "aligned" in card.inner_text().lower()
+            assert card.locator(".asp-pack-comparison").inner_text().startswith(
+                f"Compared across rule packs {pack} → {pack + 1}; the pack added 1 attribute."
+            )
+            assert "pack_added" in card.locator(".asp-drift-groups").inner_text()
+            assert "not drift" in card.locator(".asp-change-pack").inner_text()
+            assert card.get_by_role("button", name="Lock as new baseline").count() == 1
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)

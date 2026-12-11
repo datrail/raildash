@@ -49,10 +49,36 @@ def run_acceptance(database: Path, fixture: Path) -> dict:
         store.switch_alignment(version_one["alignment_version_id"])
         restored_state = store.asp_state(changed["asp_id"])
 
+        # DR-367: an additive bump. The next pack declares the baseline's
+        # comparable and adds one attribute, which is the pack's, not drift.
+        pack = baseline_bundle["rule_pack_version"]
+        additive_bundle = copy.deepcopy(baseline_bundle)
+        additive_bundle["bundle_id"] = "bnd-asp-v1-acceptance-additive"
+        additive_bundle["collected_at"] = "2026-09-24T04:30:00Z"
+        additive_bundle["rule_pack_version"] = pack + 1
+        additive_bundle["rule_pack_compatible_from"] = pack
+        additive_bundle["rule_pack_added"] = {
+            "attributes": {"acceptance_added_attribute": pack + 1},
+            "sources": {},
+            "item_fields": {},
+        }
+        additive_bundle["attributes"]["acceptance_added_attribute"] = {
+            "value": True,
+            "status": "ANSWERED",
+            "tier": "observed",
+            "authored_by": "none",
+        }
+        additive = store.load_asp(encoded(additive_bundle))
+        additive_state = store.asp_state(additive["asp_id"])
+
+        # A breaking bump: the next pack declares itself the oldest it can be
+        # compared with, so the baseline's pack is not comparable.
         incompatible_bundle = copy.deepcopy(changed_bundle)
         incompatible_bundle["bundle_id"] = "bnd-asp-v1-acceptance-incompatible"
         incompatible_bundle["collected_at"] = "2026-09-24T05:00:00Z"
-        incompatible_bundle["rule_pack_version"] += 1
+        incompatible_bundle["rule_pack_version"] = pack + 1
+        incompatible_bundle["rule_pack_compatible_from"] = pack + 1
+        incompatible_bundle["rule_pack_added"] = {"attributes": {}, "sources": {}, "item_fields": {}}
         incompatible = store.load_asp(encoded(incompatible_bundle))
         incompatible_state = store.asp_state(incompatible["asp_id"])
 
@@ -63,6 +89,13 @@ def run_acceptance(database: Path, fixture: Path) -> dict:
             "controlled_change_alerts": drift_state["state"] == "DRIFT_DETECTED",
             "switch_to_new_version_aligns": switched_state["state"] == "ALIGNED",
             "switch_back_restores_drift": restored_state["state"] == "DRIFT_DETECTED",
+            "additive_rule_pack_compares_across_packs": (
+                additive_state["state"] == "ALIGNED"
+                and additive_state["drift"]["rule_packs"]["baseline"] == pack
+                and additive_state["drift"]["rule_packs"]["current"] == pack + 1
+                and [change.get("pack_changed") for change in additive_state["drift"]["changes"]]
+                == [True]
+            ),
             "rule_pack_mismatch_is_non_comparable": (
                 incompatible_state["state"] == "COMPARISON_UNAVAILABLE"
                 and incompatible_state["drift"]["reason"] == "CONTRACT_MISMATCH"
@@ -79,6 +112,7 @@ def run_acceptance(database: Path, fixture: Path) -> dict:
             "artifacts": {
                 "baseline_asp_id": baseline["asp_id"],
                 "drift_asp_id": changed["asp_id"],
+                "additive_asp_id": additive["asp_id"],
                 "incompatible_asp_id": incompatible["asp_id"],
                 "alignment_versions": [
                     version_one["alignment_version_id"],

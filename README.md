@@ -189,10 +189,27 @@ RailMon answered only in part or not at all (PARTIAL, BLIND, FAILED), with its
 scope, reason and note, and every agent RailMon couldn't find, then what
 RailMon doesn't capture (`GET /api/asps/{asp_id}/visibility`, token-gated).
 
-An ASP from another rule pack or bundle version than the baseline's is not
-compared (`CONTRACT_MISMATCH`). After a RailMon upgrade that is every agent's
-newest ASP, so its card says which changed (for example "RailMon's rule pack
-upgraded from 22 to 23") and offers locking it as the next version.
+An ASP from a newer rule pack is compared with the baseline when RailMon
+declares the baseline's pack comparable: the bundle's
+`rule_pack_compatible_from` is at or below the baseline's pack and the bundle
+versions match. RailMon raises that number only for a pack that changes
+something an older pack wrote, and lists in `rule_pack_added` what each pack
+since then added (attribute names, source names and fields of an attribute's
+list items, each with the pack that added it). Only what a pack newer than the
+baseline's added counts: such an item field is left out of both sides' items,
+and such an attribute or source present only in the newer ASP is listed as the
+pack's (`pack_changed`), not as drift. Everything else, including a name the
+baseline's own pack already had, is compared as within one pack. The card says
+so ("Compared across rule packs 24 → 25; the pack added 1 attribute.") and
+still offers locking the ASP as the next version. The Data Guardrail judges
+the ASP against its own rules either way.
+
+Any other rule pack or bundle version than the baseline's is not compared
+(`CONTRACT_MISMATCH`): a bundle that declares no compatibility or a malformed
+one, a pack whose oldest comparable pack is newer than the baseline's, and an
+older pack than the baseline's. Its card says which changed (for example
+"RailMon's rule pack upgraded from 22 to 23") and offers locking it as the
+next version.
 
 ### Files: asked and kernel-observed
 
@@ -987,8 +1004,12 @@ producer. Two scopes spelling one reading two ways are accepted.
 A drift result names the spelling it was computed with: comparisons emit
 `drift_contract_version: 3` for a v1 bundle and `4` for a v2 collection.
 These are contracts v1 and v2 with `spelling_version` added. Results stored
-before that keep contract v1 or v2 and stay readable. Schemas:
-`raildash/schemas/drift-result-v{1,2,3,4}.schema.json`.
+before that keep contract v1 or v2 and stay readable. A comparison across
+rule packs emits `5` for a v1 bundle and `6` for a v2 collection: contracts 3
+and 4 with `rule_packs` (the baseline's pack, the ASP's, and what the newer
+packs added) and `pack_changed` on the changes that are the pack's, which
+don't set `has_drift`. Drift-explained gives those changes the cause `pack`.
+Schemas: `raildash/schemas/drift-result-v{1,2,3,4,5,6}.schema.json`.
 
 The existing capture and `/api/profile` paths are unchanged. The pure
 validator/comparator and versioned JSON Schemas live under `raildash.asp`

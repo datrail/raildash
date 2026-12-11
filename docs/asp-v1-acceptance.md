@@ -14,9 +14,13 @@ owner-only SQLite database. A passing JSON result proves:
 - exact-byte replay is idempotent and aligned;
 - a controlled evidence change produces `DRIFT_DETECTED`;
 - switching to the changed ASP's alignment version produces `ALIGNED`;
-- switching back restores the prior drift result; and
-- a rule-pack mismatch produces `COMPARISON_UNAVAILABLE` with
-  `CONTRACT_MISMATCH`, never a false clean result.
+- switching back restores the prior drift result;
+- a newer rule pack that declares the baseline's pack comparable and adds
+  an attribute compares as `ALIGNED`, the added attribute listed as the
+  pack's (`pack_changed`), not drift; and
+- a rule-pack mismatch (a newer pack that declares only itself comparable)
+  produces `COMPARISON_UNAVAILABLE` with `CONTRACT_MISMATCH`, never a false
+  clean result.
 
 No evidence values or digests are printed. Pass `--database` only with a new
 path beneath a private parent when the acceptance records need to be retained;

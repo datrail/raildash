@@ -127,15 +127,18 @@ def test_vendored_schema_is_byte_for_byte_identical_to_railmon(name: str):
         pytest.skip(message)
     vendored = SCHEMAS / name
     if vendored.read_bytes() != railmon_schema.read_bytes() and name in _AHEAD_OF_RAILMON:
-        # DR-366: RailDash takes `redaction_version` before RailMon's master
-        # sends it, since RailMon's image job runs RailDash's master. Until
-        # RailMon's schema has it too, the copies agree once it is dropped.
-        # Remove this branch when railmon's DR-366 PR merges.
+        # DR-367: RailDash takes `rule_pack_compatible_from` and
+        # `rule_pack_added` before RailMon's master sends them, since
+        # RailMon's image job runs RailDash's master (as DR-366 did for
+        # `redaction_version`). Until RailMon's schema has them too, the
+        # copies agree once they are dropped. Remove this branch when
+        # railmon's DR-367 PR merges.
         ours = json.loads(vendored.read_text())
-        assert ours["properties"].pop("redaction_version", None) is not None
+        for field in _AHEAD_OF_RAILMON_FIELDS:
+            assert ours["properties"].pop(field, None) is not None
         assert ours == json.loads(railmon_schema.read_text()), (
             f"raildash/schemas/{name} has drifted from RailMon's copy "
-            f"({railmon_schema}) beyond DR-366's redaction_version"
+            f"({railmon_schema}) beyond DR-367's rule-pack fields"
         )
         return
     assert vendored.read_bytes() == railmon_schema.read_bytes(), (
@@ -144,8 +147,9 @@ def test_vendored_schema_is_byte_for_byte_identical_to_railmon(name: str):
     )
 
 
-#: Schemas RailDash takes a field of before RailMon's master writes it (DR-366).
+#: Schemas RailDash takes a field of before RailMon's master writes it (DR-367).
 _AHEAD_OF_RAILMON = frozenset({"evidence-bundle-v1.schema.json", "evidence-bundle-v2.schema.json"})
+_AHEAD_OF_RAILMON_FIELDS = ("rule_pack_compatible_from", "rule_pack_added")
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -568,7 +572,10 @@ def test_alignment_contract_and_output_schemas_are_closed_and_versioned():
         "drift-result-v1.schema.json",
         "drift-result-v3.schema.json",
         "drift-result-v4.schema.json",
+        "drift-result-v5.schema.json",
+        "drift-result-v6.schema.json",
         "evidence-bundle-v1.schema.json",
+        "evidence-bundle-v2.schema.json",
     ):
         schema = json.loads((SCHEMAS / name).read_text(encoding="utf-8"))
         Draft202012Validator.check_schema(schema)

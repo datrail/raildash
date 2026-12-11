@@ -217,9 +217,11 @@ paths:
             Each change also carries `cause`: `visibility` when it is only in
             what RailMon could see (a source's reach, a BLIND or FAILED side,
             or only status, reason, tier, method or note moved with the value
-            unchanged), else `agent`; and
-            `cause_counts` counts both over every change held, not just the
-            page (DR-359).
+            unchanged), `pack` for a change carrying `pack_changed` (a result
+            across rule packs, DR-367), else `agent`; and
+            `cause_counts` counts them over every change held, not just the
+            page (DR-359), with a `pack` count only across rule packs, which
+            also carry the result's `rule_packs`.
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No drift result for the ASP}
 
@@ -435,8 +437,9 @@ paths:
         Token-gated (DR-370): it names the agent's hosts, paths and ports.
         `proposed_baseline` is the agent's newest ASP;
         `changed_while_learning` compares the period's first ASP with it the
-        way drift does (`CONTRACT_MISMATCH` when RailMon's rule pack or
-        bundle version changed between them); `proposal` is the guardrail
+        way drift does (`CONTRACT_MISMATCH` when RailMon's bundle version
+        changed between them, or its rule pack did and the newer pack doesn't
+        declare the older comparable); `proposal` is the guardrail
         proposed from the agent's own requests from the period's start to
         now (at least 24 h), each would-be violation with an `id` and
         whether one click can allow it (`allowable`); `window.capped` and
@@ -1382,10 +1385,13 @@ components:
         `observed_ingress_peers`, `observed_file_access`), reports `value`
         only for something newly seen in the window (a new item, or a
         `union` key turned true), never for what a quieter window did not
-        see.
+        see. Across rule packs (contracts v5 and v6), an ATTRIBUTE_ADDED or
+        SOURCE_ADDED a pack newer than the baseline's added carries
+        `pack_changed: true` and is not drift.
       required: [type, name, fields]
       properties:
         agent_key: {type: [string, 'null']}
+        pack_changed: {type: boolean, enum: [true]}
         type:
           type: string
           enum: [ATTRIBUTE_ADDED, ATTRIBUTE_REMOVED, ATTRIBUTE_CHANGED, SOURCE_ADDED, SOURCE_REMOVED, SOURCE_CHANGED, ATTESTATION_ADDED, ATTESTATION_REMOVED, ATTESTATION_CHANGED, AGENT_ADDED, AGENT_REMOVED, AGENT_CHANGED]
@@ -1396,10 +1402,36 @@ components:
 
     DriftResult:
       type: object
+      description: >-
+        Contracts v3 (evidence bundle v1) and v4 (v2) compare within one rule
+        pack. v5 (v1) and v6 (v2) are comparable results across rule packs:
+        the ASP's newer pack declares the baseline's comparable
+        (`rule_pack_compatible_from` at or below it, DR-367). They carry
+        `rule_packs`, leave out of both sides' list items the item fields a
+        newer pack added, and list the attributes and sources it added with
+        `pack_changed`, which don't set `has_drift`. Any other pack difference
+        is CONTRACT_MISMATCH. Stored v1 and v2 results stay readable.
+        Schemas: `raildash/schemas/drift-result-v{1..6}.schema.json`.
       required: [drift_contract_version, comparable, has_drift, reason, change_count, changes, truncated]
       properties:
-        drift_contract_version: {type: integer, enum: [1, 2, 3, 4]}
+        drift_contract_version: {type: integer, enum: [1, 2, 3, 4, 5, 6]}
         spelling_version: {type: integer, minimum: 1, description: "asp_spelling's SPELLING_VERSION the values were compared in; absent from stored v1 and v2 results."}
+        rule_packs:
+          type: object
+          description: v5 and v6 only. The baseline's pack, the ASP's newer one, and what the packs after the baseline's added.
+          required: [baseline, current, added]
+          properties:
+            baseline: {type: integer, minimum: 1}
+            current: {type: integer, minimum: 2}
+            added:
+              type: object
+              required: [attributes, sources, item_fields]
+              properties:
+                attributes: {type: array, items: {type: string}}
+                sources: {type: array, items: {type: string}}
+                item_fields:
+                  type: object
+                  additionalProperties: {type: array, items: {type: string}}
         comparable: {type: boolean}
         has_drift: {type: [boolean, 'null']}
         reason:
