@@ -9,7 +9,7 @@ unless the user configures it:
 - `RAILDASH_PUBLIC_URL` (`--public-url`): optional, the address RailDash is
   opened at, so an event's `link` is absolute. Without it the link is a path.
 
-Two things send an event:
+Three things send an event:
 
 - `drift`: a newly stored ASP drifts from its agent's active baseline. The
   same drift (agent, baseline and changes) is sent once, so a later ASP that
@@ -17,6 +17,10 @@ Two things send an event:
 - `guardrail`: the data guardrail opens a row, a new item or one
   re-opened by a hit after it was acknowledged. Further hits on an open row,
   and a re-check on adopt, edit, switch or Allow this, send nothing.
+- `learning_ended` (DR-370): a new agent's learning period is over and it
+  has no baseline yet, so its review is ready. Sent once per period. The
+  period ends with time, not with an ingest, so the sender looks for ended
+  periods on each pass (at least every `POLL_SECONDS`), before it sends.
 
 An event names the agent by its identity as RailDash names it (a compose
 agent's includes its `host_id`), the rule or the number of changes, and
@@ -48,6 +52,7 @@ import sys
 import threading
 import urllib.request
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
@@ -63,6 +68,8 @@ MAX_ERROR_CHARS = 200
 # The page's own section headings, so a link lands where the event is.
 DRIFT_ANCHOR = "#asp-alignment-h"
 GUARDRAIL_ANCHOR = "#guardrail-h"
+# The learning card and its review sit in the Guardrail panel.
+LEARNING_ANCHOR = GUARDRAIL_ANCHOR
 
 NOTIFY_SCHEMA = """
 -- DR-364: each outbound alert, keyed by what it is about, so the same
@@ -107,8 +114,9 @@ def dedupe_key(*parts: str) -> str:
 
 class NotifyStore:
     """Mixed into `Store`; uses its `_db`, `_lock`, `_write_transaction`,
-    `_receive_time` and `_identity_object`. The sender thread's reads and
-    writes take the lock like every other caller's."""
+    `_receive_time`, `_identity_object` and the learning views
+    (`_learning_identities_locked`, `_learning_view_locked`). The sender
+    thread's reads and writes take the lock like every other caller's."""
 
     # Set by `start_from_env` when a URL is configured.
     notifier: Any = None
@@ -142,7 +150,10 @@ class NotifyStore:
             "agent": self._identity_object(identity_kind, identity_value),
             "agent_ref": agent_ref(identity_kind, identity_value),
             "summary": summary,
-            "link": notifier.link(DRIFT_ANCHOR if kind == "drift" else GUARDRAIL_ANCHOR),
+            "link": notifier.link(
+                DRIFT_ANCHOR if kind == "drift"
+                else LEARNING_ANCHOR if kind == "learning_ended" else GUARDRAIL_ANCHOR
+            ),
         }
         inserted = self._db.execute(
             """INSERT OR IGNORE INTO notify_events (dedupe_key, kind, created_at, payload, state)
@@ -193,6 +204,45 @@ class NotifyStore:
         summary = f"Data guardrail flagged {what}" + (" again after it was acknowledged" if reopened else "")
         with self._notify_guard():
             self._notify_locked("guardrail", key, identity_kind, identity_value, summary)
+
+    def notify_learning_due(self, now: datetime | None = None) -> int:
+        """Record one `learning_ended` event for each agent whose learning
+        period is over and that has no baseline yet; returns how many were
+        new. Keyed by the period's start, so each period is sent once, also
+        across a restart; an agent that got its baseline first sends none."""
+        if self.notifier is None:
+            return 0
+        now = now or datetime.now(timezone.utc)
+        with self._lock:
+            due = []
+            for kind, value in self._learning_identities_locked():
+                view = self._learning_view_locked(kind, value, now)
+                if view is None or view["state"] != "ready":
+                    continue
+                key = dedupe_key("learning_ended", kind, value, view["started_at"])
+                # Already recorded: no write transaction on every pass while
+                # a ready agent waits for its review.
+                if self._db.execute(
+                    "SELECT 1 FROM notify_events WHERE dedupe_key = ?", (key,)
+                ).fetchone() is None:
+                    due.append((key, kind, value, view["asps_received"]))
+            if not due:
+                return 0
+            recorded = 0
+            with self._write_transaction():
+                for key, kind, value, received in due:
+                    # Another process may have made its baseline since the read.
+                    if self._learning_row_locked(kind, value) is None:
+                        continue
+                    summary = (
+                        f"Learning period over after {self._learning_hours} h "
+                        f"({received} ASP{'' if received == 1 else 's'} received): "
+                        "review the proposed baseline and guardrail"
+                    )
+                    with self._notify_guard():
+                        self._notify_locked("learning_ended", key, kind, value, summary)
+                        recorded += 1
+            return recorded
 
     def notify_pending(self, limit: int = 100) -> list[tuple[str, str]]:
         with self._lock:
@@ -305,7 +355,12 @@ class Notifier:
                 print(f"raildash: outbound alerts skipped a pass: {type(exc).__name__}", file=sys.stderr)
 
     def deliver_pending(self) -> int:
-        """Send every pending event; returns how many were tried."""
+        """Record any learning period that has ended, then send every
+        pending event; returns how many were tried."""
+        try:
+            self.store.notify_learning_due()
+        except Exception as exc:  # noqa: BLE001 - pending events still go out
+            print(f"raildash: ended learning periods weren't checked: {type(exc).__name__}", file=sys.stderr)
         pending = self.store.notify_pending()
         for key, payload in pending:
             if self._stop.is_set():
