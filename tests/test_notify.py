@@ -261,3 +261,79 @@ def test_only_an_http_or_https_url_is_taken(tmp_path, url, capsys, monkeypatch):
     err = capsys.readouterr().err
     assert "must be an http or https URL with no user info" in err
     assert url not in err and "pass" not in err
+
+
+# --------------------------------------------------- DR-370: learning_ended
+
+
+def _later(hours: int = 25):
+    from datetime import datetime, timedelta, timezone
+
+    return datetime.now(timezone.utc) + timedelta(hours=hours)
+
+
+def test_an_ended_learning_period_is_sent_once(tmp_path, receiver):
+    store, notifier = _store(tmp_path / "n.db", receiver.url)
+    load(store, asp())
+    load(store, asp())
+    [agent] = store.guardrail_agents()
+    # Still learning: nothing to send.
+    assert store.notify_learning_due() == 0
+    assert notifier.deliver_pending() == 0
+    assert store.notify_learning_due(now=_later()) == 1
+    assert notifier.deliver_pending() == 1
+    [event] = receiver.bodies
+    assert set(event) == {"id", "kind", "time", "agent", "agent_ref", "summary", "link"}
+    assert event["kind"] == "learning_ended"
+    assert event["agent_ref"] == agent["agent_ref"]
+    assert event["summary"] == (
+        "Learning period over after 24 h (2 ASPs received): "
+        "review the proposed baseline and guardrail"
+    )
+    assert event["link"] == "http://127.0.0.1:8000/#guardrail-h"
+    # A later pass, and a restart, find it already recorded.
+    assert store.notify_learning_due(now=_later(48)) == 0
+    store.close()
+    store, notifier = _store(tmp_path / "n.db", receiver.url)
+    assert store.notify_learning_due(now=_later()) == 0
+    assert notifier.deliver_pending() == 0
+    assert len(receiver.bodies) == 1
+    store.close()
+
+
+def test_an_agent_baselined_before_its_period_ends_sends_nothing(tmp_path, receiver):
+    store, notifier = _store(tmp_path / "n.db", receiver.url)
+    first = load(store, asp())
+    store.make_baseline(first, "v1.0")
+    assert store.notify_learning_due(now=_later()) == 0
+    assert notifier.deliver_pending() == 0
+    assert receiver.bodies == []
+    store.close()
+
+
+def test_learning_off_or_no_url_records_no_learning_event(tmp_path, receiver, monkeypatch):
+    quiet, _ = _store(tmp_path / "quiet.db", None)
+    load(quiet, asp())
+    assert quiet.notify_learning_due(now=_later()) == 0
+    assert quiet._db.execute("SELECT count(*) FROM notify_events").fetchone()[0] == 0
+    quiet.close()
+    monkeypatch.setenv("RAILDASH_LEARNING_HOURS", "0")
+    off, notifier = _store(tmp_path / "off.db", receiver.url)
+    load(off, asp())
+    assert off.notify_learning_due(now=_later()) == 0
+    assert notifier.deliver_pending() == 0
+    off.close()
+
+
+def test_a_failed_learning_check_still_sends_what_is_pending(tmp_path, receiver, monkeypatch, capsys):
+    store, notifier = _store(tmp_path / "n.db", receiver.url)
+    _drift(store)
+
+    def broken(now=None):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(store, "notify_learning_due", broken)
+    assert notifier.deliver_pending() == 1
+    assert receiver.bodies[0]["kind"] == "drift"
+    assert "ended learning periods weren't checked" in capsys.readouterr().err
+    store.close()

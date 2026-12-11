@@ -90,8 +90,8 @@ token), published images, verification, and troubleshooting.
 
 ## Alerts
 
-RailDash can tell you about new drift or a Data Guardrail flag without the
-page open: set one URL, and it POSTs a short JSON event there. Put a generic
+RailDash can tell you about new drift, a Data Guardrail flag or a learning
+period that has ended without the page open: set one URL, and it POSTs a short JSON event there. Put a generic
 webhook, Slack, mail or a pager behind it. Off unless set:
 
 | Setting | Meaning |
@@ -112,10 +112,14 @@ baseline, once per agent, baseline and set of changes. `guardrail` is sent
 when the guardrail opens a row, or a hit re-opens an acknowledged one
 (`"summary": "Data guardrail flagged uploads"`); further hits on an open row,
 and the re-check when a guardrail is adopted, edited or switched, send
-nothing. An event carries the agent's identity as RailDash names it (a
-compose agent's includes its `host_id`). It never carries a captured body,
-header or query value, file content or token, nor the destination host or
-item the guardrail flagged. `id` is the same on a retry, so a receiver can
+nothing. `learning_ended` is sent once when a new agent's learning period
+(`RAILDASH_LEARNING_HOURS`) is over and it has no baseline yet, so its review
+is ready (`"summary": "Learning period over after 24 h (3 ASPs received):
+review the proposed baseline and guardrail"`); the server checks for ended
+periods about once a minute. An event carries the agent's identity as
+RailDash names it (a compose agent's includes its `host_id`). It never
+carries a captured body, header or query value, file content or token, nor
+the destination host or item the guardrail flagged. `id` is the same on a retry, so a receiver can
 drop a repeat.
 
 Events are kept in the database, so one is sent once across a restart too,
