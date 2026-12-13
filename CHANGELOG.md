@@ -310,6 +310,7 @@ into that one commit.
 
 - `INSTALL.md`, the canonical install guide, linked from the README ([#16](https://github.com/datrail/raildash/pull/16)).
 
+[v0.2.0-rc.25]: https://github.com/datrail/raildash/compare/v0.2.0-rc.24...v0.2.0-rc.25
 [v0.2.0-rc.24]: https://github.com/datrail/raildash/compare/v0.2.0-rc.23...v0.2.0-rc.24
 [v0.2.0-rc.23]: https://github.com/datrail/raildash/compare/v0.2.0-rc.22...v0.2.0-rc.23
 [v0.2.0-rc.22]: https://github.com/datrail/raildash/compare/v0.2.0-rc.21...v0.2.0-rc.22

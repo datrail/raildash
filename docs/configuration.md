@@ -6,9 +6,9 @@ the linked section.
 | Environment variable | `raildash` flag | What it sets | Described in |
 | --- | --- | --- | --- |
 | `RAILDASH_DB` | `--db` | The SQLite database (`raildash.db`; `/data/raildash.db` in the image) | [README](../README.md#use) |
-| | `serve --host`, `--port` | Where the server listens (`127.0.0.1:8000`; the image binds `0.0.0.0`) | [local-write-safety.md](local-write-safety.md#the-local-write-token) |
+| | `serve --host`, `--port` | Where the server listens (`127.0.0.1:8000`; the image binds `0.0.0.0`) | [local-write-safety.md](local-write-safety.md#binding) |
 | `RAILDASH_TOKEN` | | The local write token, instead of `<db path>.token` | [local-write-safety.md](local-write-safety.md#the-local-write-token) |
-| `RAILDASH_ALLOWED_HOSTS` | | Extra names the `Host` check accepts | [local-write-safety.md](local-write-safety.md#the-local-write-token) |
+| `RAILDASH_ALLOWED_HOSTS` | | Extra names the `Host` check accepts | [local-write-safety.md](local-write-safety.md#the-host-check) |
 | `RAILDASH_MAX_EVIDENCE_BUNDLE_BYTES` | | The largest evidence bundle taken | [asp-custody.md](asp-custody.md#http-evidence-bundle-ingest) |
 | `RAILDASH_ASP_RETENTION_COUNT`, `RAILDASH_ASP_RETENTION_DAYS` | `asp retention-set` | How many ASPs, and how old, are kept | [asp-custody.md](asp-custody.md#identity-export-and-retention) |
 | `RAILDASH_LEARNING_HOURS` | | A new agent's learning period | [data-guardrail.md](data-guardrail.md#learning-and-adopting) |
