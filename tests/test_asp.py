@@ -1316,12 +1316,6 @@ def test_a_v1_written_files_served_fields_and_content_read_are_not_drift():
 
 
 def _railmon_composer(railmon):
-    # RailMon's Python moved from tools/ to app/ (DR-372); read whichever
-    # the checkout has.
-    for top in ("app", "tools"):
-        composer = railmon / top / "scan" / "compose_evidence_bundle_v2.py"
-        if composer.is_file():
-            return composer
     return railmon / "app" / "scan" / "compose_evidence_bundle_v2.py"
 
 
@@ -1337,13 +1331,10 @@ def test_the_v1_window_ignore_when_present_table_is_railmons():
             pytest.fail(message + "; CI must check RailMon's app/scan out")
         pytest.skip(message)
     table = next(
-        (node.value
-         for node in ast.parse(composer.read_text()).body
-         if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", None) == "WINDOW_IGNORE_WHEN_PRESENT"),
-        None,
+        node.value
+        for node in ast.parse(composer.read_text()).body
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", None) == "WINDOW_IGNORE_WHEN_PRESENT"
     )
-    if table is None:
-        pytest.skip("RailMon's composer predates DR-337's WINDOW_IGNORE_WHEN_PRESENT")
     assert ast.literal_eval(table) == V1_WINDOW_IGNORE_WHEN_PRESENT
 
 
