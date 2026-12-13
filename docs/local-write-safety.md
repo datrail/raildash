@@ -1,15 +1,16 @@
 # Local write safety
 
-RailDash has no user accounts. What protects stored evidence and every state change is a
-local write token, a `Host` check and a loopback bind. [SECURITY.md](../SECURITY.md) says what
-this does and doesn't cover.
+RailDash has no user accounts. A local write token, a `Host` check and a loopback bind protect
+its ASP and Data Guardrail routes. The capture webhooks and the traffic read routes need no token
+([Capture webhooks](#capture-webhooks)); [SECURITY.md](../SECURITY.md) says what this does and
+doesn't cover.
 
 ## The local write token
 
-Every route that changes state or returns exact evidence takes the local
-write token in an `X-RailDash-Token` header: the ASP routes listed in
-[asp-custody.md](asp-custody.md#http-the-rest-of-custody) and every
-[Data Guardrail](data-guardrail.md) route.
+Every ASP custody route that changes state or returns exact evidence, listed in
+[asp-custody.md](asp-custody.md#http-the-rest-of-custody), and every
+[Data Guardrail](data-guardrail.md) route takes the local write token in an
+`X-RailDash-Token` header.
 
 The token is stable across restarts, so a RailMon configured once keeps
 delivering after RailDash restarts. RailDash takes it from, in order:
