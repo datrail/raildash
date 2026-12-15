@@ -31,13 +31,12 @@ An ASP from a newer rule pack is compared with the baseline when RailMon
 declares the baseline's pack comparable: the bundle's
 `rule_pack_compatible_from` is at or below the baseline's pack and the bundle
 versions match. RailMon raises that number only for a pack that changes
-something an older pack wrote, and lists in `rule_pack_added` what each pack
-since then added (attribute names, source names and fields of an attribute's
-list items, each with the pack that added it). Only what a pack newer than the
-baseline's added counts: such an item field is left out of both sides' items,
-and such an attribute or source present only in the newer ASP is listed as the
-pack's (`pack_changed`), not as drift. Everything else, including a name the
-baseline's own pack already had, is compared as within one pack. The card says
+something an older pack wrote; from it on, a name keeps its meaning and every
+bundle carries every attribute and source its pack knows. So RailDash compares
+what both bundles carry. An attribute or source the baseline doesn't carry in
+any scope is listed as the pack's (`pack_changed`), not as drift. An item field
+that no baseline item of the same attribute carries is left out of the newer
+side's items. Everything else is compared as within one pack. The card says
 so ("Compared across rule packs 24 → 25; the pack added 1 attribute.") and
 still offers locking the ASP as the next version. The Data Guardrail judges
 the ASP against its own rules either way.

@@ -50,18 +50,14 @@ def run_acceptance(database: Path, fixture: Path) -> dict:
         restored_state = store.asp_state(changed["asp_id"])
 
         # DR-367: an additive bump. The next pack declares the baseline's
-        # comparable and adds one attribute, which is the pack's, not drift.
+        # comparable and adds one attribute the baseline doesn't carry, which
+        # is the pack's, not drift.
         pack = baseline_bundle["rule_pack_version"]
         additive_bundle = copy.deepcopy(baseline_bundle)
         additive_bundle["bundle_id"] = "bnd-asp-v1-acceptance-additive"
         additive_bundle["collected_at"] = "2026-09-24T04:30:00Z"
         additive_bundle["rule_pack_version"] = pack + 1
         additive_bundle["rule_pack_compatible_from"] = pack
-        additive_bundle["rule_pack_added"] = {
-            "attributes": {"acceptance_added_attribute": pack + 1},
-            "sources": {},
-            "item_fields": {},
-        }
         additive_bundle["attributes"]["acceptance_added_attribute"] = {
             "value": True,
             "status": "ANSWERED",
@@ -78,7 +74,6 @@ def run_acceptance(database: Path, fixture: Path) -> dict:
         incompatible_bundle["collected_at"] = "2026-09-24T05:00:00Z"
         incompatible_bundle["rule_pack_version"] = pack + 1
         incompatible_bundle["rule_pack_compatible_from"] = pack + 1
-        incompatible_bundle["rule_pack_added"] = {"attributes": {}, "sources": {}, "item_fields": {}}
         incompatible = store.load_asp(encoded(incompatible_bundle))
         incompatible_state = store.asp_state(incompatible["asp_id"])
 

@@ -1077,9 +1077,7 @@ def test_an_asp_compared_across_rule_packs_says_so_and_offers_the_relock(tmp_pat
     loaded = store.load_asp(FIXTURE.read_bytes())
     store.make_baseline(loaded["asp_id"], "v1.0")
     current = dict(baseline, bundle_id="bnd-browser-next-pack", rule_pack_version=pack + 1,
-                   rule_pack_compatible_from=pack,
-                   rule_pack_added={"attributes": {"pack_added": pack + 1}, "sources": {},
-                                    "item_fields": {}})
+                   rule_pack_compatible_from=pack)
     current["attributes"] = {**baseline["attributes"], "pack_added": {
         "value": True, "status": "ANSWERED", "tier": "observed", "authored_by": "none"}}
     store.load_asp(json.dumps(current).encode())

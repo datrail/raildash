@@ -264,7 +264,7 @@ def test_only_an_http_or_https_url_is_taken(tmp_path, url, capsys, monkeypatch):
 
 
 def test_drift_across_rule_packs_says_so_and_what_the_pack_added_alone_is_not_sent(tmp_path, receiver):
-    # DR-367: an attribute only the newer pack added is not drift, so it
+    # DR-367: an attribute only the newer pack carries is not drift, so it
     # alerts nobody; a real change beside it does, naming both packs.
     store, notifier = _store(tmp_path / "n.db", receiver.url)
     baseline = json.loads(FIXTURE.read_bytes())
@@ -274,7 +274,6 @@ def test_drift_across_rule_packs_says_so_and_what_the_pack_added_alone_is_not_se
     added = copy.deepcopy(baseline)
     added.update(
         bundle_id="bnd-notify-pack", rule_pack_version=pack + 1, rule_pack_compatible_from=pack,
-        rule_pack_added={"attributes": {"pack_added": pack + 1}, "sources": {}, "item_fields": {}},
     )
     added["attributes"]["pack_added"] = {
         "value": True, "status": "ANSWERED", "tier": "observed", "authored_by": "none",
