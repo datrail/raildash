@@ -720,6 +720,30 @@ def _list_items(scopes: list[dict[str, Any]], name: str) -> list[dict[str, Any]]
     return items
 
 
+def _scopes_found_on_both_sides(baseline: dict[str, Any], current: dict[str, Any]) -> list[dict[str, Any]]:
+    """The newer bundle's scopes whose counterpart the baseline also found.
+
+    A v2 agent RailMon couldn't find is written with no attributes, so an
+    agent new to the collection, or one `available` on only one side, says
+    nothing about what the pack carries: its names would read as the pack's.
+    """
+    if "sandbox" not in current:
+        return [current]
+    found = {
+        agent["agent_key"]
+        for agent in baseline["agents"]
+        if agent.get("discovery_status") == "available"
+    }
+    return [
+        current["sandbox"],
+        *(
+            agent
+            for agent in current["agents"]
+            if agent.get("discovery_status") == "available" and agent["agent_key"] in found
+        ),
+    ]
+
+
 def pack_additions(baseline: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
     """What only the newer bundle carries, in a comparison across packs.
 
@@ -727,10 +751,11 @@ def pack_additions(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
     in any scope is the pack's. An item field that no baseline item of the
     same attribute carries is left out of the newer side's items. An
     attribute whose baseline has no item has no field to read that from, so
-    its items are compared whole. Returns `{"attributes": set, "sources":
-    set, "item_fields": {attribute: set}}`.
+    its items are compared whole. The newer side is read only in scopes the
+    baseline found too (`_scopes_found_on_both_sides`). Returns
+    `{"attributes": set, "sources": set, "item_fields": {attribute: set}}`.
     """
-    before, after = _bundle_scopes(baseline), _bundle_scopes(current)
+    before, after = _bundle_scopes(baseline), _scopes_found_on_both_sides(baseline, current)
     attributes_before = {name for scope in before for name in scope["attributes"]}
     sources_before = {name for scope in before for name in scope["inputs_attempted"]}
     item_fields: dict[str, set[str]] = {}

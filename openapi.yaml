@@ -1419,7 +1419,7 @@ components:
         spelling_version: {type: integer, minimum: 1, description: "asp_spelling's SPELLING_VERSION the values were compared in; absent from stored v1 and v2 results."}
         rule_packs:
           type: object
-          description: v5 and v6 only. The baseline's pack, the ASP's newer one, and what the packs after the baseline's added.
+          description: v5 and v6 only. The baseline's pack, the ASP's newer one, and what only the ASP carries (attributes and sources the baseline carries in no scope, item fields no baseline item carries).
           required: [baseline, current, added]
           properties:
             baseline: {type: integer, minimum: 1}

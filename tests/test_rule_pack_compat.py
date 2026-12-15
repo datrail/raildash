@@ -1,4 +1,4 @@
-"""DR-367: a baseline stays comparable across a rule pack RailMon declared additive.
+"""DR-367: a baseline stays comparable across a rule pack RailMon declared comparable.
 
 Each case of the design's §4 and §5 (railxia/docs
 design/2026-12-09-additive-rule-packs, as revised on docs#216): a bundle under
@@ -304,6 +304,28 @@ def test_a_v2_attribute_another_baseline_scope_carries_is_drift():
     assert result["changes"] == [
         {"agent_key": "executor", "type": "ATTRIBUTE_ADDED", "name": NEW_ATTRIBUTE, "fields": []},
     ]
+
+
+def test_a_v2_agent_the_baseline_did_not_find_says_nothing_about_the_pack():
+    # RailMon writes a not_found agent with no attributes. Found later, its
+    # attributes are the agent's drift, not names the pack added.
+    baseline = _v2_bundle()
+    baseline["rule_pack_version"] = 24
+    agent = baseline["agents"][0]
+    names = sorted(agent["attributes"])
+    agent["discovery_status"] = "not_found"
+    agent["attributes"] = {}
+    current = _v2_bundle()
+    current["bundle_id"] = "bnd-fixture-v2-next-pack"
+    current["rule_pack_version"] = 25
+    current["rule_pack_compatible_from"] = 24
+    result = _compare(baseline, current)
+    validate("drift-result-v6.schema.json", result)
+    assert result["has_drift"] is True
+    assert result["rule_packs"]["added"]["attributes"] == []
+    added = [c for c in result["changes"] if c["type"] == "ATTRIBUTE_ADDED"]
+    assert sorted(c["name"] for c in added) == names
+    assert not any(c.get("pack_changed") for c in result["changes"])
 
 
 @pytest.mark.parametrize(

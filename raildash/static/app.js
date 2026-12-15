@@ -329,8 +329,8 @@ function contractChange(current, baseline) {
   return null;
 }
 
-// DR-367: a comparison across rule packs RailMon declared additive. Says
-// which packs and what the newer ones added, or null within one pack.
+// DR-367: a comparison across rule packs RailMon declared comparable. Says
+// which packs and what only the newer one carries, or null within one pack.
 function rulePackComparison(drift) {
   const packs = drift && drift.rule_packs;
   if (!packs) return null;
@@ -349,7 +349,7 @@ function rulePackComparison(drift) {
     : parts[0];
   text += parts.length ? `${what} added ${listed}.` : `${what} added nothing this comparison reads.`;
   if (parts.length) {
-    text += " What a newer pack added is listed as the pack's, not as drift; item fields it added aren't compared.";
+    text += " What only the newer pack carries is listed as the pack's, not as drift; item fields only it writes aren't compared.";
   }
   return text;
 }
@@ -692,8 +692,8 @@ function describeFileAccessRecord(record) {
 // DR-359: whose a drift is. The server marks a change `visibility` when it is
 // only in what RailMon could see, so it reads differently from the agent
 // doing something new.
-// DR-367: across rule packs, an attribute or source the newer pack added
-// is `pack`, not drift.
+// DR-367: across rule packs, an attribute or source the baseline doesn't
+// carry at all is `pack`, not drift.
 const DRIFT_CAUSE_TEXT = {
   agent: "Your agent's evidence changed",
   visibility: "Only what datRail could see changed, not necessarily the agent",

@@ -1664,7 +1664,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore, NotifyStore):
         # just this page, so the view can say up front when none is the agent's.
         causes = {"agent": 0, "visibility": 0}
         if "rule_packs" in summary:
-            # DR-367: across rule packs, what a newer pack added is its own.
+            # DR-367: across rule packs, what only the newer pack carries is its own.
             causes["pack"] = 0
         explained = []
         for index, change in enumerate(all_changes):

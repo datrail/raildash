@@ -277,8 +277,8 @@ A drift result names the spelling it was computed with: comparisons emit
 These are contracts v1 and v2 with `spelling_version` added. Results stored
 before that keep contract v1 or v2 and stay readable. A comparison across
 rule packs emits `5` for a v1 bundle and `6` for a v2 collection: contracts 3
-and 4 with `rule_packs` (the baseline's pack, the ASP's, and what the newer
-packs added) and `pack_changed` on the changes that are the pack's, which
+and 4 with `rule_packs` (the baseline's pack, the ASP's, and what only the
+ASP carries) and `pack_changed` on the changes that are the pack's, which
 don't set `has_drift`. Drift-explained gives those changes the cause `pack`.
 Schemas: `raildash/schemas/drift-result-v{1,2,3,4,5,6}.schema.json`.
 
