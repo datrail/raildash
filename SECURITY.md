@@ -47,10 +47,10 @@ the token-gated `POST /webhook/heartbeat`, are what the Data Guardrail reads, so
 fabricated capture is stored but never judged.
 
 Its Agent Security Profile routes (evidence-bundle ingest, lock, baseline,
-switch, accept drift, retention change, prune, and the four reads that return
-exact evidence)
-require the local write token in an `X-RailDash-Token` header. The README's
-"local write safety" section describes it.
+switch, accept drift, retention change, prune, and the reads that return
+exact evidence), and every Data Guardrail route, require the local write
+token in an `X-RailDash-Token` header.
+[docs/local-write-safety.md](docs/local-write-safety.md) describes it.
 
 The dashboard, its `/api/*` query routes and FastAPI's OpenAPI pages can read
 the resulting SQLite database. The write routes accept UTF-8 JSON only. A request is capped

@@ -12,6 +12,15 @@ Each PR adds its line under `## Unreleased`.
 
 - An ASP from a newer RailMon rule pack is compared with its baseline when the bundle declares the baseline's pack comparable (`rule_pack_compatible_from` at or below it, with `rule_pack_added` naming what each pack since then added), instead of reading `CONTRACT_MISMATCH` until a re-lock. Item fields a newer pack added are left out of both sides, and an attribute or source it added is listed with `pack_changed`, not as drift. Such results are drift contract v5 (v1 bundles) and v6 (v2), naming both packs in `rule_packs`; drift-explained gives those changes the cause `pack`. The card says "Compared across rule packs 24 → 25; the pack added 1 attribute." and still offers the re-lock. Any other pack difference, and a bundle without the fields, is `CONTRACT_MISMATCH` as before, and a comparison within one pack is unchanged (DR-367).
 - With alerts on (`RAILDASH_NOTIFY_URL`), a `learning_ended` event goes out once when a new agent's learning period is over and it has no baseline yet, linking to its review in the Guardrail panel (DR-370).
+
+### Changed
+
+- The README is a short page on what RailDash is, how to install and use it, and where the reference lives; the reference moved to `docs/` (`configuration.md`, `asp-custody.md`, `data-guardrail.md`, `alerts.md`, `local-write-safety.md`), one place per fact. The RailMon composer check reads RailMon's `app/scan` only, as every RailMon release since v0.1.0-m25 lays it out (DR-381).
+
+## [v0.2.0-rc.25] - 2026-12-10
+
+### Added
+
 - The drift view says whose each change is: one only in what datRail could see (a source RailMon reached or not, an attribute it couldn't read before or now, or the same value read another way) is tagged as such and no longer reads like the agent doing something new, and when no change is the agent's the view says so up front. `GET /api/asps/{id}/drift/explained` gives each change a `cause` (`agent` or `visibility`) and the response `cause_counts` (DR-359).
 - A new agent starts a learning period (`RAILDASH_LEARNING_HOURS`, default 24; `0` turns it off). `GET /api/guardrails` says whether each agent is learning or ready to review; `GET /api/agents/{agent_ref}/learning` proposes its baseline and guardrail together from everything it did in the period, with what changed while it learned; and `POST /api/agents/{agent_ref}/learning/adopt` locks the baseline and adopts the guardrail in one transaction, refused when the screen changed since it was shown. The Guardrail panel's card shows the period, and *Review now* opens that screen with one **Adopt** (DR-370).
 - With `RAILDASH_RC_URL`, `RAILDASH_RC_TOKEN_FILE`, `RAILDASH_RC_HOST_ID` and `RAILDASH_RC_SANDBOX_NAME` set (or `serve --rc-*`), RailDash fetches the agent's capture plan from Rail Center's `GET /v1/capture-plan` itself, every 5 minutes by default, as datrail/railguard's proxy does, and the Guardrail panel shows where the plan came from, when it was checked and changed, or why the last fetch failed. `GET /api/capture-plan` carries that as `source`. A failed fetch or a refused plan keeps the plan held. With none set, nothing changes (DR-365).
@@ -301,6 +310,7 @@ into that one commit.
 
 - `INSTALL.md`, the canonical install guide, linked from the README ([#16](https://github.com/datrail/raildash/pull/16)).
 
+[v0.2.0-rc.25]: https://github.com/datrail/raildash/compare/v0.2.0-rc.24...v0.2.0-rc.25
 [v0.2.0-rc.24]: https://github.com/datrail/raildash/compare/v0.2.0-rc.23...v0.2.0-rc.24
 [v0.2.0-rc.23]: https://github.com/datrail/raildash/compare/v0.2.0-rc.22...v0.2.0-rc.23
 [v0.2.0-rc.22]: https://github.com/datrail/raildash/compare/v0.2.0-rc.21...v0.2.0-rc.22
