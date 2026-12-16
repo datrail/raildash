@@ -194,8 +194,8 @@ class NotifyStore:
             ) + ")"
         packs = result.get("rule_packs")
         if packs:
-            # DR-367: compared across rule packs; what the newer pack added is
-            # listed among the changes but is not drift.
+            # DR-367: compared across rule packs; what only the newer pack
+            # carries is listed among the changes but is not drift.
             summary += f", compared across rule packs {packs['baseline']} to {packs['current']}"
         self._notify_locked("drift", key, identity_kind, identity_value, summary)
 

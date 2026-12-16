@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:datrail:asp:drift-result:5",
-  "title": "DatRail ASP drift result v5 (evidence bundle v1 comparisons across rule packs RailMon declared additive)",
+  "title": "DatRail ASP drift result v5 (evidence bundle v1 comparisons across rule packs RailMon declared comparable)",
   "$comment": "DR-367: drift result v3 computed across rule packs. Emitted only for a comparable result whose ASP's rule pack is newer than its baseline's and declares the baseline's comparable; within one pack, and for every non-comparable result, RailDash emits v3.",
   "type": "object",
   "additionalProperties": false,
@@ -33,7 +33,7 @@
         "current",
         "added"
       ],
-      "description": "The baseline's rule pack, the ASP's newer one, and what the packs after the baseline's added (the entries of the ASP's rule_pack_added that apply). Item fields named here were left out of both sides' list items.",
+      "description": "The baseline's rule pack, the ASP's newer one, and what only the ASP carries: attributes and sources the baseline carries in no scope, and per attribute the item fields no baseline item carries, which were left out of the ASP's list items.",
       "properties": {
         "baseline": {
           "type": "integer",
@@ -89,7 +89,7 @@
     },
     "has_drift": {
       "type": "boolean",
-      "description": "True when any change is not pack_changed: what a newer pack added is listed, not drift."
+      "description": "True when any change is not pack_changed: what only the newer pack carries is listed, not drift."
     },
     "reason": {
       "const": null
@@ -145,7 +145,7 @@
         },
         "pack_changed": {
           "const": true,
-          "description": "An attribute or source a pack newer than the baseline's added, present only in the newer ASP: the pack's, not drift."
+          "description": "An attribute or source the baseline carries in no scope, present only in the newer ASP: the pack's, not drift."
         }
       },
       "allOf": [

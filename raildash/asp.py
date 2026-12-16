@@ -82,13 +82,13 @@ DRIFT_CONTRACT_VERSION_V2 = 2
 # stay readable as they are.
 DRIFT_CONTRACT_VERSION_V3 = 3
 DRIFT_CONTRACT_VERSION_V4 = 4
-# DR-367: a comparison across rule packs RailMon declared additive. v5 is v3
-# and v6 is v4, each with `rule_packs` naming both packs and what the newer
-# ones added, and `pack_changed` on an attribute or source a newer pack added.
+# DR-367: a comparison across rule packs RailMon declared comparable. v5 is v3
+# and v6 is v4, each with `rule_packs` naming both packs and what only the
+# newer bundle carries, and `pack_changed` on an attribute or source the
+# baseline doesn't carry at all.
 # Used only across packs: a comparison within one pack still emits v3 or v4.
 DRIFT_CONTRACT_VERSION_V5 = 5
 DRIFT_CONTRACT_VERSION_V6 = 6
-RULE_PACK_ADDED_KINDS = ("attributes", "sources", "item_fields")
 # The shipped redacted RailMon sample is about 5 KiB.  The contract suite's
 # valid 1,000-attribute high-cardinality bundle is about 432 KiB, so 1 MiB gives
 # it more than 2x headroom while avoiding the webhook's much larger interaction
@@ -597,9 +597,10 @@ def compare_alignment(
     if current["rule_pack_version"] != expected_contract["rule_pack_version"]:
         # DR-367: across packs only when the current bundle declares the
         # baseline's pack comparable; anything else is today's mismatch.
-        added = rule_pack_additions(expected_contract["rule_pack_version"], current)
-        if added is None:
+        # What only the newer side carries is the pack's.
+        if not rule_pack_comparable(expected_contract["rule_pack_version"], current):
             return not_comparable("CONTRACT_MISMATCH")
+        added = pack_additions(baseline, current)
 
     expected_identity = alignment["agent_identity"]
     baseline_key = (
@@ -639,8 +640,8 @@ def compare_alignment(
             if is_v2
             else _bundle_changes(baseline, current, added)
         )
-        # An attribute or source a newer pack added, on the newer side only,
-        # is the pack's. In a v2 collection that holds in every scope.
+        # An attribute or source the baseline doesn't carry in any scope is
+        # the pack's, in every scope of a v2 collection.
         packs_own = {
             *(("ATTRIBUTE_ADDED", name) for name in added["attributes"]),
             *(("SOURCE_ADDED", name) for name in added["sources"]),
@@ -665,7 +666,7 @@ def compare_alignment(
                 },
             },
             "comparable": True,
-            # What a newer pack added is listed, not drift.
+            # What only the newer pack carries is listed, not drift.
             "has_drift": any(not change.get("pack_changed") for change in changes),
             "reason": None,
             "change_count": len(changes),
@@ -682,69 +683,102 @@ def compare_alignment(
     return result
 
 
-def rule_pack_additions(baseline_pack: int, current: dict[str, Any]) -> dict[str, Any] | None:
-    """What the packs after `baseline_pack` added, if `current` may be compared with it.
+def rule_pack_comparable(baseline_pack: int, current: dict[str, Any]) -> bool:
+    """Whether `current` may be compared with a baseline from `baseline_pack`.
 
-    DR-367: RailMon declares in each bundle the oldest pack it can be compared
-    with (`rule_pack_compatible_from`, F) and what the packs since then added
-    (`rule_pack_added`, each name with its pack P, F < P <= the bundle's own
-    pack C). A baseline from pack B is comparable when F <= B < C. Only what
-    a pack newer than B added applies: a name B's pack already carried is
-    compared as usual. Returns `{"attributes": set, "sources": set,
-    "item_fields": {attribute: set}}`, or None when the declaration is
-    missing, malformed or doesn't cover B, which is a contract mismatch.
+    DR-367: RailMon declares in each bundle the oldest pack it can be
+    compared with (`rule_pack_compatible_from`, F): from F on a name keeps
+    its meaning and every bundle carries every attribute and source its pack
+    knows. A baseline from pack B is comparable with a bundle from pack C when
+    F <= B < C. A missing or malformed F, a downgrade or a breaking bump is a
+    contract mismatch.
     """
     pack = current.get("rule_pack_version")
     compatible_from = current.get("rule_pack_compatible_from")
-    declared = current.get("rule_pack_added")
-    if not (
+    return bool(
         _positive_integer(pack)
         and _positive_integer(baseline_pack)
         and _positive_integer(compatible_from)
         and compatible_from <= baseline_pack < pack
-    ):
-        return None
-    if not isinstance(declared, dict) or set(declared) != set(RULE_PACK_ADDED_KINDS):
-        return None
+    )
 
-    def newer(packs: Any) -> set[str] | None:
-        # Names with their packs; None if any entry is outside F < P <= C.
-        if not isinstance(packs, dict):
-            return None
-        names: set[str] = set()
-        for name, added_in in packs.items():
-            if not (
-                isinstance(name, str)
-                and name
-                and _positive_integer(added_in)
-                and compatible_from < added_in <= pack
-            ):
-                return None
-            if added_in > baseline_pack:
-                names.add(name)
-        return names
 
-    attributes = newer(declared["attributes"])
-    sources = newer(declared["sources"])
+def _bundle_scopes(value: dict[str, Any]) -> list[dict[str, Any]]:
+    """A v1 bundle's one scope, or a v2 collection's sandbox and agents."""
+    if "sandbox" in value:
+        return [value["sandbox"], *value["agents"]]
+    return [value]
+
+
+def _list_items(scopes: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    """The dict items of attribute `name`'s list value, in every scope."""
+    items: list[dict[str, Any]] = []
+    for scope in scopes:
+        attribute = scope["attributes"].get(name)
+        if isinstance(attribute, dict) and isinstance(attribute.get("value"), list):
+            items.extend(item for item in attribute["value"] if isinstance(item, dict))
+    return items
+
+
+def _scopes_found_on_both_sides(baseline: dict[str, Any], current: dict[str, Any]) -> list[dict[str, Any]]:
+    """The newer bundle's scopes whose counterpart the baseline also found.
+
+    A v2 agent RailMon couldn't find is written with no attributes, so an
+    agent new to the collection, or one `available` on only one side, says
+    nothing about what the pack carries: its names would read as the pack's.
+    """
+    if "sandbox" not in current:
+        return [current]
+    found = {
+        agent["agent_key"]
+        for agent in baseline["agents"]
+        if agent.get("discovery_status") == "available"
+    }
+    return [
+        current["sandbox"],
+        *(
+            agent
+            for agent in current["agents"]
+            if agent.get("discovery_status") == "available" and agent["agent_key"] in found
+        ),
+    ]
+
+
+def pack_additions(baseline: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """What only the newer bundle carries, in a comparison across packs.
+
+    DR-367 (docs#216 §4): an attribute or source the baseline doesn't carry
+    in any scope is the pack's. An item field that no baseline item of the
+    same attribute carries is left out of the newer side's items. An
+    attribute whose baseline has no item has no field to read that from, so
+    its items are compared whole. The newer side is read only in scopes the
+    baseline found too (`_scopes_found_on_both_sides`). Returns
+    `{"attributes": set, "sources": set, "item_fields": {attribute: set}}`.
+    """
+    before, after = _bundle_scopes(baseline), _scopes_found_on_both_sides(baseline, current)
+    attributes_before = {name for scope in before for name in scope["attributes"]}
+    sources_before = {name for scope in before for name in scope["inputs_attempted"]}
     item_fields: dict[str, set[str]] = {}
-    if not isinstance(declared["item_fields"], dict):
-        return None
-    for name, fields in declared["item_fields"].items():
-        applying = newer(fields)
-        if not isinstance(name, str) or not name or applying is None:
-            return None
-        if applying:
-            item_fields[name] = applying
-    if attributes is None or sources is None:
-        return None
-    return {"attributes": attributes, "sources": sources, "item_fields": item_fields}
+    for name in sorted({name for scope in after for name in scope["attributes"]} & attributes_before):
+        items_before = _list_items(before, name)
+        if not items_before:
+            continue
+        carried = {field for item in items_before for field in item}
+        extra = {field for item in _list_items(after, name) for field in item} - carried
+        if extra:
+            item_fields[name] = extra
+    return {
+        "attributes": {name for scope in after for name in scope["attributes"]} - attributes_before,
+        "sources": {name for scope in after for name in scope["inputs_attempted"]} - sources_before,
+        "item_fields": item_fields,
+    }
 
 
 def _without_item_fields(
     attributes: dict[str, Any], item_fields: dict[str, set[str]]
 ) -> dict[str, Any]:
     """Each named attribute with the named fields left out of its list's
-    items (DR-367): a field a newer rule pack added to an item is no drift,
+    items (DR-367): a field no baseline item carries, across rule packs, is no drift,
     as a window's `ignore` keys are not. A copy; the bundle is untouched."""
     projected = dict(attributes)
     for name, fields in item_fields.items():

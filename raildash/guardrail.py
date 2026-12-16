@@ -2987,7 +2987,7 @@ def propose_guardrail(
 
     `saved_files.allowed_fields` (DR-337 M2) is written when RailMon read
     the baseline's written files (its `inputs_attempted` lists
-    `file_content`, or a written entry carries `served_fields` or
+    `file_content` as attempted, or a written entry carries `served_fields` or
     `content_read`): per written path, keyed as `saved_file_entry` keys it,
     the sources its `served_fields` name, and an empty list when none
     holds any, so a field a file holds later is a row. It makes the
@@ -3369,7 +3369,10 @@ def _seeded_fields(bundle: Mapping[str, Any], files: Mapping[str, Any]) -> list[
     None when RailMon didn't read the baseline's written files."""
     value = files.get("value") if files.get("status") in ("ANSWERED", "PARTIAL") else None
     items = value if isinstance(value, list) else []
-    read = "file_content" in (bundle.get("inputs_attempted") or {}) or any(
+    # DR-367: RailMon will write the file_content source with its setting off
+    # too, so whether it was on is the source's `attempted`, not its presence.
+    file_content = (bundle.get("inputs_attempted") or {}).get("file_content")
+    read = (isinstance(file_content, dict) and file_content.get("attempted") is True) or any(
         isinstance(entry, dict) and (SERVED_FIELDS in entry or "content_read" in entry) for entry in items
     )
     if not read:

@@ -31,13 +31,12 @@ An ASP from a newer rule pack is compared with the baseline when RailMon
 declares the baseline's pack comparable: the bundle's
 `rule_pack_compatible_from` is at or below the baseline's pack and the bundle
 versions match. RailMon raises that number only for a pack that changes
-something an older pack wrote, and lists in `rule_pack_added` what each pack
-since then added (attribute names, source names and fields of an attribute's
-list items, each with the pack that added it). Only what a pack newer than the
-baseline's added counts: such an item field is left out of both sides' items,
-and such an attribute or source present only in the newer ASP is listed as the
-pack's (`pack_changed`), not as drift. Everything else, including a name the
-baseline's own pack already had, is compared as within one pack. The card says
+something an older pack wrote; from it on, a name keeps its meaning and every
+bundle carries every attribute and source its pack knows. So RailDash compares
+what both bundles carry. An attribute or source the baseline doesn't carry in
+any scope is listed as the pack's (`pack_changed`), not as drift. An item field
+that no baseline item of the same attribute carries is left out of the newer
+side's items. Everything else is compared as within one pack. The card says
 so ("Compared across rule packs 24 → 25; the pack added 1 attribute.") and
 still offers locking the ASP as the next version. The Data Guardrail judges
 the ASP against its own rules either way.
@@ -278,8 +277,8 @@ A drift result names the spelling it was computed with: comparisons emit
 These are contracts v1 and v2 with `spelling_version` added. Results stored
 before that keep contract v1 or v2 and stay readable. A comparison across
 rule packs emits `5` for a v1 bundle and `6` for a v2 collection: contracts 3
-and 4 with `rule_packs` (the baseline's pack, the ASP's, and what the newer
-packs added) and `pack_changed` on the changes that are the pack's, which
+and 4 with `rule_packs` (the baseline's pack, the ASP's, and what only the
+ASP carries) and `pack_changed` on the changes that are the pack's, which
 don't set `has_drift`. Drift-explained gives those changes the cause `pack`.
 Schemas: `raildash/schemas/drift-result-v{1,2,3,4,5,6}.schema.json`.
 
