@@ -18,7 +18,7 @@ import json
 import pytest
 from jsonschema.exceptions import ValidationError
 
-from raildash.asp import compare_alignment, parse_bundle, rule_pack_comparable
+from raildash.asp import BUNDLE_VERSION_V2, compare_alignment, parse_bundle, rule_pack_comparable
 from raildash.guardrail import _seeded_fields
 from raildash.store import Store
 from test_asp import BASELINE_RAW, _v2_bundle, alignment, bundle, raw, validate
@@ -366,3 +366,19 @@ def test_the_store_keeps_an_across_pack_result_aligned_and_explains_it(tmp_path)
         assert parse_bundle(store.asp_exact_bytes(next_asp["asp_id"]))["rule_pack_compatible_from"] == 24
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("scope", ["sandbox", "agent"])
+def test_a_v2_bundle_reads_file_content_from_its_scopes(scope):
+    # v2 keeps inputs_attempted per scope, with none at the top level.
+    source = {"attempted": True, "reached": True}
+    sandbox = {"inputs_attempted": {"file_content": source} if scope == "sandbox" else {}}
+    agent = {"agent_key": "a", "inputs_attempted": {"file_content": source} if scope == "agent" else {}}
+    bundle = {"bundle_version": BUNDLE_VERSION_V2, "sandbox": sandbox, "agents": [agent]}
+    assert _seeded_fields(bundle, {"status": "ANSWERED", "value": []}) == []
+
+
+def test_a_v2_bundle_with_file_content_off_seeds_no_fields():
+    off = {"inputs_attempted": {"file_content": {"attempted": False, "reason": "NOT_ATTEMPTED"}}}
+    bundle = {"bundle_version": BUNDLE_VERSION_V2, "sandbox": off, "agents": [{"agent_key": "a", **off}]}
+    assert _seeded_fields(bundle, {"status": "ANSWERED", "value": []}) is None

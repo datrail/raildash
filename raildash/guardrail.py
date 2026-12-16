@@ -2120,6 +2120,18 @@ def _attributes(bundle: Mapping[str, Any]) -> dict[str, Any]:
     return merged
 
 
+def _inputs_attempted(bundle: Mapping[str, Any]) -> dict[str, Any]:
+    """`inputs_attempted` for the same single-agent view as `_attributes`:
+    v1's own, or a v2 bundle's sandbox scope over its one agent's. v2 has
+    no top-level `inputs_attempted`; each scope keeps its own."""
+    if bundle.get("bundle_version") != BUNDLE_VERSION_V2:
+        return dict(bundle.get("inputs_attempted") or {})
+    agents = bundle.get("agents") or []
+    merged = dict(agents[0].get("inputs_attempted") or {}) if len(agents) == 1 else {}
+    merged.update((bundle.get("sandbox") or {}).get("inputs_attempted") or {})
+    return merged
+
+
 def asp_is_stale(
     newest_collected_at: datetime | str,
     previous_collected_at: datetime | str | None,
@@ -3371,7 +3383,7 @@ def _seeded_fields(bundle: Mapping[str, Any], files: Mapping[str, Any]) -> list[
     items = value if isinstance(value, list) else []
     # DR-367: RailMon will write the file_content source with its setting off
     # too, so whether it was on is the source's `attempted`, not its presence.
-    file_content = (bundle.get("inputs_attempted") or {}).get("file_content")
+    file_content = _inputs_attempted(bundle).get("file_content")
     read = (isinstance(file_content, dict) and file_content.get("attempted") is True) or any(
         isinstance(entry, dict) and (SERVED_FIELDS in entry or "content_read" in entry) for entry in items
     )
