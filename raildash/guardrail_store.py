@@ -454,7 +454,7 @@ SESSION_ACCOUNT_RETENTION = timedelta(days=7)
 # one judged) mostly gave both the same first account: at least this many
 # did, for at least this many different accounts, and they are at least this share.
 # Sessions that differ count against it, those that made a row included, so
-# a link that short ids made by chance goes away after a few rows.
+# a link that short ids made by chance goes away after some rows.
 SAME_ACCOUNT_SESSIONS = 3
 SAME_ACCOUNTS = 2
 SAME_ACCOUNT_SHARE = 2 / 3

@@ -221,9 +221,10 @@ follow:
   the two entries name the same accounts: of its recent sessions that used
   both, at least three and two in three gave both the same account, for at
   least two different accounts (they read profile `ref` X, then filed a note
-  for `customer` X). So a `ref` isn't compared with a phone `contact` or an
-  order's `id`, and until enough sessions have shown it, such a call raises
-  nothing. The proposal lists every such parameter and body field of the
+  for `customer` X). Until then such a call raises nothing, and for an agent
+  that serves one account it never does. Sessions that differ count against
+  the match, those that made a row included: a match made by chance (short
+  ids) ends after some rows, and repeated leaks can end a true one. The proposal lists every such parameter and body field of the
   operations of the hosts the agent called whose spec gives sessions; remove any that isn't an
   account (an order number, say) with **Edit** before adopting, and add
   one RailDash's names miss (a transfer's `from`, the account it debits;
