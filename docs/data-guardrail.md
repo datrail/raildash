@@ -184,8 +184,8 @@ The words of the statement are read, not the database's rules. A function or
 a procedure called by its bare name that writes (`SELECT setval(...)`) isn't
 caught, nor is SQL in a nested field, the URL or a tool call. The dialect
 isn't known, so a text is read as MySQL quotes and comments and as the
-others do. Where the two differ, as on a `#` comment or a backslash before a
-quote, a write's words inside the comment or the string count too
+others do. Where the two differ, as on a `#` comment, a `--` one with no space
+after it or a backslash before a quote, a write's words inside the comment or the string count too
 (`# update the totals`), which can raise a false row. A guardrail adopted before this has no list and isn't checked.
 
 ## Model calls a minute
