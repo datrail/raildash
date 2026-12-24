@@ -788,6 +788,28 @@ def test_an_order_id_is_not_compared_with_a_customer(store):  # noqa: F811
     assert set(session_rows(store, ref, g.SECOND_ACCOUNT)) == {f"{NOTES_ENTRY} (second account)"}
 
 
+def test_one_customers_sessions_do_not_link_two_names(store):  # noqa: F811
+    """A first customer whose order has the same short id, however often it
+    comes back, says nothing of the others."""
+    ref = adopted(store, NOTES_RAW, **{g.ACCOUNT_MEMBER: [ENTRY, NOTES_ENTRY]})
+    for n in range(6):
+        send(store, read(f"a-{n}", "1", 2 * n), note(f"a-{n}", "1", 2 * n + 1))
+    for n in range(4):
+        send(store, read(f"b-{n}", f"p{n}", 20 + 2 * n), note(f"b-{n}", f"o{n}", 21 + 2 * n))
+    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
+
+
+def test_a_link_made_by_chance_goes_away(store):  # noqa: F811
+    """Two customers whose orders share their ids link the names; the next
+    sessions, which differ, undo it after a few rows."""
+    ref = adopted(store, NOTES_RAW, **{g.ACCOUNT_MEMBER: [ENTRY, NOTES_ENTRY]})
+    own_notes(store, 3)
+    for n in range(20):
+        send(store, read(f"b-{n}", f"p{n}", 20 + 2 * n), note(f"b-{n}", f"o{n}", 21 + 2 * n))
+    [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
+    assert row["count"] == 2
+
+
 def test_an_entry_allow_this_took_off_is_not_compared(store):  # noqa: F811
     """A session's first `ref` no longer counts once its entry is gone."""
     ref = adopted(store, NOTES_RAW, **{g.ACCOUNT_MEMBER: [ENTRY, NOTES_ENTRY]})
@@ -795,7 +817,11 @@ def test_an_entry_allow_this_took_off_is_not_compared(store):  # noqa: F811
     send(store, read("s-1", OWN, 20), read("s-1", OTHER, 21))
     [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
     store.allow_guardrail_row(row["row_id"])
-    send(store, note("s-1", OTHER, 22))
+    # Captured after Allow this, so the new version judges it.
+    send(store, call("POST", "/v1/notes", session="s-1", body={"customerId": OTHER, "text": "x"},
+                     when=datetime.now(timezone.utc) + timedelta(seconds=1)))
+    judged = "SELECT COUNT(*) FROM guardrail_session_entries WHERE entry = ?"
+    assert store._db.execute(judged, (NOTES_ENTRY,)).fetchone()[0] == gs.SAME_ACCOUNT_SESSIONS + 1  # noqa: SLF001
     assert set(session_rows(store, ref, g.SECOND_ACCOUNT)) == {row["item"]}
 
 
