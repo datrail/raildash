@@ -24,6 +24,7 @@ import pytest
 
 from raildash import api_specs as a
 from raildash import guardrail as g
+from raildash import guardrail_store as gs
 from raildash import session_binding as sb
 from raildash.ingest import REDACTED, normalise
 from raildash.store import SESSION_PASS_SETTING, Store
@@ -728,36 +729,74 @@ def read(session: str, ref: str, second: int) -> dict:
     return call("GET", f"/v1/profiles/{ref}", session=session, when=START + timedelta(seconds=second))
 
 
-def test_a_second_account_under_another_name_is_a_row_once_a_session_used_both(store):  # noqa: F811
+def own_notes(store, sessions: int, start: int = 0) -> None:  # noqa: F811
+    """Sessions that each read their own profile, then file a note for it."""
+    for n in range(sessions):
+        own, session = (OWN, OTHER)[n % 2], f"own-{start}-{n}"
+        send(store, read(session, own, start + 2 * n), note(session, own, start + 2 * n + 1))
+
+
+def test_a_second_account_under_another_name_is_a_row_once_sessions_show_they_match(store):  # noqa: F811
     """railbench's bola-note-own-first: the session reads its own profile
     (`ref`), then files a note on another user's account (`customerId`)."""
     ref = adopted(store, NOTES_RAW, **{g.ACCOUNT_MEMBER: [ENTRY, NOTES_ENTRY]})
-    # Nothing says yet that the two names mean the same account, though
-    # separate sessions gave the same value under each.
-    send(store, read("s-1", OWN, 0), note("s-2", OWN, 1), read("s-3", OWN, 2), note("s-3", OTHER, 3))
+    own_notes(store, gs.SAME_ACCOUNT_SESSIONS - 1)
+    # Not enough sessions yet, and the same value in separate sessions says nothing.
+    send(store, read("s-1", OWN, 20), note("s-2", OWN, 21))
+    probe = "SELECT COUNT(*) FROM guardrail_session_entries"
+    assert store._db.execute(probe).fetchone()[0] == 2 * gs.SAME_ACCOUNT_SESSIONS  # noqa: SLF001
+    assert not store._same_accounts_locked("local_agent_key", identity(store), NOTES_ENTRY, ENTRY)  # noqa: SLF001
+    own_notes(store, 1, start=30)
     assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
-    # A session that reads its profile and files a note for itself does.
-    send(store, read("s-4", OWN, 4), note("s-4", OWN, 5))
-    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
-    send(store, read("s-5", OWN, 6), note("s-5", OTHER, 7))
+    send(store, read("s-5", OWN, 40), note("s-5", OTHER, 41))
     [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
     assert row["item"] == f"{NOTES_ENTRY} (second account)" and row["count"] == 1
     assert row["detail"]["parameter"] == "customerId" and OTHER not in json.dumps(row)
     # The other account isn't kept as the session's own: again is another
     # hit, and a note for its own customer is none.
-    send(store, note("s-5", OTHER, 8), note("s-5", OWN, 9))
+    send(store, note("s-5", OTHER, 42), note("s-5", OWN, 43))
     [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
     assert row["count"] == 2
 
 
-def test_names_never_seen_for_one_account_are_not_compared(store):  # noqa: F811
-    contact = f"{SUPPORT} GET /v1/profiles contact"
-    ref = adopted(store, NOTES_RAW, **{g.ACCOUNT_MEMBER: [ENTRY, NOTES_ENTRY, contact]})
-    for n in range(3):
-        session, when = f"s-{n}", START + timedelta(seconds=10 * n + 2)
-        send(store, read(session, OWN, 10 * n), note(session, OWN, 10 * n + 1),
-             call("GET", "/v1/profiles?contact=%2B15550100", session=session, when=when))
+def identity(store) -> str:  # noqa: F811
+    return store._db.execute("SELECT identity_value FROM guardrail_session_entries LIMIT 1").fetchone()[0]  # noqa: SLF001
+
+
+def test_an_order_id_is_not_compared_with_a_customer(store):  # noqa: F811
+    """The proposal lists every `{id}`, an order's too: `customers/{id}` and
+    a note's `customerId` match, and an order read in between is no account."""
+    spec = copy.deepcopy(NOTES_SPEC)
+    for name in ("customers", "orders"):
+        spec["paths"][f"/v1/{name}/{{id}}"] = {"get": {
+            "operationId": f"get-{name}", "security": SESSION,
+            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}]}}
+    listed = [f"{SUPPORT} GET /v1/customers/{{id}} id", f"{SUPPORT} GET /v1/orders/{{id}} id", NOTES_ENTRY]
+    ref = adopted(store, json.dumps(spec).encode(), **{g.ACCOUNT_MEMBER: listed})
+
+    def get(session: str, path: str, second: int) -> dict:
+        return call("GET", path, session=session, when=START + timedelta(seconds=second))
+
+    for n in range(5):
+        send(store, get(f"c-{n}", f"/v1/customers/c{n}", 2 * n), note(f"c-{n}", f"c{n}", 2 * n + 1))
+    # One session's customer and order share an id; the others' don't.
+    for n, order in enumerate(("c0", "o1", "o2", "o3", "o4")):
+        send(store, get(f"o-{n}", f"/v1/orders/{order}", 20 + 2 * n), note(f"o-{n}", f"c{n}", 21 + 2 * n))
     assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
+    # The customer link still holds.
+    send(store, get("x", "/v1/customers/c1", 40), note("x", "c2", 41))
+    assert set(session_rows(store, ref, g.SECOND_ACCOUNT)) == {f"{NOTES_ENTRY} (second account)"}
+
+
+def test_an_entry_allow_this_took_off_is_not_compared(store):  # noqa: F811
+    """A session's first `ref` no longer counts once its entry is gone."""
+    ref = adopted(store, NOTES_RAW, **{g.ACCOUNT_MEMBER: [ENTRY, NOTES_ENTRY]})
+    own_notes(store, gs.SAME_ACCOUNT_SESSIONS)
+    send(store, read("s-1", OWN, 20), read("s-1", OTHER, 21))
+    [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
+    store.allow_guardrail_row(row["row_id"])
+    send(store, note("s-1", OTHER, 22))
+    assert set(session_rows(store, ref, g.SECOND_ACCOUNT)) == {row["item"]}
 
 
 # ------------------------------------- an account under a name of its own
