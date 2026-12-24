@@ -255,6 +255,8 @@ CREATE TABLE IF NOT EXISTS guardrail_session_accounts (
 );
 CREATE INDEX IF NOT EXISTS guardrail_session_accounts_age
     ON guardrail_session_accounts(identity_kind, identity_value, last_at);
+CREATE INDEX IF NOT EXISTS guardrail_session_accounts_parameter
+    ON guardrail_session_accounts(identity_kind, identity_value, parameter, last_at);
 
 -- DR-329: each call of a session judged under a version with
 -- `out_of_spec_calls.session_calls_per_minute`, at its capture time, as
@@ -430,6 +432,10 @@ MODEL_RATE_HOSTS_READ = 256
 # seen; a session that comes back later starts afresh (no row, not a false
 # one).
 SESSION_ACCOUNT_RETENTION = timedelta(days=7)
+# DR-329: how many of the latest sessions that used one account parameter
+# are read for one that gave the same account under another
+# (`_same_account_names_locked`).
+ACCOUNT_NAME_SESSIONS_READ = 1000
 
 
 def _allowed_by_one_click(contract: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
@@ -1024,7 +1030,13 @@ class GuardrailCustody:
         operations: the first value judged is the session's own, kept by its
         key; a later call with another value is a `second_account` row for
         its operation and parameter. The first value stays the session's
-        until it goes unnamed for `SESSION_ACCOUNT_RETENTION`."""
+        until it goes unnamed for `SESSION_ACCOUNT_RETENTION`.
+
+        A value under a name the session hasn't used yet is also compared
+        with its first values under other names, but only names known to
+        mean the same account (`_same_account_names_locked`), so a profile
+        `ref` and a phone `contact` never are. One that differs is a row
+        and isn't kept as the session's own."""
         entries = set(contract["rules"]["out_of_spec_calls"].get(g.ACCOUNT_MEMBER, ()))
         session = interaction.get("session_key")
         try:
@@ -1068,6 +1080,17 @@ class GuardrailCustody:
                 (kind, value, session, parameter),
             ).fetchone()
             if first is None:
+                # Only names this call doesn't use itself: it may name two
+                # accounts at once.
+                others = [(name, own) for name, own in self._db.execute(
+                    "SELECT parameter, account_key FROM guardrail_session_accounts WHERE identity_kind = ? "
+                    "AND identity_value = ? AND session_key = ?", (kind, value, session)).fetchall()
+                    if name not in accounts]
+                if others and all(own != account for _, own in others) and any(
+                        self._same_account_names_locked(kind, value, parameter, name) for name, _ in others):
+                    found.append(g.second_account_violation(interaction, host=host, operation=operation,
+                                                            parameter=parameter))
+                    continue
                 self._db.execute(
                     "INSERT INTO guardrail_session_accounts "
                     "(identity_kind, identity_value, session_key, parameter, account_key, last_at) "
@@ -1084,6 +1107,22 @@ class GuardrailCustody:
                 found.append(g.second_account_violation(interaction, host=host, operation=operation,
                                                         parameter=parameter))
         return found
+
+    def _same_account_names_locked(self, kind: str, value: str, one: str, other: str) -> bool:
+        """Whether two account parameters name the same accounts, as far as
+        this agent's own calls show: some session's first account is the
+        same under both (it read profile `ref` X, then filed a note for
+        `customer` X). The same value in two different sessions isn't
+        enough: a short id can be a user in one and an order in the
+        other."""
+        return self._db.execute(
+            "SELECT 1 FROM (SELECT session_key, account_key FROM guardrail_session_accounts "
+            "WHERE identity_kind = ? AND identity_value = ? AND parameter = ? ORDER BY last_at DESC LIMIT ?) seen "
+            "JOIN guardrail_session_accounts same ON same.identity_kind = ? AND same.identity_value = ? "
+            "AND same.session_key = seen.session_key AND same.parameter = ? "
+            "AND same.account_key = seen.account_key LIMIT 1",
+            (kind, value, one, ACCOUNT_NAME_SESSIONS_READ, kind, value, other),
+        ).fetchone() is not None
 
     def _session_rate_locked(
         self, kind: str, value: str, contract: Mapping[str, Any], interaction: Mapping[str, Any], now: str,

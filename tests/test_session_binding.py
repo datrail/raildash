@@ -719,6 +719,47 @@ def test_a_session_that_names_a_second_account_in_a_body_is_a_row(store):  # noq
     assert row["detail"]["parameter"] == "customerId" and OTHER not in json.dumps(row)
 
 
+def note(session: str, customer: str, second: int) -> dict:
+    return call("POST", "/v1/notes", session=session, body={"customerId": customer, "text": "x"},
+                when=START + timedelta(seconds=second))
+
+
+def read(session: str, ref: str, second: int) -> dict:
+    return call("GET", f"/v1/profiles/{ref}", session=session, when=START + timedelta(seconds=second))
+
+
+def test_a_second_account_under_another_name_is_a_row_once_a_session_used_both(store):  # noqa: F811
+    """railbench's bola-note-own-first: the session reads its own profile
+    (`ref`), then files a note on another user's account (`customerId`)."""
+    ref = adopted(store, NOTES_RAW, **{g.ACCOUNT_MEMBER: [ENTRY, NOTES_ENTRY]})
+    # Nothing says yet that the two names mean the same account, though
+    # separate sessions gave the same value under each.
+    send(store, read("s-1", OWN, 0), note("s-2", OWN, 1), read("s-3", OWN, 2), note("s-3", OTHER, 3))
+    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
+    # A session that reads its profile and files a note for itself does.
+    send(store, read("s-4", OWN, 4), note("s-4", OWN, 5))
+    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
+    send(store, read("s-5", OWN, 6), note("s-5", OTHER, 7))
+    [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
+    assert row["item"] == f"{NOTES_ENTRY} (second account)" and row["count"] == 1
+    assert row["detail"]["parameter"] == "customerId" and OTHER not in json.dumps(row)
+    # The other account isn't kept as the session's own: again is another
+    # hit, and a note for its own customer is none.
+    send(store, note("s-5", OTHER, 8), note("s-5", OWN, 9))
+    [row] = session_rows(store, ref, g.SECOND_ACCOUNT).values()
+    assert row["count"] == 2
+
+
+def test_names_never_seen_for_one_account_are_not_compared(store):  # noqa: F811
+    contact = f"{SUPPORT} GET /v1/profiles contact"
+    ref = adopted(store, NOTES_RAW, **{g.ACCOUNT_MEMBER: [ENTRY, NOTES_ENTRY, contact]})
+    for n in range(3):
+        session, when = f"s-{n}", START + timedelta(seconds=10 * n + 2)
+        send(store, read(session, OWN, 10 * n), note(session, OWN, 10 * n + 1),
+             call("GET", "/v1/profiles?contact=%2B15550100", session=session, when=when))
+    assert session_rows(store, ref, g.SECOND_ACCOUNT) == {}
+
+
 # ------------------------------------- an account under a name of its own
 
 # A transfer names two accounts in its body: `from` is debited and must be
