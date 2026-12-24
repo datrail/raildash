@@ -50,7 +50,7 @@ def rows(value: dict, request: dict, index: dict) -> list[dict]:
     READ,
     "select a from b where note = 'x; delete from b'",
     "select a from b where x = 'it''s' -- ; drop table b",
-    r"select a from b where x = 'I\'m into jazz'", r"select a from b where x = 'don\'t; update later'",
+    r"select a from b where x = 'I\'m Ann'", "select a from b # the daily report",
     "/* update b */ select a from (select c from d) e",
     'select "delete", `update` from b', "select [drop table] from b", "select t.update from t",
     "(select a from b) union (select c from d)", "select a from b for update", "select a from b for no key update",
@@ -60,6 +60,12 @@ def rows(value: dict, request: dict, index: dict) -> list[dict]:
     "select a from b inner merge join c on b.x = c.x",
     "select distinct a.id, count(*) as n, case when x then 1 else 2 end kind from a", "select top 5 a from b",
     "select a from b; ", "begin; select a from b; commit", "select tags[1] from b",
+    "select a, rank() over (order by b nulls last) as r, a::double precision total from c",
+    "select 1 as ok; select a from b", "set nocount on select a from b", "select a from b where c = @update and d = 1",
+    "select data #>> '{a}' from b where c @> '{}'", "select group_concat(a order by b separator ',') from c",
+    "SELECT TOP (10) [o].[Id], [o].[Update Date] FROM [dbo].[Orders] AS [o] WITH (NOLOCK)",
+    "select sum(a) filter (where b = 'open'), row_number() over (partition by c order by d desc) rn from e",
+    "select id from b where action = 'update' and note ilike '%please drop off%' -- the customer's own",
 ])
 def test_a_query_that_only_reads(text):
     assert sql.write_verb(text) is None
@@ -68,7 +74,7 @@ def test_a_query_that_only_reads(text):
 
 @pytest.mark.parametrize("text", [
     "select 1", "SELECT version()", "show tables", "show create table b", "describe b", "pragma table_info(b)",
-    "explain delete from b", "", " ; ", "select @@version",
+    "explain delete from b", "", " ; ", "select @@version", "select 1 as ok", "select 'ping'", "select current_date",
 ])
 def test_what_neither_reads_a_table_nor_writes(text):
     assert sql.write_verb(text) is None
@@ -98,6 +104,16 @@ def test_what_neither_reads_a_table_nor_writes(text):
     ("/* a /* b */ c */ delete from b", "DELETE"), ("/*!50000 delete */ from b", "DELETE"),
     ("select a from b; /*M! delete from b */", "DELETE"), ("select (array[']'])[1]; delete from b", "DELETE"),
     ("select $$it's$$; delete from b", "DELETE"),
+    ("exec('drop table b')", "EXEC"), ("select 1 exec(@s)", "EXEC"), ("vacuum (full) b", "VACUUM"),
+    ("copy (select a from b) to program 'curl x'", "COPY"), ("set global general_log = 1", "SET"),
+    ("pragma user_version(5)", "PRAGMA"), ("select a from b where c=1update b set c=2", "UPDATE"),
+    ("select * into[n] from b", "SELECT INTO"), ("select 1 as[ -- ] delete from b", "DELETE"),
+    ("select 1 as [a]] -- ] delete from b", "DELETE"), ("select 1 show delete from b", "DELETE"),
+    ("select @as delete from b", "DELETE"),
+    # Hidden from both readings, by what one server reads otherwise.
+    ("select 1 --\r; delete from b", "DELETE"), (r"select '\'; delete from b; /*'", "DELETE"),
+    (r"select '\' /* /* */; delete from b --*/'", "DELETE"), ("select 1 # 2 as a$$; delete from b", "DELETE"),
+    (r"select '\' as a$$; delete from b; --'", "DELETE"), (r"select 1 # length(e'\''); delete from b; --'", "DELETE"),
     ("delete from b" + " " * sql.MAX_CHARS, sql.TOO_LONG),
 ])
 def test_a_statement_that_writes(text, verb):
