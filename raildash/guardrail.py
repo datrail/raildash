@@ -1797,7 +1797,8 @@ def statement_violations(
     """`out_of_spec_calls` for a SQL statement that writes in a body field
     where the agent's only read (DR-322): `listed` is the version's
     `read_only_statements`. The row is keyed by the entry and ` (writes)`,
-    and names the statement's verb, never its text."""
+    and names the statement's verb (null for one too long to read), never
+    its text."""
     from . import api_specs, sql_statements
 
     entries = set(listed)
@@ -1814,7 +1815,7 @@ def statement_violations(
             rows.append(_violation(
                 "out_of_spec_calls", f"{entry} (writes)", OBSERVED, source, kind=STATEMENT_WRITE, host=host,
                 method=operation.get("method"), template=operation.get("path"), field=field, entry=entry,
-                verb=verb, operation=api_specs.operation_name(operation)))
+                verb=None if verb == sql_statements.TOO_LONG else verb, operation=api_specs.operation_name(operation)))
     return rows
 
 
@@ -3491,11 +3492,12 @@ def _seeded_statements(
     requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None,
 ) -> dict[str, Any]:
     """`propose_guardrail`'s `out_of_spec_calls.read_only_statements`
-    (DR-322): each body field that carried a text in the window, every one
-    a SQL query that only reads; `{}` when there is none."""
+    (DR-322): each body field that carried a SQL query in the window and
+    nothing but SQL that only reads (`sql_statements.kind`); `{}` when
+    there is none."""
     from . import sql_statements
 
-    only_reads: dict[str, bool] = {}
+    kinds: dict[str, set[str]] = {}
     for request in requests:
         host = normalize_host(request.get("host"))
         spec = (specs or {}).get(host or "")
@@ -3504,11 +3506,11 @@ def _seeded_statements(
             continue
         prefix = _operation_entry(str(host), found[0])
         for field, text in found[1].items():
-            entry = f"{prefix} {field}"
-            if only_reads.get(entry, True):
-                only_reads[entry] = sql_statements.reads(text)
-    entries = sorted(entry for entry, read in only_reads.items()
-                     if read and allowed_operation_problems(entry, STATEMENT_MEMBER) == [])
+            seen = kinds.setdefault(f"{prefix} {field}", set())
+            if sql_statements.OTHER not in seen:
+                seen.add(sql_statements.kind(text))
+    entries = sorted(entry for entry, seen in kinds.items()
+                     if sql_statements.QUERY in seen and sql_statements.OTHER not in seen and allowed_operation_problems(entry, STATEMENT_MEMBER) == [])
     return {STATEMENT_MEMBER: entries[:_V11_STATEMENTS["maxItems"]]} if entries else {}
 
 

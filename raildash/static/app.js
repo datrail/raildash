@@ -2280,7 +2280,8 @@ function describeSessionRow(detail) {
       `the guardrail allows ${fmtInt(detail.cap)}`;
   }
   if (detail.kind === "statement_write") {
-    return `${detail.method} ${detail.template} ran ${detail.verb} in ${detail.field}, where this agent's SQL only read`;
+    const ran = detail.verb ? `ran ${detail.verb}` : "sent a statement too long to read";
+    return `${detail.method} ${detail.template} ${ran} in ${detail.field}, where this agent's SQL only read`;
   }
   const credentials = Array.isArray(detail.credentials) && detail.credentials.length
     ? detail.credentials.join(" or ") : "its credential";

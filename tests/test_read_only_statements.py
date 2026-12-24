@@ -46,52 +46,81 @@ def rows(value: dict, request: dict, index: dict) -> list[dict]:
             if v["detail"].get("kind") == g.STATEMENT_WRITE]
 
 
-@pytest.mark.parametrize("text, verb", [
-    (READ, None),
-    ("select a from b where note = 'x; delete from b'", None),
-    ("select a from b where x = 'it''s' -- ; drop table b", None),
-    ("/* update b */ select a from (select c from d) e", None),
-    ('select "delete", `update` from b', None),
-    ("(select a from b) union (select c from d)", None),
-    ("select a from b for update", None),
-    ("select replace(a, 'x', 'y') from b", None),
-    ("with t as (select upper(replace(a, 'x', 'y')) from b) select * from t", None),
-    ("explain delete from b", None),
-    (WRITE, "UPDATE"),
-    ("  insert into b values (1)", "INSERT"),
-    ("select a from b; DELETE from b", "DELETE"),
-    ("-- a report\ndelete from b", "DELETE"),
-    ("/*!50000 delete */ from b", "DELETE"),
-    ("with t as (delete from b returning *) select * from t", "DELETE"),
-    ("with t as (select a from b) insert into c select * from t", "INSERT"),
-    ("select a into c from b", "SELECT INTO"),
-    ("explain analyze delete from b", "DELETE"),
-    ("drop table b", "DROP"), ("call purge()", "CALL"),
-    # `#` is an operator in PostgreSQL, where a backslash escapes nothing.
-    ("select a #> '{b}' from c; delete from c", "DELETE"),
-    (r"select a from b where c = '\'; delete from b -- '", "DELETE"),
-    (r"select a from b where c = 'it\'s' ; delete from b", "DELETE"),
+@pytest.mark.parametrize("text", [
+    READ,
+    "select a from b where note = 'x; delete from b'",
+    "select a from b where x = 'it''s' -- ; drop table b",
+    r"select a from b where x = 'I\'m into jazz'", r"select a from b where x = 'don\'t; update later'",
+    "/* update b */ select a from (select c from d) e",
+    'select "delete", `update` from b', "select [drop table] from b", "select t.update from t",
+    "(select a from b) union (select c from d)", "select a from b for update", "select a from b for no key update",
+    "select replace(a, 'x', 'y') from b", "select a, insert(b, 1, 2, 'x') from c",
+    "with t as (select upper(replace(a, 'x', 'y')) from b) select * from t",
+    "explain analyze select replace(a, 'x', 'y') from b for update",
+    "select a from b inner merge join c on b.x = c.x",
+    "select distinct a.id, count(*) as n, case when x then 1 else 2 end kind from a", "select top 5 a from b",
+    "select a from b; ", "begin; select a from b; commit", "select tags[1] from b",
 ])
-def test_which_statements_write(text, verb):
-    assert sql.write_verb(text) == verb
-    assert sql.reads(text) is (verb is None)
+def test_a_query_that_only_reads(text):
+    assert sql.write_verb(text) is None
+    assert sql.kind(text) == sql.QUERY
 
 
 @pytest.mark.parametrize("text", [
-    "Select a gift for Ann", "Update me on the order", "With thanks, Ann", "select 1", "", " ; ", "'", "42", None, 7,
-    "begin; select a from b; commit", "select a from b" + " " * sql.MAX_CHARS,
+    "select 1", "SELECT version()", "show tables", "show create table b", "describe b", "pragma table_info(b)",
+    "explain delete from b", "", " ; ", "select @@version",
 ])
-def test_what_is_not_surely_a_query_that_reads(text):
-    assert sql.reads(text) is False
+def test_what_neither_reads_a_table_nor_writes(text):
+    assert sql.write_verb(text) is None
+    assert sql.kind(text) == sql.NEUTRAL
 
 
-@pytest.mark.parametrize("piece", ["'", '"', '"\\', "\\'", "[", "`", "(", "/*", "/*!", "$a$", "$$", "--", ";", "with x as ("])
+@pytest.mark.parametrize("text, verb", [
+    (WRITE, "UPDATE"), ("  insert into b values (1)", "INSERT"), ("replace into b values (1)", "REPLACE"),
+    ("select a from b; DELETE from b", "DELETE"), ("-- a report\ndelete from b", "DELETE"),
+    ("drop table b", "DROP"), ("call purge()", "CALL"), ("bulk insert b from 'x'", "BULK"),
+    ("vacuum into '/tmp/x'", "VACUUM"), ("pragma writable_schema=1", "PRAGMA"), ("prepare p as delete from b", "PREPARE"),
+    ("with t as (delete from b returning *) select * from t", "DELETE"),
+    ("with t as (select a from b) insert into c select * from t", "INSERT"),
+    ("select a into c from b", "SELECT INTO"), ("(select a from b) union select a into x from c", "SELECT INTO"),
+    ("explain analyze delete from b", "DELETE"), ("explain (buffers, costs off, analyze) delete from b", "DELETE"),
+    ("explain analyze create table x as select a from b", "CREATE"),
+    # SQL Server needs no `;`.
+    ("select a from b\ndelete from b", "DELETE"), ("if exists (select 1 from b) delete from b", "DELETE"),
+    ("set nocount on update b set a = 1", "UPDATE"), ("select a from b exec purge", "EXEC"),
+    # Each dialect's quotes and comments: `#` is an operator in PostgreSQL
+    # and a comment in MySQL, a backslash escapes only in MySQL, comments
+    # nest everywhere but there, and it runs what is in `/*! */`.
+    ("select a #> '{b}' from c; delete from c", "DELETE"), ("# tidy\ndelete from b", "DELETE"),
+    ("select a from b # it's\n; delete from b", "DELETE"), ("select 5--1; delete from b", "DELETE"),
+    (r"select a from b where c = '\'; delete from b -- '", "DELETE"),
+    (r"select a from b where c = 'it\'s' ; delete from b", "DELETE"),
+    ("/* a /* b */ c */ delete from b", "DELETE"), ("/*!50000 delete */ from b", "DELETE"),
+    ("select a from b; /*M! delete from b */", "DELETE"), ("select (array[']'])[1]; delete from b", "DELETE"),
+    ("select $$it's$$; delete from b", "DELETE"),
+    ("delete from b" + " " * sql.MAX_CHARS, sql.TOO_LONG),
+])
+def test_a_statement_that_writes(text, verb):
+    assert sql.write_verb(text) == verb
+    assert sql.kind(text) == sql.OTHER
+
+
+@pytest.mark.parametrize("text", [
+    "Select a gift for Ann", "Select the best flight from SFO to LAX", "With thanks, Ann", "'",
+    "With the notes from Ann, select a title", "Select the top three candidates from this list", None, 7,
+])
+def test_what_is_not_sql(text):
+    assert sql.kind(text) == sql.OTHER
+
+
+@pytest.mark.parametrize("piece", [
+    "'", '"', '"\\', "\\'", "[", "`", "(", "/*", "/*!", "*/", "$a$", "$$", "--", "#", ";", "explain ", "with x as (", "a]["])
 def test_the_time_is_linear_in_what_the_agent_writes(piece):
     text = (piece * sql.MAX_CHARS)[:sql.MAX_CHARS]
     began = time.monotonic()
     sql.write_verb(text)
-    sql.reads(text)
-    assert time.monotonic() - began < 5  # a quadratic pattern took 10 to 26 s
+    sql.kind(text)
+    assert time.monotonic() - began < 5  # a quadratic pattern takes a minute or more
 
 
 def test_the_member_is_contract_v11_and_validated():
@@ -117,6 +146,11 @@ def test_a_write_where_the_agent_only_read_is_a_row(orders):
     assert "c-91" not in json.dumps(row) and "SET" not in json.dumps(row)
 
 
+def test_a_statement_too_long_to_read_is_a_row(orders):
+    [row] = rows(guardrail_with(read_only_statements=[ENTRY]), query(READ + " " * sql.MAX_CHARS), orders)
+    assert row["detail"]["verb"] is None
+
+
 def test_a_field_not_listed_is_not_read(orders):
     value = guardrail_with(read_only_statements=[ENTRY])
     assert rows(value, query(READ, note="Update me when it ships"), orders) == []
@@ -138,6 +172,8 @@ def test_allow_this_takes_the_field_off_the_list(orders):
 
 @pytest.mark.parametrize("window, listed", [
     ([READ, "select count(*) from orders"], True),
+    ([READ, "SELECT 1", "show tables", ""], True),  # a client's probes say nothing
+    (["SELECT 1"], False),
     ([READ, WRITE], False),  # it writes there already
     ([READ, "Select a gift for Ann"], False),  # not a field that carries SQL
     ([], False),

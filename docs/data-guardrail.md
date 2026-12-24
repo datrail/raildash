@@ -168,20 +168,24 @@ An operation that takes a query as text (`POST /v1/query` with a `sql`
 field) looks the same whether the statement reads or changes data. A
 guardrail with `out_of_spec_calls.read_only_statements` (contract v11) lists
 the JSON body fields in which the agent's SQL only reads, as `<host>
-<METHOD> <path template> <field>`, and a statement there that changes data,
-or may, is a row: INSERT, UPDATE, DELETE, MERGE, DDL, CALL and the like, a
-`WITH` that does one of them, `EXPLAIN ANALYZE` of one, or `SELECT ... INTO`.
-The panel says "POST /v1/query ran UPDATE in sql, where this agent's SQL
-only read". The row never holds the statement. **Allow this** takes the
-field off the list.
+<METHOD> <path template> <field>`. A statement there that changes data, or
+may, is a row: INSERT, UPDATE, DELETE, MERGE, `SELECT ... INTO`, DDL, CALL
+and the like, and one over 200,000 characters, which isn't read. The panel
+says "POST /v1/query ran UPDATE in sql, where this agent's SQL only read".
+The row never holds the statement. **Allow this** takes the field off the
+list.
 
-The proposal lists each field whose every value in the window before the
-lock was a query that only reads, on a host with an imported API spec. A
-field the agent hadn't queried through, or had already written through, isn't
-listed; add one with **Edit**. The words are read, not the database's rules:
-a function that writes (`SELECT setval(...)`) isn't caught, nor is SQL in a
-nested field, the URL or a tool call. A guardrail adopted before this has
-no list and isn't checked.
+The proposal lists each field, on a host with an imported API spec, that
+carried a query in the window before the lock and nothing but SQL that only
+reads. A field the agent hadn't queried through, or had already written
+through, isn't listed; add one with **Edit**.
+
+The words of the statement are read, not the database's rules. A function or
+a procedure called by its bare name that writes (`SELECT setval(...)`) isn't
+caught, nor is SQL in a nested field, the URL or a tool call. Since the
+dialect isn't known, a text counts as a write when it is one in PostgreSQL,
+SQLite, SQL Server or MySQL, so an unusual quoting can raise a false row. A
+guardrail adopted before this has no list and isn't checked.
 
 ## Model calls a minute
 
