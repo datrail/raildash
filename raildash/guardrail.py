@@ -1756,7 +1756,8 @@ def second_account_violation(
 ) -> dict[str, Any]:
     """The `out_of_spec_calls` row of a session that reached a second
     account (DR-329): the call's `parameter` holds another value than the
-    session's first for that name. Keyed by the `account_parameters`
+    session's first for that name, or for another name of the same
+    accounts. Keyed by the `account_parameters`
     entry and ` (second account)`; it names the operation and the
     parameter, never a value. The store finds the first value, which
     needs history."""
