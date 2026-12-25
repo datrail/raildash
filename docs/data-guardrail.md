@@ -167,7 +167,7 @@ a flag named otherwise (`tier`, `plan`) isn't caught.
 An operation that takes a query as text (`POST /v1/query` with a `sql`
 field) looks the same whether the statement reads or changes data. A
 guardrail with `out_of_spec_calls.read_only_statements` (contract v11) lists
-the JSON body fields in which the agent's SQL only reads, as `<host>
+where in a request the agent's SQL only reads, as `<host>
 <METHOD> <path template> <field>`. A nested field is named by its path:
 `query.sql` in an object, `batch[].sql` in an array, whose items share one
 name. A form's field goes by its name, a parameter in the URL

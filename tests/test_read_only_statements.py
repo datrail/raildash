@@ -274,7 +274,13 @@ def test_a_form_field_is_read(orders):
     assert g._seeded_statements([sent(READ)], {HOST: orders}) == {"read_only_statements": [ENTRY]}
     value = guardrail_with(read_only_statements=[ENTRY])
     assert rows(value, sent(READ), orders) == []
-    for request in (sent(WRITE), sent(READ, f"&sql={quote(WRITE)}"), sent(READ, f"&%73ql={quote(WRITE)}")):
+    # A form that is JSON too is read as the form its server gets.
+    tricks = ['{"a&sql=UPDATE b set c = 1&x":1}', '["&sql=UPDATE b set c = 1&x="]',
+              '"&sql=SELECT \'\\u0027\'; UPDATE b set c = 1 --\'&x="']
+    bodies = [*tricks, *({"raw": text} for text in tricks), json.loads(tricks[0])]
+    for request in (sent(WRITE), sent(READ, f"&sql={quote(WRITE)}"), sent(READ, f"&%73ql={quote(WRITE)}"),
+                    *(rest(HOST, body, content_type="Application/x-www-form-urlencoded; charset=utf-8")
+                      for body in bodies)):
         [row] = rows(value, request, orders)
         assert (row["item"], row["detail"]["field"]) == (f"{ENTRY} (writes)", "sql")
 

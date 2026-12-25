@@ -1791,7 +1791,7 @@ def _operation_texts(
 ) -> tuple[dict[str, Any], dict[str, list[str]]] | None:
     """The operation of the spec a captured request matches, and the texts
     in its body and its URL's query by field name
-    (`sql_statements.fields`, `body_texts`, `parameters`); None when there is no such
+    (`sql_statements.fields`, `form`, `parameters`; the whole body is `BODY`); None when there is no such
     operation, or the capture can't be read. `only` is the entries of
     `read_only_statements` wanted; without it, every field."""
     from . import session_binding, sql_statements
@@ -1815,12 +1815,21 @@ def _operation_texts(
     texts = sql_statements.parameters(target, names)
     if carries_body:
         body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
-        if isinstance(body, list) or (parsed and isinstance(body, dict)):
-            for field, found in sql_statements.fields(body, names).items():
-                texts.setdefault(field, []).extend(found)
-        elif isinstance(body, str):
-            for field, found in sql_statements.body_texts(body, names).items():
-                texts.setdefault(field, []).extend(found)
+        document = isinstance(body, list) or (parsed and isinstance(body, dict))
+        read = []
+        if document:
+            read.append(sql_statements.fields(body, names))
+        elif isinstance(body, str) and (names is None or sql_statements.BODY in names):
+            read.append({sql_statements.BODY: [body]})
+        # A form is read from the text as sent, also where that text is JSON
+        # too; curl labels every body one, so another type rules none out.
+        if not document or _bk.FORM_MEDIA_TYPE in str(_header(request.get("headers"), "content-type")).lower():
+            raw = _bk._raw_text(request.get("body"))  # noqa: SLF001
+            if raw is None and document:
+                raw = json.dumps(body, ensure_ascii=False)
+            read.append(sql_statements.form(raw or "", names))
+        for field, found in (item for part in read for item in part.items()):
+            texts.setdefault(field, []).extend(found)
     return operation, texts
 
 
