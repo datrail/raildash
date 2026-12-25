@@ -284,6 +284,11 @@ def test_a_form_field_is_read(orders):
         [row] = rows(value, request, orders)
         assert (row["item"], row["detail"]["field"]) == (f"{ENTRY} (writes)", "sql")
 
+    # JSON that curl labels as a form proposes its own fields, not pieces of itself.
+    labelled = rest(HOST, json.dumps({"sql": READ, "u": f"http://h/x?a=1&q={READ}"}),
+                    content_type="application/x-www-form-urlencoded")
+    assert g._seeded_statements([labelled], {HOST: orders}) == {"read_only_statements": [ENTRY]}
+
 
 def test_a_long_upload_costs_the_proposal_nothing(orders):
     upload = rest(HOST, "a=1&" * 500_000, content_type="text/plain")

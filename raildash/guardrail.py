@@ -1821,9 +1821,11 @@ def _operation_texts(
             read.append(sql_statements.fields(body, names))
         elif isinstance(body, str) and (names is None or sql_statements.BODY in names):
             read.append({sql_statements.BODY: [body]})
-        # A form is read from the text as sent, also where that text is JSON
-        # too; curl labels every body one, so another type rules none out.
-        if not document or _bk.FORM_MEDIA_TYPE in str(_header(request.get("headers"), "content-type")).lower():
+        # A form is read from the text as sent. JSON labelled as one (curl
+        # does that) is read as both for the entries listed, and proposes no
+        # form field: its names would be pieces of the body.
+        labelled = _bk.FORM_MEDIA_TYPE in str(_header(request.get("headers"), "content-type")).lower()
+        if not document or (labelled and names is not None):
             raw = _bk._raw_text(request.get("body"))  # noqa: SLF001
             if raw is None and document:
                 raw = json.dumps(body, ensure_ascii=False)
