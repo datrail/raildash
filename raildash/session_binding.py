@@ -181,7 +181,8 @@ def operation_credentials(index: Mapping[str, Any], operation: Mapping[str, Any]
 def _query(path: Any) -> list[tuple[str, str]]:
     if not isinstance(path, str) or "?" not in path:
         return []
-    return parse_qsl(path.split("#", 1)[0].split("?", 1)[1], keep_blank_values=False)
+    # A `#` is read as `redact_query` reads it: as part of a value.
+    return parse_qsl(path.split("?", 1)[1], keep_blank_values=False)
 
 
 def _credential(request: Mapping[str, Any], scheme: Mapping[str, Any], query: list[tuple[str, str]]) -> str | None:
