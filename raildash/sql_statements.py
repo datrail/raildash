@@ -66,7 +66,7 @@ _PRAGMA_READS = frozenset({
 })
 # What a text that `kind` reads as a query or as neutral starts with, blanks and
 # `(` aside: a word of those two, a comment, or nothing.
-_MAYBE_SQL = re.compile(rf"[\s(;\ufeff]*(?:[-/#]|(?:with|{'|'.join(sorted(_NEUTRAL_FIRST))})\b|\Z)", re.I)
+_MAYBE_SQL = re.compile(rf"[\s(;\ufeff]*(?:--|/\*|\#|(?:with|{'|'.join(sorted(_NEUTRAL_FIRST))})\b|\Z)", re.I)
 # What the statement EXPLAIN explains starts with; the words before it are options.
 _EXPLAINED = _VERBS | {"select", "with", "replace", "table", "values", "declare", "refresh"}
 # Words a select list holds between names, so three names in a row are prose.
@@ -291,15 +291,17 @@ def fields(value: Any, only: Collection[str] | None = None) -> dict[str, list[st
 
 
 def _cost(text: str) -> int:
-    """What reading a text takes of `REQUEST_CHARS`: nothing when it is
-    blank, or past `MAX_CHARS`, since neither is read."""
-    return max(len(text), _TEXT_CHARS) if len(text) <= MAX_CHARS and not text.isspace() and text else 0
+    """What reading a text takes of `REQUEST_CHARS`: nothing past
+    `MAX_CHARS`, since it isn't read."""
+    return max(len(text), _TEXT_CHARS) if len(text) <= MAX_CHARS else 0
 
 
 def _affordable(texts: Iterable[str], budget: list[int]) -> Iterator[str | None]:
     """Each text, or None once `budget`, what is left of the request's
-    `REQUEST_CHARS`, is spent."""
+    `REQUEST_CHARS`, is spent. Blank texts say nothing and are left out."""
     for text in texts:
+        if not text or text.isspace():
+            continue
         budget[0] -= _cost(text)
         yield text if budget[0] >= 0 else None
 
@@ -339,7 +341,7 @@ def add_kinds(seen: dict[Field, set[str]], texts: Mapping[Field, list[str]]) -> 
         else:
             known.add(OTHER)
     budget = [REQUEST_CHARS]
-    for field in sorted(left, key=lambda field: (_depth(field), sum(map(_cost, texts[field])))):
+    for field in sorted(left, key=lambda field: (_depth(field), sum(map(_cost, filter(str.strip, texts[field]))))):
         for text in _affordable(texts[field], budget):
             seen[field].add(OTHER if text is None else kind(text))
             if OTHER in seen[field]:

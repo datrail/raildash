@@ -221,7 +221,7 @@ def test_ids_used_as_keys_do_not_crowd_out_a_field(orders):
         assert f"{HOST} POST /v1/query {name}" in listed and len(listed) == 1_024
 
 
-@pytest.mark.parametrize("value", ["1", "c-91 x", ""])
+@pytest.mark.parametrize("value", ["1", "-1", "/a/b", "c-91 x", ""])
 def test_many_short_fields_do_not_keep_a_query_off_the_list(orders, value):
     ids = query(READ + " " * 3_000, params={f"id-{n}": value for n in range(20_000)})
     assert g._seeded_statements([ids], {HOST: orders}) == {"read_only_statements": [ENTRY]}
