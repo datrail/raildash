@@ -173,8 +173,8 @@ def extract_tool_calls(
 
     A call is `{class, tool, endpoint, arguments_bytes, undeclared,
     content_kinds, destination, streamed, schema_known, schema_fallback,
-    texts}`; `texts` is its top-level string arguments, to be judged and never
-    stored.
+    texts}`; `texts` is its top-level string arguments, to be judged; no
+    row holds them.
     The schema a call is checked against (§4.3):
 
     - requested: the tool list in the same request; when the request body

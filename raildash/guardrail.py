@@ -2854,7 +2854,8 @@ def _argument_statements(
         text = (call.get("texts") or {}).get(entry["argument"])
         if text is None:
             continue
-        budget[0] -= len(text)
+        if len(text) <= sql_statements.MAX_CHARS:  # a longer one isn't read
+            budget[0] -= len(text)
         verb = sql_statements.write_verb(text) if budget[0] >= 0 else sql_statements.TOO_LONG
         if verb is not None:
             rows.append(_violation(

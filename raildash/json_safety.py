@@ -106,18 +106,26 @@ def loads(text: str, **options: Any) -> Any:
     JSON can escape half a pair, and Python reads it into a string that can't
     be encoded: no database, API answer or contract can hold it, so one tool
     name or argument an agent wrote that way would fail whatever reads the
-    capture later. Spelled out, two different names stay different."""
+    capture later. Every key keeps its value: one whose spelling another key
+    has already is told apart by a number, so nothing sent can hide behind it."""
     value = json.loads(text, **options)
     if "\\ud" not in text and "\\uD" not in text:
         return value
     root = [value]
     stack: list[Any] = [root]
+    alike = 0  # never reset: many names spelled alike must not search again
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            items = [(_spelled(key), child) for key, child in node.items()]
-            node.clear()
-            node.update((key, _spelled(child) if isinstance(child, str) else child) for key, child in items)
+            for key in [key for key in node if _spelled(key) != key]:
+                name = spelled = _spelled(key)
+                while name in node:
+                    alike += 1
+                    name = f"{spelled}\ufffd{alike}"
+                node[name] = node.pop(key)
+            for key, child in node.items():
+                if isinstance(child, str):
+                    node[key] = _spelled(child)
             stack.extend(child for child in node.values() if isinstance(child, (dict, list)))
         else:
             node[:] = [_spelled(child) if isinstance(child, str) else child for child in node]

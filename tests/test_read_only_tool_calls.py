@@ -4,6 +4,7 @@ agent's SQL only read, is a row under v12's `data_actions.read_only_statements`.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import time
 
@@ -175,3 +176,21 @@ def test_json_is_otherwise_read_as_it_is():
     assert loads(text) == json.loads(text)
     assert loads('["\\ud800x", {"\\udc00": {"\\ud801": 1}}]') == ["\\ud800x", {"\\udc00": {"\\ud801": 1}}]
     assert loads('"\\ud800"') == "\\ud800"
+
+
+def test_two_names_spelled_alike_keep_both_values():
+    """Else a small value under one would hide a large one under the other."""
+    from raildash import body_kinds as bk
+    text = '{"q\\ud800": "%s", "q\\\\ud800": "x"}' % ("secret " * 400)
+    assert loads(text) == {"q\\ud800": "x", "q\\ud800\ufffd1": "secret " * 400}
+    for body in (text, text.replace("\\ud800", "", 1)):
+        found, parsed, _ = bk._json_value({"raw": body})
+        assert parsed and sum(map(len, found.values())) > 2800
+
+
+def test_many_names_spelled_alike_take_linear_time():
+    names = ["".join(half) for half in itertools.product(("\\ud800", "\\\\ud800"), repeat=14)]
+    text = "{" + ",".join(f'"{name}": 1' for name in names) + "}"
+    began = time.monotonic()
+    assert len(loads(text)) == len(names) == 2 ** 14
+    assert time.monotonic() - began < 2  # searching from the start each time takes a minute
