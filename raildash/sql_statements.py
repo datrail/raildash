@@ -21,6 +21,8 @@ closed: the time is linear in it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Iterator, Mapping
+from typing import Any
 
 # What a field's value is: a query that reads from something, a statement
 # that says nothing either way (`SELECT 1`, `SHOW TABLES`, `BEGIN`), or a
@@ -29,6 +31,12 @@ QUERY, NEUTRAL, OTHER = "query", "neutral", "other"
 # The longest text read (under half a second), and what `write_verb` answers for a longer one.
 MAX_CHARS = 200_000
 TOO_LONG = "too long"
+# What one request's texts may cost to read, in characters, the shortest text
+# counting as `_TEXT_CHARS`: past it they count as too long.
+REQUEST_CHARS = 2 * MAX_CHARS
+_TEXT_CHARS = 64
+# The longest name of a nested field, as the contract holds one.
+_MAX_FIELD = 256
 
 # Verbs that write wherever they stand as a statement's own word: SQL Server
 # needs no `;` between statements, and a CTE or an IF puts them inside one.
@@ -247,3 +255,65 @@ def kind(text: object) -> str:
     if not sound:
         return OTHER
     return QUERY if any(QUERY in found for found in sound) else NEUTRAL
+
+
+def fields(value: Any) -> dict[str, list[str]]:
+    """The strings in a JSON object or array, by the name of their field:
+    `sql`, `query.sql` in an object, `batch[].sql` in an array, whose items
+    share one name. Two fields can share a name too (`{"a.b": ...}` and
+    `{"a": {"b": ...}}`), so a name has every string found under it."""
+    found: dict[str, list[str]] = {}
+    stack: list[tuple[str, Any]] = [("", value)]
+    while stack:
+        name, node = stack.pop()
+        if isinstance(node, dict):
+            lead = f"{name}." if node is not value else ""
+            children = ((lead + key, child) for key, child in node.items() if len(lead) + len(key) <= _MAX_FIELD)
+        elif isinstance(node, list) and len(name) + 2 <= _MAX_FIELD:
+            children = ((f"{name}[]", child) for child in node)
+        else:
+            continue
+        for at, child in children:
+            if isinstance(child, str):
+                found.setdefault(at, []).append(child)
+            elif isinstance(child, (dict, list)):
+                stack.append((at, child))
+    return found
+
+
+def _affordable(texts: Iterable[str], budget: list[int]) -> Iterator[str | None]:
+    """Each text, or None once `budget`, the characters still read of this
+    request, is spent. A text past `MAX_CHARS` isn't read, so it is free."""
+    for text in texts:
+        if len(text) <= MAX_CHARS:
+            budget[0] -= max(len(text), _TEXT_CHARS)
+        yield text if budget[0] >= 0 else None
+
+
+def first_write(texts: Iterable[str], budget: list[int]) -> str | None:
+    """`write_verb` of the first of a field's texts that has one."""
+    for text in _affordable(texts, budget):
+        verb = TOO_LONG if text is None else write_verb(text)
+        if verb is not None:
+            return verb
+    return None
+
+
+def add_kinds(seen: dict[str, set[str]], texts: Mapping[str, list[str]]) -> None:
+    """Add to each field's kinds in `seen` those of one request's `texts`,
+    up to `OTHER`, after which nothing can change what the field is. The
+    shortest fields first, so a long document can't use up the query's share."""
+    budget = [REQUEST_CHARS]
+    for field in sorted(texts, key=lambda name: sum(map(len, texts[name]))):
+        known = seen.setdefault(field, set())
+        if OTHER in known:
+            continue
+        for text in _affordable(texts[field], budget):
+            known.add(OTHER if text is None else kind(text))
+            if OTHER in known:
+                break
+
+
+def read_only(seen: Mapping[str, set[str]]) -> list[str]:
+    """The fields that carried a query and nothing but SQL that only reads."""
+    return sorted(field for field, known in seen.items() if QUERY in known and OTHER not in known)

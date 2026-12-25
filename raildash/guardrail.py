@@ -1788,11 +1788,11 @@ def credential_violations(
 
 def _body_texts(
     interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any]
-) -> tuple[dict[str, Any], dict[str, str]] | None:
-    """The operation of the spec a captured request matches, and the text
-    of each top-level string field of its JSON object body; None when there
-    is no such operation or body, or the capture can't be read."""
-    from . import session_binding
+) -> tuple[dict[str, Any], dict[str, list[str]]] | None:
+    """The operation of the spec a captured request matches, and the strings
+    in its JSON body by field (`sql_statements.fields`); None when there is
+    no such operation or body, or the capture can't be read."""
+    from . import session_binding, sql_statements
 
     request = _request_of(interaction) if host is not None else None
     if request is None or not _bk.request_carries_body(request):
@@ -1801,9 +1801,9 @@ def _body_texts(
     if operation is None:
         return None
     body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
-    if not parsed or not isinstance(body, dict):
+    if not isinstance(body, list) and not (parsed and isinstance(body, dict)):
         return None
-    return operation, {name: value for name, value in body.items() if isinstance(value, str)}
+    return operation, sql_statements.fields(body)
 
 
 def statement_violations(
@@ -1824,9 +1824,10 @@ def statement_violations(
     operation, texts = found
     prefix = _operation_entry(str(host), operation)
     rows = []
-    for field, text in texts.items():
+    budget = [sql_statements.REQUEST_CHARS]
+    for field, found_texts in texts.items():
         entry = f"{prefix} {field}"
-        verb = sql_statements.write_verb(text) if entry in entries else None
+        verb = sql_statements.first_write(found_texts, budget) if entry in entries else None
         if verb is not None:
             rows.append(_violation(
                 "out_of_spec_calls", f"{entry} (writes)", OBSERVED, source, kind=STATEMENT_WRITE, host=host,
@@ -2824,16 +2825,13 @@ def read_only_arguments(calls: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     and nothing but SQL that only reads; `{}` when there is none."""
     from . import sql_statements
 
-    kinds: dict[tuple[str, str], set[str]] = {}
+    kinds: dict[str, dict[str, set[str]]] = {}
     for call in calls:
         if call.get("unreadable") or not judged_tool(call["tool"]):
             continue
-        for argument, text in (call.get("texts") or {}).items():
-            seen = kinds.setdefault((call["tool"], argument), set())
-            if sql_statements.OTHER not in seen:
-                seen.add(sql_statements.kind(text))
-    entries = [{"tool": tool, "argument": argument} for (tool, argument), seen in sorted(kinds.items())
-               if sql_statements.QUERY in seen and sql_statements.OTHER not in seen]
+        sql_statements.add_kinds(kinds.setdefault(call["tool"], {}), call.get("texts") or {})
+    entries = [{"tool": tool, "argument": argument} for tool, seen in sorted(kinds.items())
+               for argument in sql_statements.read_only(seen)]
     entries = [entry for entry in entries if _ARGUMENT_ENTRY.is_valid(entry)][:_V12_STATEMENTS["maxItems"]]
     return {STATEMENT_MEMBER: entries} if entries else {}
 
@@ -2851,12 +2849,7 @@ def _argument_statements(
     for entry in rule.get(STATEMENT_MEMBER, ()):
         if entry["tool"] != call["tool"]:
             continue
-        text = (call.get("texts") or {}).get(entry["argument"])
-        if text is None:
-            continue
-        if len(text) <= sql_statements.MAX_CHARS:  # a longer one isn't read
-            budget[0] -= len(text)
-        verb = sql_statements.write_verb(text) if budget[0] >= 0 else sql_statements.TOO_LONG
+        verb = sql_statements.first_write((call.get("texts") or {}).get(entry["argument"], ()), budget)
         if verb is not None:
             rows.append(_violation(
                 DATA_ACTIONS, f"{entry['tool']} {entry['argument']} (writes)", call.get("class") or OBSERVED, source,
@@ -2890,7 +2883,7 @@ def evaluate_data_actions(
         return []
     source = _interaction_source(interaction)
     found: dict[str, dict[str, Any]] = {}
-    budget = [2 * sql_statements.MAX_CHARS]
+    budget = [sql_statements.REQUEST_CHARS]
     for call in calls:
         tool = call["tool"]
         if call.get("unreadable"):
@@ -3575,20 +3568,17 @@ def _seeded_statements(
     there is none."""
     from . import sql_statements
 
-    kinds: dict[str, set[str]] = {}
+    kinds: dict[str, dict[str, set[str]]] = {}
     for request in requests:
         host = normalize_host(request.get("host"))
         spec = (specs or {}).get(host or "")
         found = _body_texts(request, host, spec) if spec else None
         if found is None:
             continue
-        prefix = _operation_entry(str(host), found[0])
-        for field, text in found[1].items():
-            seen = kinds.setdefault(f"{prefix} {field}", set())
-            if sql_statements.OTHER not in seen:
-                seen.add(sql_statements.kind(text))
-    entries = sorted(entry for entry, seen in kinds.items()
-                     if sql_statements.QUERY in seen and sql_statements.OTHER not in seen and allowed_operation_problems(entry, STATEMENT_MEMBER) == [])
+        sql_statements.add_kinds(kinds.setdefault(_operation_entry(str(host), found[0]), {}), found[1])
+    entries = sorted(entry for prefix, seen in kinds.items() for entry in (
+        f"{prefix} {field}" for field in sql_statements.read_only(seen))
+        if allowed_operation_problems(entry, STATEMENT_MEMBER) == [])
     return {STATEMENT_MEMBER: entries[:_V11_STATEMENTS["maxItems"]]} if entries else {}
 
 

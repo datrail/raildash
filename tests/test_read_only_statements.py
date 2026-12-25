@@ -167,6 +167,55 @@ def test_a_statement_too_long_to_read_is_a_row(orders):
     assert row["detail"]["verb"] is None
 
 
+def test_the_strings_of_a_body_by_field():
+    assert sql.fields({"sql": "a", "n": 1, "q": {"sql": "b", "more": [["c"], {"sql": "d"}, {"sql": "e"}]}}) == {
+        "sql": ["a"], "q.sql": ["b"], "q.more[][]": ["c"], "q.more[].sql": ["e", "d"]}
+    assert sql.fields([{"sql": "a"}, "b"]) == {"[].sql": ["a"], "[]": ["b"]}
+    assert sql.fields({"a.b": "x", "a": {"b": "y"}}) == {"a.b": ["x", "y"]}  # one name, and both are read
+    assert sql.fields({"": {"sql": "a"}}) == {".sql": ["a"]}
+    assert sql.fields("a") == sql.fields(None) == {}
+    assert sql.fields({"a" * 256: "x", "b" * 257: "y", "c" * 255: {"d": "z"}}) == {"a" * 256: ["x"]}
+
+
+@pytest.mark.parametrize("name, nest", [
+    ("query.sql", lambda text: {"query": {"sql": text}}),
+    ("batch[].sql", lambda text: {"batch": [{"sql": READ}, {"sql": text}]}),
+    ("statements[]", lambda text: {"statements": [READ, text]}),
+    ("[].sql", lambda text: [{"sql": text}, {"sql": READ}]),
+])
+def test_a_nested_field_is_read(orders, name, nest):
+    def sent(text):
+        return call("POST", "/v1/query", nest(text), host=HOST)
+    entry = f"{HOST} POST /v1/query {name}"
+    assert g._seeded_statements([sent(READ), sent("SELECT 1")], {HOST: orders}) == {"read_only_statements": [entry]}
+    assert g._seeded_statements([sent(READ), sent(WRITE)], {HOST: orders}) == {}
+    value = guardrail_with(read_only_statements=[entry])
+    assert g.guardrail_problems(value) == []
+    assert rows(value, sent(READ), orders) == []
+    [row] = rows(value, sent(WRITE), orders)
+    assert (row["item"], row["detail"]["field"], row["detail"]["verb"]) == (f"{entry} (writes)", name, "UPDATE")
+
+
+def test_a_long_document_does_not_keep_a_query_off_the_list(orders):
+    pages = {"pages": [{"text": "SELECT 1" + " " * (sql.MAX_CHARS - 100)}] * 3}
+    assert g._seeded_statements([query(READ, **pages)], {HOST: orders}) == {"read_only_statements": [ENTRY]}
+
+
+def test_what_one_request_may_cost_is_bounded(orders):
+    """Many short statements, and names that would grow with their depth."""
+    entry = f"{HOST} POST /v1/query batch[]"
+    many = call("POST", "/v1/query", {"batch": ["SELECT a FROM b"] * 200_000}, host=HOST)
+    began = time.monotonic()
+    [row] = rows(guardrail_with(read_only_statements=[entry]), many, orders)
+    assert row["detail"]["verb"] is None
+    assert g._seeded_statements([many], {HOST: orders}) == {}
+    deep = {"x": "y"}
+    for _ in range(100):
+        deep = {"k" * 5_000: deep, **{str(n): "v" for n in range(1_000)}}
+    assert len(sql.fields(deep)) == 1_000
+    assert time.monotonic() - began < 10
+
+
 def test_a_field_not_listed_is_not_read(orders):
     value = guardrail_with(read_only_statements=[ENTRY])
     assert rows(value, query(READ, note="Update me when it ships"), orders) == []

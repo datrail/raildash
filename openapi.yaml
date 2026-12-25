@@ -375,7 +375,8 @@ paths:
         a session or account value, only keyed hashes.
         DR-322 adds `statement_write` (item `<host> <METHOD> <path
         template> <field> (writes)`, with its `entry` in
-        `read_only_statements`, `field`, `method`, `template`, `operation`
+        `read_only_statements`, `field` (a nested one as `query.sql` or
+        `batch[].sql`), `method`, `template`, `operation`
         and the statement's `verb`, null for one too long to read). It
         never carries the statement. A `data_actions` row of that kind (item
         `<tool> <argument> (writes)`) has the `tool` and `argument` in place
