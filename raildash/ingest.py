@@ -315,7 +315,8 @@ def _split_host_path(request: dict[str, Any]) -> tuple[str | None, str | None]:
     if isinstance(path, str) and "://" in path:
         parts = urlsplit(path)
         host = host or parts.netloc
-        path = parts.path + (f"?{parts.query}" if parts.query else "") + (f"#{parts.fragment}" if parts.fragment else "")
+        # What follows the path is kept as sent: `?#a=b` still has a query.
+        path = parts.path + path[len(re.split(r"[?#]", path, maxsplit=1)[0]):]
 
     if isinstance(host, str):
         host = host.strip() or None

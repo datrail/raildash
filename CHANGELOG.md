@@ -20,7 +20,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Fixed
 
-- A raw `#` in a captured request line no longer hides the URL parameters after it: servers such as uvicorn read them, so a second account there is a row, and a credential there that the API spec declares is redacted (DR-329).
+- A raw `#` in a captured request line no longer hides the URL parameters after it: some servers read them, so a second account there is a row, and a credential there that the API spec declares is redacted. A call that a capture plan covers is still read up to the `#`, as the plan's contract says (DR-329).
 
 ## [v0.2.0-rc.25] - 2026-12-10
 
