@@ -178,8 +178,7 @@ def operation_credentials(index: Mapping[str, Any], operation: Mapping[str, Any]
     return sorted(found)
 
 
-def query_parameters(path: Any) -> list[tuple[str, str]]:
-    """The decoded `(name, value)` pairs of a path's query, blank ones left out."""
+def _query(path: Any) -> list[tuple[str, str]]:
     if not isinstance(path, str) or "?" not in path:
         return []
     return parse_qsl(path.split("#", 1)[0].split("?", 1)[1], keep_blank_values=False)
@@ -273,7 +272,7 @@ def account_values(index: Mapping[str, Any], operation: Mapping[str, Any], path:
         if value and account_name(name, collection, listed):
             found.setdefault(name, value)
     declared = set((operation.get("parameters") or {}).get("query") or ())
-    query = [(name, value) for name, value in query_parameters(path) if value and account_name(name, None, listed)]
+    query = [(name, value) for name, value in _query(path) if value and account_name(name, None, listed)]
     for name, value in query:
         if name in declared:
             found.setdefault(name, value)
@@ -312,7 +311,7 @@ def request_keys(index: Mapping[str, Any] | None, request: Any, key: bytes,
     if not index or not api_specs.sessions_readable(index) or not isinstance(request, Mapping):
         return keys
     path = _split_host_path(dict(request))[1]
-    query = query_parameters(path)
+    query = _query(path)
     schemes = index.get("security_schemes") or {}
     for name in session_schemes(index):
         value = _credential(request, schemes[name], query)
@@ -365,7 +364,7 @@ def account_entries(host: str, index: Mapping[str, Any], requests_paths: list[tu
                 if body_account_name(str(name)):
                     found.add(f"{host} {operation.get('method')} {template} {name}")
     for operation, path in requests_paths:
-        for name, value in query_parameters(path):
+        for name, value in _query(path):
             if value and account_name(name):
                 found.add(f"{host} {operation.get('method')} {operation.get('path')} {name}")
     return sorted(found)

@@ -177,7 +177,7 @@ from .asp import (
     BUNDLE_VERSION_V2, FILE_ACCESS_ATTRIBUTE, identity_problems, only_reads_left_out, generated_name_template,
 )
 from . import body_kinds as _bk
-from .ingest import _header, _split_host_path, legacy_exchange
+from .ingest import TARGET_KEYS, _header, _split_host_path, legacy_exchange
 from .json_safety import (
     MAX_SAFE_JSON_BYTES,
     JSONStructureGuard,
@@ -1799,12 +1799,11 @@ def _operation_texts(
     request = _request_of(interaction) if host is not None else None
     if request is None:
         return None
-    path = _split_host_path(request)[1]
-    query = session_binding.query_parameters(path)
+    target = next((request[key] for key in TARGET_KEYS if request.get(key)), None)
     carries_body = _bk.request_carries_body(request)
-    if not query and not carries_body:
+    if not carries_body and not (isinstance(target, str) and "?" in target):
         return None
-    operation = session_binding.match_operation(spec, request.get("method"), path)
+    operation = session_binding.match_operation(spec, request.get("method"), _split_host_path(request)[1])
     if operation is None:
         return None
     names = None
@@ -1813,7 +1812,7 @@ def _operation_texts(
         names = {entry[len(prefix):] for entry in only if entry.startswith(prefix)}
         if not names:
             return operation, {}
-    texts = sql_statements.parameters(query, names)
+    texts = sql_statements.parameters(target, names)
     if carries_body:
         body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
         if isinstance(body, list) or (parsed and isinstance(body, dict)):

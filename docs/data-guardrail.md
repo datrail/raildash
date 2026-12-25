@@ -194,7 +194,7 @@ can do. **Allow this** takes the argument off the list.
 
 The words of the statement are read, not the database's rules. A function or
 a procedure called by its bare name that writes (`SELECT setval(...)`) isn't
-caught, nor is SQL sent as a form or as the whole body. The dialect
+caught, nor is SQL sent as a form, as the whole body or in the URL's path. The dialect
 isn't known, so a text is read as MySQL quotes and comments and as the
 others do. Where the two differ, as on a `#` comment, a `--` one with no space
 after it or a backslash before a quote, a write's words inside the comment or the string count too

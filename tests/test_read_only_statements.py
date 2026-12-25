@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import pytest
 
@@ -220,7 +220,9 @@ def test_a_url_parameter_is_read(by_url):
     value = guardrail_with(read_only_statements=[entry])
     assert g.guardrail_problems(value) == []
     assert rows(value, url(READ, "&note=Update+me#delete from b"), by_url) == []
-    for sent in (url(WRITE), url(WRITE, method="HEAD"), url(READ, "&q=drop%20table%20b"), url(READ, "&%71=drop+table+b")):
+    for sent in (url(WRITE), url(WRITE, method="HEAD"), url(READ, "&q=drop%20table%20b"), url(READ, "&%71=drop+table+b"),
+                 url(READ, "#;drop table b"), url(READ, f"#&q={quote(WRITE)}"),  # servers read past a raw `#`
+                 call("GET", f"https://{HOST}/v1/query?x=1#&q={quote(WRITE)}", host=HOST)):
         [row] = rows(value, sent, by_url)
         assert (row["item"], row["detail"]["field"]) == (f"{entry} (writes)", "?q")
         assert "c-91" not in json.dumps(row) and "SET" not in json.dumps(row)

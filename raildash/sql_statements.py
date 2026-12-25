@@ -24,6 +24,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any
+from urllib.parse import parse_qsl
 
 # What a field's value is: a query that reads from something, a statement
 # that says nothing either way (`SELECT 1`, `SHOW TABLES`, `BEGIN`), or a
@@ -290,11 +291,14 @@ def fields(value: Any, only: Collection[str] | None = None) -> dict[str, list[st
     return found
 
 
-def parameters(query: Iterable[tuple[str, str]], only: Collection[str] | None = None) -> dict[str, list[str]]:
-    """The values of a URL's query by field name, `?q` for a parameter `q`:
-    a body field can be called `q` too. `only` is as for `fields`."""
+def parameters(target: Any, only: Collection[str] | None = None) -> dict[str, list[str]]:
+    """The values in the query of a request's target, as sent, by field
+    name: `?q` for a parameter `q`, since a body field can be called `q`
+    too. A `#` ends nothing: a client doesn't send one, and a server that
+    gets one can read what follows it. `only` is as for `fields`."""
     found: dict[str, list[str]] = {}
-    for name, value in query:
+    query = target.partition("?")[2] if isinstance(target, str) else ""
+    for name, value in parse_qsl(query):
         at = f"?{name}"
         if len(at) <= _MAX_FIELD if only is None else at in only:
             found.setdefault(at, []).append(value)

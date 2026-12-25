@@ -2294,7 +2294,7 @@ function describeSessionRow(detail) {
       `the guardrail allows ${fmtInt(detail.cap)}`;
   }
   if (detail.kind === "statement_write") {
-    // An API's body field, or an MCP tool's argument.
+    // An API's body field or URL parameter, or an MCP tool's argument.
     const asked = detail.tool ? detail.tool : `${detail.method} ${detail.template}`;
     const ran = detail.verb ? `ran ${detail.verb}` : "sent more SQL than RailDash reads";
     const field = detail.field || detail.argument;
