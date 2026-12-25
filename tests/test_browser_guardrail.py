@@ -1432,3 +1432,72 @@ def test_a_file_holding_new_served_fields_reads_in_words_and_allow_this_lists_th
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_a_statement_that_writes_reads_in_words_and_allow_this_clears_it(tmp_path):
+    """DR-322: SQL that changes data in a field where the agent's only read
+    is a row the panel says in words, never with the statement; Allow this
+    takes the field off the policy's list."""
+    from raildash import guardrail as g
+    from test_api_specs import spec
+    host = "orders.example"
+    entry = f"{host} POST /v1/query sql"
+    schema = {"type": "object", "properties": {"sql": {"type": "string"}}}
+    raw = spec({"/v1/query": {"post": {
+        "requestBody": {"content": {"application/json": {"schema": schema}}},
+        "responses": {"200": {"description": "ok"}}}}}, servers=[{"url": f"https://{host}"}])
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    asp_id = store.load_asp(json.dumps(asp(listeners=[DEMO_LISTENER])).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
+    rules["out_of_spec_calls"]["allowed_hosts"].append(host)
+    rules["out_of_spec_calls"][g.STATEMENT_MEMBER] = [entry]
+    store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    store.import_api_spec(host, raw)
+    store.close()
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        token = (tmp_path / "raildash.db.token").read_text().strip()
+        _heartbeat(url, token)
+        for sql in ("SELECT id FROM orders", "UPDATE orders SET total = 0 WHERE customer = 'c-91'"):
+            item = copy.deepcopy(capture()[0])
+            item["timestamp"], item["interaction_id"] = _now(), sql
+            body = json.dumps({"sql": sql})
+            item["request"] = {"method": "POST", "path": "/v1/query", "body": body, "headers": {
+                "host": host, "content-type": "application/json", "content-length": str(len(body))}}
+            _post(url, "/webhook/http-interactions", token,
+                  json.dumps({"session_id": "browser", "interactions": [item]}).encode())
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            card = page.locator("#guardrail-body .guardrail-card")
+            row = card.locator("tr", has=page.locator("code", has_text=f"{entry} (writes)"))
+            expect(row).to_contain_text(
+                "POST /v1/query ran UPDATE in sql, where this agent's SQL only read", timeout=TIMEOUT)
+            assert "c-91" not in card.inner_text()
+            card.locator(".guardrail-active-policy > summary").click()
+            expect(card.locator(".guardrail-active-policy")).to_contain_text(f"SQL that only reads{entry}")
+            row.get_by_role("button", name="Allow this").click()
+            expect(row).to_contain_text("allowed by g2", timeout=TIMEOUT)
+            expect(card.locator(".guardrail-active-policy")).not_to_contain_text("SQL that only reads")
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)

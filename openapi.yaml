@@ -373,6 +373,11 @@ paths:
         credential)`, with the `credentials` its spec requires, and
         `key_listable` as above for `credential_optional`). No row carries
         a session or account value, only keyed hashes.
+        DR-322 adds `statement_write` (item `<host> <METHOD> <path
+        template> <field> (writes)`, with its `entry` in
+        `read_only_statements`, `field`, `method`, `template`, `operation`
+        and the statement's `verb`, null for one too long to read). It
+        never carries the statement.
         DR-337 adds an `uploads` kind, `destination` (item `<host>
         <name>=<value> ...`, the path parameters of the host's spec
         operation that name where the upload goes, with its `entry`,

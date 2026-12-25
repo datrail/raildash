@@ -1,0 +1,249 @@
+"""DR-322: whether a SQL text a request carries reads or writes.
+
+An API that takes a query as text (`POST /v1/query {"sql": ...}`) looks the
+same from outside whether the statement reads or changes data. This reads
+the statement's own words, with string literals, quoted names and comments
+taken out first, so text a query searches for is never read as a verb.
+
+The dialect isn't known, and dialects disagree on what a quote or a comment
+is, so a text is read twice: as PostgreSQL, SQLite and SQL Server have it,
+and as MySQL has it. It writes when either reading writes, and where the
+two differ (a backslash before a quote, a `#`, a `$$`, a comment never
+closed) also when it writes with nothing taken out: such a text could hide
+from both what one server runs. It is a first pass, not a parser: a
+function that writes (`SELECT setval(...)`) reads as a read.
+
+Pure: no I/O, and nothing here keeps or returns the text. The agent writes
+the text, so every pattern matches to its end when what it opens is never
+closed: the time is linear in it.
+"""
+
+from __future__ import annotations
+
+import re
+
+# What a field's value is: a query that reads from something, a statement
+# that says nothing either way (`SELECT 1`, `SHOW TABLES`, `BEGIN`), or a
+# write or no SQL at all.
+QUERY, NEUTRAL, OTHER = "query", "neutral", "other"
+# The longest text read (under half a second), and what `write_verb` answers for a longer one.
+MAX_CHARS = 200_000
+TOO_LONG = "too long"
+
+# Verbs that write wherever they stand as a statement's own word: SQL Server
+# needs no `;` between statements, and a CTE or an IF puts them inside one.
+_VERBS = frozenset({
+    "insert", "update", "delete", "merge", "drop", "alter", "create", "truncate", "grant", "revoke",
+    "exec", "execute",
+})
+# What writes, or may, as a statement's first word only: elsewhere each can name a column or a function.
+_FIRST_VERBS = _VERBS | {
+    "replace", "upsert", "rename", "copy", "load", "call", "do", "comment", "refresh", "reassign", "import",
+    "prepare", "vacuum", "attach", "detach", "deny", "bulk", "reindex", "optimize", "install", "uninstall",
+    "backup", "restore", "dbcc", "kill", "shutdown", "lock", "flush", "disable",
+}
+_NEUTRAL_FIRST = frozenset({
+    "select", "show", "describe", "desc", "explain", "pragma", "values", "set", "use", "begin", "start",
+    "commit", "rollback", "end", "declare", "savepoint", "release", "reset", "if",
+})
+# `SET` that changes the server or an account, not the session.
+_SET_WRITES = frozenset({"global", "persist", "password"})
+# The `PRAGMA name(value)` forms that read; any other sets.
+_PRAGMA_READS = frozenset({
+    "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list",
+    "foreign_key_check", "integrity_check", "quick_check",
+})
+# What the statement EXPLAIN explains starts with; the words before it are options.
+_EXPLAINED = _VERBS | {"select", "with", "replace", "table", "values", "declare", "refresh"}
+# Words a select list holds between names, so three names in a row are prose.
+_LIST_WORDS = frozenset({
+    "select", "distinct", "all", "as", "case", "when", "then", "else", "end", "and", "or", "not", "null",
+    "is", "in", "like", "ilike", "between", "exists", "interval", "over", "partition", "by", "order", "asc",
+    "desc", "rows", "range", "filter", "where", "within", "group", "at", "time", "zone", "date", "timestamp",
+    "true", "false", "collate", "percent", "ties", "with", "from", "separator",
+    "nulls", "first", "last", "ignore", "respect", "regexp", "rlike", "similar", "to", "div", "mod", "using",
+    "double", "precision", "unsigned", "signed", "varying", "distinctrow",
+})
+
+# SQL Server's and SQLite's `[name]`; after a name it is PostgreSQL's subscript.
+_QUOTED = r"""(?:(?<![\w\])])|(?<=\b(?i:as))|(?<=\b(?i:into|from|join))|(?<=\b(?i:table|merge))
+      |(?<=\b(?i:delete|update|insert|select)))\[(?:[^\]\n]|\]\])*\]? | '(?:[^'{b}]|''{e})*(?P<single>'?) | "(?:[^"{b}]|""{e})*(?P<double>"?) | `[^`]*`?"""
+_STANDARD = re.compile(
+    r"""(?P<gap>--[^\r\n]*) | (?P<block>/\*)
+      | (?<![\w$])(?P<tag>\$(?:[A-Za-z_]\w*)?\$).*?(?:(?P=tag)|\Z)
+      | """ + _QUOTED.format(b="", e=""), re.X | re.S)
+_MYSQL = re.compile(
+    r"""(?P<gap>/\*M?!\d* | --(?=\s|\Z)[^\n]* | \#[^\n]* | /\*.*?(?:\*/|\Z))
+      | """ + _QUOTED.format(b=r"\\", e=r"|\\.|\\\Z"), re.X | re.S)
+_BLOCK = re.compile(r"/\*|\*/")
+_TOKEN = re.compile(r"[^\W\d]\w*|\d+|[^\w\s]")
+# What stands for something quoted: a name or a value.
+_Q = "quoted_"
+
+_Tokens = list[str]
+
+
+def _standard(text: str) -> str | None:
+    """`text` with what is quoted as `_Q` and comments, which nest, as
+    spaces; None when a string or a comment is never closed."""
+    out, at = [], 0
+    while found := _STANDARD.search(text, at):
+        out.append(text[at:found.start()])
+        at = found.end()
+        if found["block"]:
+            depth = 1
+            while depth and (mark := _BLOCK.search(text, at)):
+                depth += 1 if mark[0] == "/*" else -1
+                at = mark.end()
+            if depth:
+                return None
+        elif found["single"] == "" or found["double"] == "":
+            return None
+        out.append(" " if found["gap"] or found["block"] else f" {_Q} ")
+    return "".join([*out, text[at:]])
+
+
+def _split(bare: str) -> list[_Tokens]:
+    """The statements of a text, as case-folded words and marks."""
+    statements: list[_Tokens] = [[]]
+    for token in _TOKEN.findall(bare):
+        if token == ";":
+            statements.append([])
+        else:
+            statements[-1].append(token.casefold())
+    return [found for found in statements if any(_word(token) for token in found)]
+
+
+def _readings(text: str) -> list[list[_Tokens]]:
+    """The statements of each reading of `text` that can be read."""
+    standard = _standard(text)
+    mysql = _split(_MYSQL.sub(lambda found: " " if found["gap"] else f" {_Q} ", text))
+    return [mysql] if standard is None else [_split(standard), mysql]
+
+
+def _word(token: str) -> bool:
+    return token[0].isalpha() or token[0] == "_"
+
+
+def _executed(tokens: _Tokens) -> _Tokens:
+    """The part of a statement that runs, from its first word: all of it,
+    what EXPLAIN ANALYZE explains, and none of a plain EXPLAIN."""
+    start = next(at for at, token in enumerate(tokens) if _word(token))
+    if tokens[start] != "explain":
+        return tokens[start:]
+    for at in range(start + 1, len(tokens)):
+        if tokens[at] in _EXPLAINED:
+            options = tokens[start:at]
+            return tokens[at:] if "analyze" in options or "analyse" in options else []
+    return []
+
+
+def _verb(tokens: _Tokens) -> str | None:
+    """The verb of a statement that changes data, or that may."""
+    tokens = _executed(tokens)
+    if not tokens:
+        return None
+    first, second = tokens[0], tokens[1] if len(tokens) > 1 else ""
+    if first in _FIRST_VERBS:
+        return first.upper()
+    if first == "set" and second in _SET_WRITES:
+        return "SET"
+    if first == "pragma":
+        reads = "=" not in tokens and ("(" not in tokens or not _PRAGMA_READS.isdisjoint(tokens))
+        return None if reads else "PRAGMA"
+    for at, token in enumerate(tokens):
+        if token not in _VERBS and token not in ("into", "replace"):
+            continue
+        before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
+        if before in (".", "@", ":"):
+            continue  # a column or a parameter
+        if token in ("exec", "execute") and after in ("(", "@"):
+            return token.upper()
+        if not after or not _word(after):
+            continue  # a function, a column, or MySQL's `INTO @variable`
+        if token == "into":
+            return "SELECT INTO"
+        if token == "replace":
+            if after == "into":
+                return "REPLACE"
+            continue
+        alias = before == "as" and tokens[at - 2:at - 1] != ["@"]
+        if alias or (at == 1 and first == "show") or (after == "from" and token != "delete"):
+            continue  # an alias, SHOW CREATE TABLE, a column so named
+        if token == "update" and (before == "for" or tokens[max(0, at - 2):at] == ["no", "key"]):
+            continue  # SELECT ... FOR UPDATE only locks
+        if token == "merge" and after in ("join", "union"):
+            continue  # SQL Server's join hints
+        return token.upper()
+    return None
+
+
+def _prose(tokens: _Tokens) -> bool:
+    """Whether what stands before the first FROM has three names in a row
+    outside parentheses, as a sentence does and a select list doesn't."""
+    run = depth = 0
+    for token, after in zip(tokens[1:], tokens[2:]):
+        if token == "from":
+            return False
+        depth += (token == "(") - (token == ")")
+        name = _word(token) and token not in _LIST_WORDS and token != _Q and depth <= 0 and not (
+            token == "top" and (after == "(" or after.isdigit()))
+        run = run + 1 if name else 0
+        if run == 3:
+            return True
+    return False
+
+
+def _statement(tokens: _Tokens) -> str:
+    if _verb(tokens) is not None:
+        return OTHER
+    tokens = _executed(tokens)
+    if tokens and tokens[0] in ("set", "declare", "begin", "if") and "select" in tokens:
+        tokens = tokens[tokens.index("select"):]  # SQL Server needs no `;` after these
+    first = tokens[0] if tokens else "explain"
+    if first == "with":
+        # WITH [RECURSIVE] name [(columns)] AS [[NOT] MATERIALIZED] (
+        body = any(token == "as" and after in ("(", "not", "materialized")
+                   for token, after in zip(tokens, tokens[1:]))
+        return QUERY if body and "select" in tokens and "from" in tokens else OTHER
+    if first == "select" and "from" in tokens:
+        return OTHER if _prose(tokens) else QUERY
+    if first == "select" and "(" not in tokens and any(
+            _word(token) and token not in _LIST_WORDS and token != _Q and not token.startswith("current")
+            and before not in ("@", ".", "as") for before, token in zip(tokens, tokens[1:])):
+        return OTHER  # "Select one for me": no query without a FROM names a bare word
+    return NEUTRAL if first in _NEUTRAL_FIRST else OTHER
+
+
+def write_verb(text: object) -> str | None:
+    """The verb of the first statement of the SQL `text` that changes data,
+    or that may (`DELETE`, `SELECT INTO`), `TOO_LONG` for a text past
+    `MAX_CHARS`, or None. Text that isn't SQL can hold such words too
+    ("Update me"), so ask only of a field known to carry SQL (`kind`)."""
+    if not isinstance(text, str):
+        return None
+    if len(text) > MAX_CHARS:
+        return TOO_LONG
+    readings = _readings(text)
+    if len(readings) == 1 or readings[0] != readings[1]:
+        readings.append(_split(text))
+    return next((verb for statements in readings for tokens in statements
+                 if (verb := _verb(tokens)) is not None), None)
+
+
+def kind(text: object) -> str:
+    """`QUERY` for SQL that surely reads from something and writes nothing,
+    `NEUTRAL` for SQL that does neither, or an empty text, and `OTHER` for
+    anything else: a write, prose ("Select a gift for Ann"), or a text too
+    long to read."""
+    if not isinstance(text, str) or len(text) > MAX_CHARS:
+        return OTHER
+    if write_verb(text) is not None:
+        return OTHER
+    # The reading of the other dialect family can be nonsense (PostgreSQL's
+    # `data #>> '{a}'` opens a comment in MySQL): one that reads is enough.
+    kinds = [{_statement(tokens) for tokens in statements} for statements in _readings(text)]
+    sound = [found for found in kinds if OTHER not in found]
+    if not sound:
+        return OTHER
+    return QUERY if any(QUERY in found for found in sound) else NEUTRAL

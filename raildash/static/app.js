@@ -1560,6 +1560,9 @@ function renderGuardrailPolicy(rules, openshell = false) {
   if (accounts.length) add("Account parameters (one account per session)", accounts.join("; "));
   const optional = rules.out_of_spec_calls.credential_optional || [];
   if (optional.length) add("Allowed without their credential", optional.join("; "));
+  // DR-322 (v11): where the agent's SQL only reads.
+  const statements = rules.out_of_spec_calls.read_only_statements || [];
+  if (statements.length) add("SQL that only reads", statements.join("; "));
   // DR-205: what each MCP tool may do with data (a version with data_actions, v2 on).
   const actions = rules.data_actions;
   if (actions) {
@@ -2264,7 +2267,8 @@ function describeModelRate(detail) {
 }
 
 // DR-329: the session-binding rows, in words. They never show a value.
-const SESSION_ROW_KINDS = ["second_account", "session_rate", "missing_credential"];
+// DR-322's row, a statement that writes, is shown with them.
+const SESSION_ROW_KINDS = ["second_account", "session_rate", "missing_credential", "statement_write"];
 
 function describeSessionRow(detail) {
   if (detail.kind === "second_account") {
@@ -2274,6 +2278,10 @@ function describeSessionRow(detail) {
     const host = detail.host ? ` to ${detail.host}` : "";
     return `at least ${fmtInt(detail.count)} calls in a minute from one session${host}; ` +
       `the guardrail allows ${fmtInt(detail.cap)}`;
+  }
+  if (detail.kind === "statement_write") {
+    const ran = detail.verb ? `ran ${detail.verb}` : "sent a statement too long to read";
+    return `${detail.method} ${detail.template} ${ran} in ${detail.field}, where this agent's SQL only read`;
   }
   const credentials = Array.isArray(detail.credentials) && detail.credentials.length
     ? detail.credentials.join(" or ") : "its credential";

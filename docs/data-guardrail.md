@@ -162,6 +162,32 @@ lock is a would-be row, so one **Allow this** keeps what it already does,
 and only a flag it never set is flagged after. It goes by the name alone:
 a flag named otherwise (`tier`, `plan`) isn't caught.
 
+## SQL that only reads
+
+An operation that takes a query as text (`POST /v1/query` with a `sql`
+field) looks the same whether the statement reads or changes data. A
+guardrail with `out_of_spec_calls.read_only_statements` (contract v11) lists
+the JSON body fields in which the agent's SQL only reads, as `<host>
+<METHOD> <path template> <field>`. A statement there that changes data, or
+may, is a row: INSERT, UPDATE, DELETE, MERGE, `SELECT ... INTO`, DDL, CALL
+and the like, and one over 200,000 characters, which isn't read. The panel
+says "POST /v1/query ran UPDATE in sql, where this agent's SQL only read".
+The row never holds the statement. **Allow this** takes the field off the
+list.
+
+The proposal lists each field, on a host with an imported API spec, that
+carried a query in the window before the lock and nothing but SQL that only
+reads. A field the agent hadn't queried through, or had already written
+through, isn't listed; add one with **Edit**.
+
+The words of the statement are read, not the database's rules. A function or
+a procedure called by its bare name that writes (`SELECT setval(...)`) isn't
+caught, nor is SQL in a nested field, the URL or a tool call. The dialect
+isn't known, so a text is read as MySQL quotes and comments and as the
+others do. Where the two differ, as on a `#` comment, a `--` one with no space
+after it or a backslash before a quote, a write's words inside the comment or the string count too
+(`# update the totals`), which can raise a false row. A guardrail adopted before this has no list and isn't checked.
+
 ## Model calls a minute
 
 Out-of-spec calls also caps how many model calls
@@ -575,7 +601,7 @@ v3 `egress_containment`, v4 the body-kind members of `uploads`, v5
 `out_of_spec_calls.model_calls_per_minute`, v7 its `account_parameters`,
 `session_calls_per_minute` and `credential_optional`, v8
 `uploads.allowed_destinations`, v9 `saved_files.allowed_fields`, v10
-`out_of_spec_calls.privilege_fields`), and its
+`out_of_spec_calls.privilege_fields`, v11 its `read_only_statements`), and its
 pure evaluator
 is `raildash.guardrail`. Its storage and the two ingest hooks that call it
 are `raildash.guardrail_store`, served by the [routes](#routes) above. The dashboard's Data Guardrail panel, beside the alignment
