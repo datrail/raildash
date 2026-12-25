@@ -290,6 +290,17 @@ def fields(value: Any, only: Collection[str] | None = None) -> dict[str, list[st
     return found
 
 
+def parameters(query: Iterable[tuple[str, str]], only: Collection[str] | None = None) -> dict[str, list[str]]:
+    """The values of a URL's query by field name, `?q` for a parameter `q`:
+    a body field can be called `q` too. `only` is as for `fields`."""
+    found: dict[str, list[str]] = {}
+    for name, value in query:
+        at = f"?{name}"
+        if len(at) <= _MAX_FIELD if only is None else at in only:
+            found.setdefault(at, []).append(value)
+    return found
+
+
 def _cost(text: str) -> int:
     """What reading a text takes of `REQUEST_CHARS`: nothing past
     `MAX_CHARS`, since it isn't read."""
