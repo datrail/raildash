@@ -29,7 +29,7 @@ LISTING = {"jsonrpc": "2.0", "id": 1, "result": {"tools": [
 
 def judged(text, *, cls="observed", tool=TOOL, argument="sql", **more):
     return {"tool": tool, "class": cls, "classified": ["read"], "undeclared": [], "unreadable": False, "bytes": 1,
-            "content_kinds": [], "endpoint": ENDPOINT, "not_offered": False, "texts": {name: [value] for name, value in {argument: text, **more}.items()}}
+            "content_kinds": [], "endpoint": ENDPOINT, "not_offered": False, "arguments": {argument: text, **more}}
 
 
 def allowing(*entries):
@@ -64,7 +64,7 @@ def test_only_the_listed_tool_and_argument_are_read():
     assert evaluate(allowing(ENTRY), [judged(READ, note="Update me when it ships")]) == {}
     other = f"mcp@{ENDPOINT}__run"
     assert ITEM not in evaluate(allowing(ENTRY), [judged(WRITE, tool=other)])
-    assert evaluate(allowing(ENTRY), [{**judged(READ), "texts": {}}]) == {}
+    assert evaluate(allowing(ENTRY), [{**judged(READ), "arguments": {}}]) == {}
 
 
 def test_a_statement_too_long_to_read_is_a_row():
@@ -149,6 +149,22 @@ def test_a_nested_argument_from_learning_to_a_row(store):  # noqa: F811
     assert rows(store, ref)[item]["detail"]["verb"] == "UPDATE"
 
 
+def test_several_calls_in_one_request_read_the_same_before_and_after(store):  # noqa: F811
+    """The proposal lists nothing the same request would then be a row for."""
+    message = [{"jsonrpc": "2.0", "id": n, "method": "tools/call",
+                "params": {"name": "query", "arguments": {"batch": [READ] * 4_000}}} for n in (1, 2)]
+    live(store)
+    send(store, mcp(message))
+    alignment, ref = baseline(store)
+    contract = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]
+    assert "read_only_statements" not in contract["rules"]["data_actions"]
+    halves = {}
+    g.add_argument_kinds(halves, [judged([READ] * 3_000, argument="batch")] * 2)
+    entry = {"tool": TOOL, "argument": "batch[]"}
+    assert g.read_only_arguments(halves) == {"read_only_statements": [entry]}
+    assert evaluate(allowing(entry), [judged([READ] * 3_000, argument="batch")] * 2) == {}
+
+
 def test_allow_this_keeps_the_other_arguments():
     other = {"tool": TOOL, "argument": "filter"}
     rules = {"data_actions": allowing(other, ENTRY)}
@@ -167,7 +183,8 @@ def test_a_call_the_model_asks_for_is_read_too():
         "name": "mcp__orders__query", "arguments": json.dumps({"sql": WRITE, "limit": 5, "more": {"sql": READ}})}}]}}]}
     request = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "tools": []}
     [found] = tc.extract_tool_calls(mcp(request, reply))["calls"]
-    assert (found["class"], found["tool"], found["texts"]) == (tc.REQUESTED, "mcp__orders__query", {"sql": [WRITE], "more.sql": [READ]})
+    assert (found["class"], found["tool"], sql.fields(found["arguments"])) == (
+        tc.REQUESTED, "mcp__orders__query", {"sql": [WRITE], "more.sql": [READ]})
 
 
 @pytest.mark.parametrize("kept_as_text", [False, True])  # RailMon keeps JSON its own parser refuses as text

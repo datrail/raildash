@@ -35,7 +35,6 @@ from typing import Any, Callable, Iterator, Mapping
 from urllib.parse import urlsplit
 
 from . import guardrail as g
-from . import sql_statements
 from . import tool_schemas as ts
 from .ingest import MEDIA_TYPE_KINDS, _header, _split_host_path, legacy_exchange
 from .json_safety import JSONStructureTooComplex, check_json_structure, loads
@@ -174,8 +173,8 @@ def extract_tool_calls(
 
     A call is `{class, tool, endpoint, arguments_bytes, undeclared,
     content_kinds, destination, streamed, schema_known, schema_fallback,
-    texts}`; `texts` is the strings in its arguments, by field, to be
-    judged; no row holds them.
+    arguments}`; `arguments` is what the call sent, to be judged; no row
+    holds it.
     The schema a call is checked against (§4.3):
 
     - requested: the tool list in the same request; when the request body
@@ -219,7 +218,7 @@ def extract_tool_calls(
             "streamed": streamed,
             "schema_known": schema_known,
             "schema_fallback": schema_fallback,
-            "texts": sql_statements.fields(arguments) if isinstance(arguments, dict) else {},
+            "arguments": arguments if isinstance(arguments, dict) else {},
         })
 
     messages = body if isinstance(body, list) else [body]

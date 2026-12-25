@@ -175,6 +175,9 @@ def test_the_strings_of_a_body_by_field():
     assert sql.fields({"": {"sql": "a"}}) == {".sql": ["a"]}
     assert sql.fields("a") == sql.fields(None) == {}
     assert sql.fields({"a" * 256: "x", "b" * 257: "y", "c" * 255: {"d": "z"}}) == {"a" * 256: ["x"]}
+    assert sql.fields({"b" * 257: "y", "a": "x", "q": [{"sql": "z"}]}, {"b" * 257, "q[].sql"}) == {
+        "b" * 257: ["y"], "q[].sql": ["z"]}
+    assert sql.fields({"a": "x"}, set()) == {}
 
 
 @pytest.mark.parametrize("name, nest", [
@@ -197,8 +200,25 @@ def test_a_nested_field_is_read(orders, name, nest):
 
 
 def test_a_long_document_does_not_keep_a_query_off_the_list(orders):
-    pages = {"pages": [{"text": "SELECT 1" + " " * (sql.MAX_CHARS - 100)}] * 3}
-    assert g._seeded_statements([query(READ, **pages)], {HOST: orders}) == {"read_only_statements": [ENTRY]}
+    nested = {"query": {"sql": READ}}
+    entry = f"{HOST} POST /v1/query query.sql"
+    pages = [{"text": "SELECT 1" + " " * (sql.MAX_CHARS - 100)}] * 3
+    for more in ({"pages": pages}, {"tags": [""] * 7_000}):
+        request = call("POST", "/v1/query", {**more, **nested}, host=HOST)
+        assert g._seeded_statements([request], {HOST: orders}) == {"read_only_statements": [entry]}
+
+
+def test_ids_used_as_keys_do_not_crowd_out_a_field(orders):
+    ids = query(READ, queries={f"id-{n}": {"sql": READ} for n in range(1_100)})
+    listed = g._seeded_statements([ids], {HOST: orders})["read_only_statements"]
+    assert ENTRY in listed and len(listed) == 1_024 and listed == sorted(listed)
+
+
+def test_a_field_listed_by_hand_is_read_however_long_its_name(orders):
+    name = "n" * 300
+    value = guardrail_with(read_only_statements=[f"{HOST} POST /v1/query {name}"])
+    assert g.guardrail_problems(value) == []
+    assert len(rows(value, query(WRITE, name), orders)) == 1
 
 
 def test_what_one_request_may_cost_is_bounded(orders):

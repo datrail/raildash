@@ -173,7 +173,8 @@ the JSON body fields in which the agent's SQL only reads, as `<host>
 name. A statement there that changes data, or
 may, is a row: INSERT, UPDATE, DELETE, MERGE, `SELECT ... INTO`, DDL, CALL
 and the like, and one over 200,000 characters, which isn't read. Neither is
-what one request holds past 400,000. The panel
+what the listed fields of one request hold past 400,000, a short text
+counting as 64. The panel
 says "POST /v1/query ran UPDATE in sql, where this agent's SQL only read".
 The row never holds the statement. **Allow this** takes the field off the
 list.

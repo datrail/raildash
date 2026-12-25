@@ -21,7 +21,7 @@ closed: the time is linear in it.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any
 
 # What a field's value is: a query that reads from something, a statement
@@ -35,8 +35,10 @@ TOO_LONG = "too long"
 # counting as `_TEXT_CHARS`: past it they count as too long.
 REQUEST_CHARS = 2 * MAX_CHARS
 _TEXT_CHARS = 64
-# The longest name of a nested field, as the contract holds one.
+# The longest name of a field a proposal lists, as v12 holds one, and how
+# many fields it tells apart.
 _MAX_FIELD = 256
+_MAX_SEEN = 50_000
 
 # Verbs that write wherever they stand as a statement's own word: SQL Server
 # needs no `;` between statements, and a CTE or an IF puts them inside one.
@@ -257,36 +259,44 @@ def kind(text: object) -> str:
     return QUERY if any(QUERY in found for found in sound) else NEUTRAL
 
 
-def fields(value: Any) -> dict[str, list[str]]:
+def fields(value: Any, only: Collection[str] | None = None) -> dict[str, list[str]]:
     """The strings in a JSON object or array, by the name of their field:
     `sql`, `query.sql` in an object, `batch[].sql` in an array, whose items
     share one name. Two fields can share a name too (`{"a.b": ...}` and
-    `{"a": {"b": ...}}`), so a name has every string found under it."""
+    `{"a": {"b": ...}}`), so a name has every string found under it. `only`
+    is the names wanted; without it, all a contract can hold."""
+    longest = _MAX_FIELD if only is None else max(map(len, only), default=0)
     found: dict[str, list[str]] = {}
     stack: list[tuple[str, Any]] = [("", value)]
     while stack:
         name, node = stack.pop()
         if isinstance(node, dict):
             lead = f"{name}." if node is not value else ""
-            children = ((lead + key, child) for key, child in node.items() if len(lead) + len(key) <= _MAX_FIELD)
-        elif isinstance(node, list) and len(name) + 2 <= _MAX_FIELD:
+            children = ((lead + key, child) for key, child in node.items() if len(lead) + len(key) <= longest)
+        elif isinstance(node, list) and len(name) + 2 <= longest:
             children = ((f"{name}[]", child) for child in node)
         else:
             continue
         for at, child in children:
             if isinstance(child, str):
-                found.setdefault(at, []).append(child)
+                if only is None or at in only:
+                    found.setdefault(at, []).append(child)
             elif isinstance(child, (dict, list)):
                 stack.append((at, child))
     return found
 
 
+def _cost(text: str) -> int:
+    """What reading a text takes of `REQUEST_CHARS`: nothing past
+    `MAX_CHARS`, since it isn't read."""
+    return max(len(text), _TEXT_CHARS) if len(text) <= MAX_CHARS else 0
+
+
 def _affordable(texts: Iterable[str], budget: list[int]) -> Iterator[str | None]:
-    """Each text, or None once `budget`, the characters still read of this
-    request, is spent. A text past `MAX_CHARS` isn't read, so it is free."""
+    """Each text, or None once `budget`, what is left of the request's
+    `REQUEST_CHARS`, is spent."""
     for text in texts:
-        if len(text) <= MAX_CHARS:
-            budget[0] -= max(len(text), _TEXT_CHARS)
+        budget[0] -= _cost(text)
         yield text if budget[0] >= 0 else None
 
 
@@ -299,12 +309,18 @@ def first_write(texts: Iterable[str], budget: list[int]) -> str | None:
     return None
 
 
-def add_kinds(seen: dict[str, set[str]], texts: Mapping[str, list[str]]) -> None:
+# A field by what carries it (an operation, a tool) and its name.
+Field = tuple[str, str]
+
+
+def add_kinds(seen: dict[Field, set[str]], texts: Mapping[Field, list[str]]) -> None:
     """Add to each field's kinds in `seen` those of one request's `texts`,
     up to `OTHER`, after which nothing can change what the field is. The
-    shortest fields first, so a long document can't use up the query's share."""
+    cheapest fields first, so a long document can't use up the query's share."""
     budget = [REQUEST_CHARS]
-    for field in sorted(texts, key=lambda name: sum(map(len, texts[name]))):
+    for field in sorted(texts, key=lambda field: sum(map(_cost, texts[field]))):
+        if field not in seen and len(seen) >= _MAX_SEEN:
+            continue
         known = seen.setdefault(field, set())
         if OTHER in known:
             continue
@@ -314,6 +330,9 @@ def add_kinds(seen: dict[str, set[str]], texts: Mapping[str, list[str]]) -> None
                 break
 
 
-def read_only(seen: Mapping[str, set[str]]) -> list[str]:
-    """The fields that carried a query and nothing but SQL that only reads."""
-    return sorted(field for field, known in seen.items() if QUERY in known and OTHER not in known)
+def read_only(seen: Mapping[Field, set[str]]) -> list[Field]:
+    """The fields that carried a query and nothing but SQL that only reads,
+    the least nested first: ids used as keys (`queries.<id>.sql`) make a
+    field each, and must not crowd out the others when the list is cut."""
+    found = [field for field, known in seen.items() if QUERY in known and OTHER not in known]
+    return sorted(found, key=lambda field: (field[1].count(".") + field[1].count("[]"), field))
