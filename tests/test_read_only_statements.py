@@ -204,7 +204,7 @@ def test_a_long_document_does_not_keep_a_query_off_the_list(orders):
     entry = f"{HOST} POST /v1/query query.sql"
     pages = [{"text": "SELECT 1" + " " * (sql.MAX_CHARS - 100)}] * 3
     for more in ({"pages": pages}, {"tags": [""] * 7_000}):
-        request = call("POST", "/v1/query", {**more, **nested}, host=HOST)
+        request = call("POST", "/v1/query", {**nested, **more}, host=HOST)
         assert g._seeded_statements([request], {HOST: orders}) == {"read_only_statements": [entry]}
 
 
@@ -212,6 +212,24 @@ def test_ids_used_as_keys_do_not_crowd_out_a_field(orders):
     ids = query(READ, queries={f"id-{n}": {"sql": READ} for n in range(1_100)})
     listed = g._seeded_statements([ids], {HOST: orders})["read_only_statements"]
     assert ENTRY in listed and len(listed) == 1_024 and listed == sorted(listed)
+    for ids, name, nest in (
+        ({"queries": {f"id-{n}": READ for n in range(1_100)}}, "query.sql", {"query": {"sql": READ}}),
+        ({"a": {f"id-{n}": {"sql": READ} for n in range(1_100)}}, "batch[].sql", {"batch": [{"sql": READ}]}),
+    ):
+        request = call("POST", "/v1/query", {**ids, **nest}, host=HOST)
+        listed = g._seeded_statements([request], {HOST: orders})["read_only_statements"]
+        assert f"{HOST} POST /v1/query {name}" in listed and len(listed) == 1_024
+
+
+@pytest.mark.parametrize("value", ["1", "c-91 x", ""])
+def test_many_short_fields_do_not_keep_a_query_off_the_list(orders, value):
+    ids = query(READ + " " * 3_000, params={f"id-{n}": value for n in range(20_000)})
+    assert g._seeded_statements([ids], {HOST: orders}) == {"read_only_statements": [ENTRY]}
+
+
+def test_a_query_first_sent_after_many_ids_is_listed(orders):
+    window = [query("", params={f"{n}-{m}": "x" for m in range(5_000)}) for n in range(11)]
+    assert g._seeded_statements([*window, query(READ)], {HOST: orders}) == {"read_only_statements": [ENTRY]}
 
 
 def test_a_field_listed_by_hand_is_read_however_long_its_name(orders):

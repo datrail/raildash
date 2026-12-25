@@ -21,6 +21,7 @@ closed: the time is linear in it.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any
 
@@ -63,6 +64,9 @@ _PRAGMA_READS = frozenset({
     "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list",
     "foreign_key_check", "integrity_check", "quick_check",
 })
+# What a text that `kind` reads as a query or as neutral starts with, blanks and
+# `(` aside: a word of those two, a comment, or nothing.
+_MAYBE_SQL = re.compile(rf"[\s(;\ufeff]*(?:[-/#]|(?:with|{'|'.join(sorted(_NEUTRAL_FIRST))})\b|\Z)", re.I)
 # What the statement EXPLAIN explains starts with; the words before it are options.
 _EXPLAINED = _VERBS | {"select", "with", "replace", "table", "values", "declare", "refresh"}
 # Words a select list holds between names, so three names in a row are prose.
@@ -287,9 +291,9 @@ def fields(value: Any, only: Collection[str] | None = None) -> dict[str, list[st
 
 
 def _cost(text: str) -> int:
-    """What reading a text takes of `REQUEST_CHARS`: nothing past
-    `MAX_CHARS`, since it isn't read."""
-    return max(len(text), _TEXT_CHARS) if len(text) <= MAX_CHARS else 0
+    """What reading a text takes of `REQUEST_CHARS`: nothing when it is
+    blank, or past `MAX_CHARS`, since neither is read."""
+    return max(len(text), _TEXT_CHARS) if len(text) <= MAX_CHARS and not text.isspace() and text else 0
 
 
 def _affordable(texts: Iterable[str], budget: list[int]) -> Iterator[str | None]:
@@ -313,26 +317,41 @@ def first_write(texts: Iterable[str], budget: list[int]) -> str | None:
 Field = tuple[str, str]
 
 
+def _depth(field: Field) -> int:
+    return field[1].count(".") + field[1].count("[]")
+
+
 def add_kinds(seen: dict[Field, set[str]], texts: Mapping[Field, list[str]]) -> None:
     """Add to each field's kinds in `seen` those of one request's `texts`,
-    up to `OTHER`, after which nothing can change what the field is. The
-    cheapest fields first, so a long document can't use up the query's share."""
-    budget = [REQUEST_CHARS]
-    for field in sorted(texts, key=lambda field: sum(map(_cost, texts[field]))):
-        if field not in seen and len(seen) >= _MAX_SEEN:
+    up to `OTHER`, after which nothing can change what the field is. A
+    field that holds anything but SQL is told by its first word and costs
+    nothing; of the rest the least nested are read first, then the cheapest."""
+    left = []
+    for field, found in texts.items():
+        # Ids used as keys make a field each: only so many are told apart.
+        if field not in seen and len(seen) >= _MAX_SEEN and _depth(field):
             continue
         known = seen.setdefault(field, set())
         if OTHER in known:
             continue
+        if all(map(_MAYBE_SQL.match, found)):
+            left.append(field)
+        else:
+            known.add(OTHER)
+    budget = [REQUEST_CHARS]
+    for field in sorted(left, key=lambda field: (_depth(field), sum(map(_cost, texts[field])))):
         for text in _affordable(texts[field], budget):
-            known.add(OTHER if text is None else kind(text))
-            if OTHER in known:
+            seen[field].add(OTHER if text is None else kind(text))
+            if OTHER in seen[field]:
                 break
 
 
 def read_only(seen: Mapping[Field, set[str]]) -> list[Field]:
-    """The fields that carried a query and nothing but SQL that only reads,
-    the least nested first: ids used as keys (`queries.<id>.sql`) make a
-    field each, and must not crowd out the others when the list is cut."""
+    """The fields that carried a query and nothing but SQL that only reads.
+    The least nested first, then those with the fewest beside them under one
+    top-level field: ids used as keys (`queries.<id>.sql`) make a field each,
+    and must not crowd out the others when the list is cut."""
     found = [field for field, known in seen.items() if QUERY in known and OTHER not in known]
-    return sorted(found, key=lambda field: (field[1].count(".") + field[1].count("[]"), field))
+    tops = {field: (field[0], re.split(r"\.|\[\]", field[1], maxsplit=1)[0]) for field in found}
+    beside = Counter(tops.values())
+    return sorted(found, key=lambda field: (_depth(field), beside[tops[field]] if _depth(field) else 0, field))
