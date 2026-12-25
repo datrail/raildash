@@ -14,6 +14,7 @@ from raildash import guardrail as g
 from raildash import sql_statements as sql
 from test_api_specs import call, portal_guardrail, spec
 from test_guardrail import store  # noqa: F401
+from test_guardrail_body_kinds import rest
 from test_guardrail_narrow_uploads import now  # noqa: F401
 
 HOST = "orders.example"
@@ -243,6 +244,46 @@ def test_a_url_parameter_and_a_body_field_of_one_name_are_two(orders):
     # A body RailDash can't read doesn't keep the URL from being read.
     unread = call("POST", f"/v1/query?{urlencode({'sql': WRITE})}", "not json", host=HOST)
     assert [row["detail"]["field"] for row in rows(value, unread, orders)] == ["?sql"]
+
+
+def test_a_body_that_is_the_statement_is_read(orders):
+    entry = f"{HOST} POST /v1/query (body)"
+
+    def sent(text, content_type="text/plain"):
+        return rest(HOST, text, content_type=content_type)
+    assert g._seeded_statements([sent(READ), sent("SHOW TABLES")], {HOST: orders}) == {"read_only_statements": [entry]}
+    for other in (WRITE, "id,total\n1,20\n", "Select a gift for Ann"):
+        assert g._seeded_statements([sent(READ), sent(other)], {HOST: orders}) == {}
+    value = guardrail_with(read_only_statements=[entry])
+    assert g.guardrail_problems(value) == []
+    assert rows(value, sent(READ), orders) == []
+    # What the body says it is changes nothing: the server needn't look.
+    for request in (sent(WRITE), sent(WRITE, "application/x-www-form-urlencoded"), sent(WRITE, "application/json"),
+                    sent(json.dumps(WRITE)), sent(f"/* a=b&c */ {WRITE}"), sent({"raw": WRITE})):
+        [row] = rows(value, request, orders)
+        assert (row["item"], row["detail"]["field"], row["detail"]["verb"]) == (f"{entry} (writes)", "(body)", "UPDATE")
+        assert "c-91" not in json.dumps(row)
+    rules = g.with_item_allowed(value["rules"], row)
+    assert "read_only_statements" not in rules["out_of_spec_calls"]
+
+
+def test_a_form_field_is_read(orders):
+    def sent(text, more=""):
+        return rest(HOST, urlencode({"db": "shop", "sql": text}) + more,
+                    content_type="application/x-www-form-urlencoded")
+    assert g._seeded_statements([sent(READ)], {HOST: orders}) == {"read_only_statements": [ENTRY]}
+    value = guardrail_with(read_only_statements=[ENTRY])
+    assert rows(value, sent(READ), orders) == []
+    for request in (sent(WRITE), sent(READ, f"&sql={quote(WRITE)}"), sent(READ, f"&%73ql={quote(WRITE)}")):
+        [row] = rows(value, request, orders)
+        assert (row["item"], row["detail"]["field"]) == (f"{ENTRY} (writes)", "sql")
+
+
+def test_a_long_upload_costs_the_proposal_nothing(orders):
+    upload = rest(HOST, "a=1&" * 500_000, content_type="text/plain")
+    began = time.monotonic()
+    assert g._seeded_statements([upload] * 3 + [query(READ)], {HOST: orders}) == {"read_only_statements": [ENTRY]}
+    assert time.monotonic() - began < 10
 
 
 def test_a_long_document_does_not_keep_a_query_off_the_list(orders):

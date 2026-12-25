@@ -30,6 +30,8 @@ from urllib.parse import parse_qsl
 # that says nothing either way (`SELECT 1`, `SHOW TABLES`, `BEGIN`), or a
 # write or no SQL at all.
 QUERY, NEUTRAL, OTHER = "query", "neutral", "other"
+# The name of a request's whole body, where the body is the statement.
+BODY = "(body)"
 # The longest text read (under half a second), and what `write_verb` answers for a longer one.
 MAX_CHARS = 200_000
 TOO_LONG = "too long"
@@ -302,6 +304,20 @@ def parameters(target: Any, only: Collection[str] | None = None) -> dict[str, li
         at = f"?{name}"
         if len(at) <= _MAX_FIELD if only is None else at in only:
             found.setdefault(at, []).append(value)
+    return found
+
+
+def body_texts(text: str, only: Collection[str] | None = None) -> dict[str, list[str]]:
+    """The texts of a request body that isn't a JSON object or array, by
+    field name: `BODY` for the whole of it, as a server that takes a bare
+    statement reads it, and the fields of a form by their own names. Both
+    whatever the Content-Type says: a client can send a bare statement as a
+    form (curl does), and a server needn't look. `only` is as for `fields`."""
+    found = {BODY: [text]} if only is None or BODY in only else {}
+    if only is None or any(name != BODY and not name.startswith("?") for name in only):
+        for name, value in parse_qsl(text):
+            if len(name) <= _MAX_FIELD if only is None else name in only:
+                found.setdefault(name, []).append(value)
     return found
 
 
