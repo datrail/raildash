@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import copy
 import json
+import time
 
 import pytest
 
 from raildash import guardrail as g
 from raildash import sql_statements as sql
 from raildash import tool_calls as tc
+from raildash.json_safety import loads
 from test_guardrail_custody import baseline, live, rows, send
 from test_guardrail_data_actions import ENDPOINT, call, evaluate, mcp, rule, store  # noqa: F401
 
@@ -72,6 +74,15 @@ def test_a_statement_too_long_to_read_is_a_row():
 def test_the_wire_outranks_the_model_asking(order):
     found = evaluate(allowing(ENTRY), [judged(WRITE, cls=cls) for cls in order])
     assert found[ITEM]["evidence_class"] == "observed"
+
+
+def test_what_one_request_makes_it_read_is_bounded():
+    many = [judged(READ.ljust(sql.MAX_CHARS)) for _ in range(256)]
+    began = time.monotonic()
+    found = evaluate(allowing(ENTRY), many)
+    assert time.monotonic() - began < 5  # reading them all takes a minute or more
+    assert set(found) == {ITEM} and found[ITEM]["detail"]["verb"] is None
+    assert evaluate(allowing(ENTRY), many[:2]) == {}
 
 
 def test_allowing_the_tools_actions_does_not_allow_the_write():
@@ -141,3 +152,26 @@ def test_a_call_the_model_asks_for_is_read_too():
     request = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "tools": []}
     [found] = tc.extract_tool_calls(mcp(request, reply))["calls"]
     assert (found["class"], found["tool"], found["texts"]) == (tc.REQUESTED, "mcp__orders__query", {"sql": WRITE})
+
+
+@pytest.mark.parametrize("kept_as_text", [False, True])  # RailMon keeps JSON its own parser refuses as text
+@pytest.mark.parametrize("tool, argument", [("a\ud800query", "sql"), ("query", "a\ud800b"), ("query", "\udc00")])
+def test_half_a_surrogate_pair_cannot_block_the_guardrail(store, tool, argument, kept_as_text):  # noqa: F811
+    message = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+               "params": {"name": tool, "arguments": {argument: READ}}}
+    live(store)
+    send(store, mcp({"raw": json.dumps(message)} if kept_as_text else message))
+    alignment, ref = baseline(store)
+    proposal = store.propose_guardrail(alignment["alignment_version_id"])
+    json.dumps([proposal, store.guardrail_detail(ref)], ensure_ascii=False).encode()  # as the API answers it
+    spelled = [text.encode("utf-8", "backslashreplace").decode() for text in (f"mcp@{ENDPOINT}__{tool}", argument)]
+    assert proposal["guardrail"]["rules"]["data_actions"]["read_only_statements"] == [
+        dict(zip(("tool", "argument"), spelled))]
+    store.adopt_guardrail(alignment["alignment_version_id"])
+
+
+def test_json_is_otherwise_read_as_it_is():
+    text = json.dumps({"a": ["\U0001f600", {"b": "\\ud800", "c": 1.5}], "d": None})
+    assert loads(text) == json.loads(text)
+    assert loads('["\\ud800x", {"\\udc00": {"\\ud801": 1}}]') == ["\\ud800x", {"\\udc00": {"\\ud801": 1}}]
+    assert loads('"\\ud800"') == "\\ud800"

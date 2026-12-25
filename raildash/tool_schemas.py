@@ -36,7 +36,7 @@ from urllib.parse import urlsplit
 
 from . import guardrail as g
 from .ingest import _header, _split_host_path, legacy_exchange
-from .json_safety import JSONStructureTooComplex, check_json_structure
+from .json_safety import JSONStructureTooComplex, check_json_structure, loads
 
 SOURCE_MODEL_REQUEST = "model_request"
 SOURCE_MCP_TOOLS_LIST = "mcp_tools_list"
@@ -207,7 +207,7 @@ def _json_body(body: Any) -> Any:
         text = body["raw"]
         try:
             check_json_structure(text)
-            return json.loads(text)
+            return loads(text)
         except (JSONStructureTooComplex, ValueError, RecursionError):
             return body
     return body
@@ -269,7 +269,7 @@ def _response_messages(exchange: Mapping[str, Any]) -> Iterator[Any]:
             continue
         try:
             check_json_structure(data)
-            yield json.loads(data)
+            yield loads(data)
         except (JSONStructureTooComplex, ValueError, RecursionError):
             continue
 

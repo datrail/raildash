@@ -10,7 +10,9 @@ ceiling on the number of containers/members and on nesting depth before
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from typing import Any
 
 MAX_JSON_STRUCTURE_TOKENS = 2_200_000
 MAX_JSON_DEPTH = 128
@@ -92,3 +94,32 @@ class JSONStructureGuard:
 def check_json_structure(data: bytes | bytearray | memoryview | str) -> None:
     """Apply the default bounds to an already-buffered JSON document."""
     JSONStructureGuard().feed(data)
+
+
+def _spelled(text: str) -> str:
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def loads(text: str, **options: Any) -> Any:
+    """`json.loads`, with half a surrogate pair spelled out (`a\\ud800`).
+
+    JSON can escape half a pair, and Python reads it into a string that can't
+    be encoded: no database, API answer or contract can hold it, so one tool
+    name or argument an agent wrote that way would fail whatever reads the
+    capture later. Spelled out, two different names stay different."""
+    value = json.loads(text, **options)
+    if "\\ud" not in text and "\\uD" not in text:
+        return value
+    root = [value]
+    stack: list[Any] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            items = [(_spelled(key), child) for key, child in node.items()]
+            node.clear()
+            node.update((key, _spelled(child) if isinstance(child, str) else child) for key, child in items)
+            stack.extend(child for child in node.values() if isinstance(child, (dict, list)))
+        else:
+            node[:] = [_spelled(child) if isinstance(child, str) else child for child in node]
+            stack.extend(child for child in node if isinstance(child, (dict, list)))
+    return root[0]

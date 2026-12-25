@@ -170,7 +170,8 @@ guardrail with `out_of_spec_calls.read_only_statements` (contract v11) lists
 the JSON body fields in which the agent's SQL only reads, as `<host>
 <METHOD> <path template> <field>`. A statement there that changes data, or
 may, is a row: INSERT, UPDATE, DELETE, MERGE, `SELECT ... INTO`, DDL, CALL
-and the like, and one over 200,000 characters, which isn't read. The panel
+and the like, and one over 200,000 characters, which isn't read. (In tool
+calls, neither is what one request holds past 400,000.) The panel
 says "POST /v1/query ran UPDATE in sql, where this agent's SQL only read".
 The row never holds the statement. **Allow this** takes the field off the
 list.
@@ -582,8 +583,8 @@ Data Guardrail, including `data_actions` (contract v2) and
 `egress_containment` (contract v3); `0.1.0` has no guardrail and ignores
 it. A source build from between the two may know contract v1 only: before
 running one on the same database, switch each agent to a version without
-those rules, or **Turn off**. The same goes for an older RailDash and a
-contract v4 version (body kinds).
+those rules, or **Turn off**. The same goes for an older RailDash and any
+later contract version (v4 to v12, listed below).
 
 ## Row limits
 

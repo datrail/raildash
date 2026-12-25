@@ -183,6 +183,7 @@ from .json_safety import (
     JSONStructureGuard,
     JSONStructureTooComplex,
     check_json_structure,
+    loads,
 )
 from . import capture_rows as _rows
 
@@ -236,8 +237,8 @@ SCHEMA_V9: dict[str, Any] = json.loads(SCHEMA_V9_PATH.read_text())
 SCHEMA_V10_PATH = SCHEMA_PATH.with_name("guardrail-version-v10.schema.json")
 SCHEMA_V10: dict[str, Any] = json.loads(SCHEMA_V10_PATH.read_text())
 # DR-322: v11 adds `out_of_spec_calls.read_only_statements`, and has v10's
-# `privilege_fields` optional. A version is v11 exactly when it has
-# `read_only_statements`.
+# `privilege_fields` optional. A version is v11 when it has
+# `read_only_statements`, unless v12's member makes it a v12.
 SCHEMA_V11_PATH = SCHEMA_PATH.with_name("guardrail-version-v11.schema.json")
 SCHEMA_V11: dict[str, Any] = json.loads(SCHEMA_V11_PATH.read_text())
 # DR-322: v12 adds `data_actions.read_only_statements`, and has v11's
@@ -1266,7 +1267,7 @@ def _stored_raw(interaction: Mapping[str, Any]) -> dict[str, Any] | None:
             return None
         try:
             JSONStructureGuard(max_depth=MAX_STORED_ROW_DEPTH).feed(raw)
-            raw = json.loads(raw)
+            raw = loads(raw)
         except (JSONStructureTooComplex, ValueError, RecursionError):
             return None
     if not isinstance(raw, dict) or raw == _rows.UNSAFE_LEGACY_CAPTURE:
@@ -1511,7 +1512,7 @@ def _dispatch_event(data: str, add: Any) -> str | None:
     except JSONStructureTooComplex:
         return RESPONSE_UNSCANNABLE
     try:
-        event = json.loads(data)
+        event = loads(data)
     except (ValueError, RecursionError):
         return RESPONSE_UNPARSABLE_EVENT
     if isinstance(event, dict):
@@ -2838,17 +2839,23 @@ def read_only_arguments(calls: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def _argument_statements(
-    rule: Mapping[str, Any], call: Mapping[str, Any], source: dict[str, Any],
+    rule: Mapping[str, Any], call: Mapping[str, Any], source: dict[str, Any], budget: list[int],
 ) -> list[dict[str, Any]]:
     """One call's rows for SQL that writes in an argument where the agent's
-    only read. Like `statement_violations`, a row never holds the text."""
+    only read. Like `statement_violations`, a row never holds the text.
+    `budget` holds the characters still read of this request's statements: a
+    batch of long ones reads as too long, not for as long as it takes."""
     from . import sql_statements
 
     rows = []
     for entry in rule.get(STATEMENT_MEMBER, ()):
         if entry["tool"] != call["tool"]:
             continue
-        verb = sql_statements.write_verb((call.get("texts") or {}).get(entry["argument"]))
+        text = (call.get("texts") or {}).get(entry["argument"])
+        if text is None:
+            continue
+        budget[0] -= len(text)
+        verb = sql_statements.write_verb(text) if budget[0] >= 0 else sql_statements.TOO_LONG
         if verb is not None:
             rows.append(_violation(
                 DATA_ACTIONS, f"{entry['tool']} {entry['argument']} (writes)", call.get("class") or OBSERVED, source,
@@ -2875,11 +2882,14 @@ def evaluate_data_actions(
     One request yields one violation per (tool, action), and one per
     argument listed in `read_only_statements` whose SQL writes.
     """
+    from . import sql_statements
+
     rule = (guardrail.get("rules") or {}).get(DATA_ACTIONS)
     if rule is None:
         return []
     source = _interaction_source(interaction)
     found: dict[str, dict[str, Any]] = {}
+    budget = [2 * sql_statements.MAX_CHARS]
     for call in calls:
         tool = call["tool"]
         if call.get("unreadable"):
@@ -2896,7 +2906,7 @@ def evaluate_data_actions(
                 actions = [("unclassified", False)] if rule.get("unclassified") != "allow" else []
             if call.get("not_offered"):
                 actions.append(("not_offered", False))
-            for row in _argument_statements(rule, call, source):
+            for row in _argument_statements(rule, call, source, budget):
                 known = found.setdefault(row["item"], row)
                 if call.get("class") == OBSERVED:
                     known["evidence_class"] = OBSERVED

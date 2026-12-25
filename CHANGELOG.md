@@ -20,6 +20,10 @@ Each PR adds its line under `## Unreleased`.
 - The Data Guardrail reads RailMon's written-file contents as on when the `file_content` source was attempted, not when the source is present, since RailMon will write the source with the setting off too (DR-367).
 - The README is a short page on what RailDash is, how to install and use it, and where the reference lives; the reference moved to `docs/` (`configuration.md`, `asp-custody.md`, `data-guardrail.md`, `alerts.md`, `local-write-safety.md`), one place per fact. The RailMon composer check reads RailMon's `app/scan` only, as every RailMon release since v0.1.0-m25 lays it out (DR-381).
 
+### Fixed
+
+- A tool name or argument an agent writes with half a surrogate pair (`\ud800`) no longer keeps the proposal from being shown or adopted: captured JSON is read with it spelled out (DR-322).
+
 ## [v0.2.0-rc.25] - 2026-12-10
 
 ### Added

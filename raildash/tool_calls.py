@@ -37,7 +37,7 @@ from urllib.parse import urlsplit
 from . import guardrail as g
 from . import tool_schemas as ts
 from .ingest import MEDIA_TYPE_KINDS, _header, _split_host_path, legacy_exchange
-from .json_safety import JSONStructureTooComplex, check_json_structure
+from .json_safety import JSONStructureTooComplex, check_json_structure, loads
 
 REQUESTED = "requested"
 OBSERVED = "observed"
@@ -69,7 +69,7 @@ def _arguments(value: Any) -> Any:
     if isinstance(value, str):
         try:
             check_json_structure(value)
-            return json.loads(value)
+            return loads(value)
         except (JSONStructureTooComplex, ValueError, RecursionError):
             return value
     return value

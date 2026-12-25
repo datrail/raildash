@@ -44,7 +44,7 @@ from urllib.parse import parse_qsl
 
 from .ingest import _header as _ingest_header
 from .ingest import _split_host_path
-from .json_safety import JSONStructureTooComplex, check_json_structure
+from .json_safety import JSONStructureTooComplex, check_json_structure, loads
 
 UPLOAD = "upload"
 PARAMETERS = "parameters"
@@ -219,7 +219,7 @@ def _json_value(body: Any) -> tuple[Any, bool, str | None]:
         return body, isinstance(body, dict), None
     try:
         check_json_structure(text)
-        return json.loads(text, object_pairs_hook=_no_repeated_keys), True, None
+        return loads(text, object_pairs_hook=_no_repeated_keys), True, None
     except _RepeatedKey:
         return text, False, "a repeated JSON key"
     except (JSONStructureTooComplex, ValueError, RecursionError):
