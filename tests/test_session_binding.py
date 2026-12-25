@@ -443,6 +443,18 @@ def test_a_session_that_reaches_a_second_account_is_a_row(store):  # noqa: F811
     assert not session_rows(store, ref, g.SECOND_ACCOUNT)[row["item"]]["counts"]
 
 
+@pytest.mark.parametrize("target", [
+    "/v1/orders?x=1#&profile={}", "/v1/orders#?profile={}", f"https://{SUPPORT}/v1/orders?x=1#&profile={{}}",
+])
+def test_an_account_after_a_raw_hash_is_read(store, target):  # noqa: F811
+    """Servers such as uvicorn read the parameters after a `#` that a client
+    put in the request line, so it must not hide an account."""
+    ref = adopted(store, **{g.ACCOUNT_MEMBER: [f"{SUPPORT} GET /v1/orders profile"]})
+    send(store, call("GET", f"/v1/orders?profile={OWN}", session="s-alice", when=START))
+    send(store, call("GET", target.format(OTHER), session="s-alice", when=START + timedelta(seconds=1)))
+    assert len(session_rows(store, ref, g.SECOND_ACCOUNT)) == 1
+
+
 def test_first_accounts_are_kept_by_key_and_forgotten_when_unused(store):  # noqa: F811
     ref = adopted(store, **{g.ACCOUNT_MEMBER: [ENTRY]})
     send(store, call("GET", f"/v1/profiles/{OWN}", session="s-alice", when=START))
@@ -549,6 +561,8 @@ def test_a_declared_query_key_is_redacted_in_the_path_and_raw(store):  # noqa: F
 
 @pytest.mark.parametrize("path, names, redacted", [
     ("/x?session=a&b=1#f", {"session"}, f"/x?session={REDACTED}&b=1#f"),
+    ("/x?b=1#&session=a", {"session"}, f"/x?b=1#&session={REDACTED}"),
+    ("/x?session=a#b", {"session"}, f"/x?session={REDACTED}"),
     ("/x?b=1", {"session"}, "/x?b=1"),
     ("/x?session", {"session"}, "/x?session"),
     ("https://h.example/x?api%5Fkey=a", {"api_key"}, f"https://h.example/x?api%5Fkey={REDACTED}"),
