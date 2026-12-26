@@ -21,8 +21,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from raildash.store import Store
@@ -1436,18 +1438,20 @@ def test_a_file_holding_new_served_fields_reads_in_words_and_allow_this_lists_th
             process.wait(timeout=5)
 
 
-def test_a_statement_that_writes_reads_in_words_and_allow_this_clears_it(tmp_path):
-    """DR-322: SQL that changes data in a field where the agent's only read
+@pytest.mark.parametrize("method, field, said", [("POST", "sql", "sql"), ("GET", "?q", "the URL's q")])
+def test_a_statement_that_writes_reads_in_words_and_allow_this_clears_it(tmp_path, method, field, said):
+    """DR-322: SQL that changes data in a body field or URL parameter where the agent's only read
     is a row the panel says in words, never with the statement; Allow this
-    takes the field off the policy's list."""
+    takes it off the policy's list."""
     from raildash import guardrail as g
     from test_api_specs import spec
     host = "orders.example"
-    entry = f"{host} POST /v1/query sql"
+    entry = f"{host} {method} /v1/query {field}"
     schema = {"type": "object", "properties": {"sql": {"type": "string"}}}
-    raw = spec({"/v1/query": {"post": {
-        "requestBody": {"content": {"application/json": {"schema": schema}}},
-        "responses": {"200": {"description": "ok"}}}}}, servers=[{"url": f"https://{host}"}])
+    takes = {"POST": {"requestBody": {"content": {"application/json": {"schema": schema}}}},
+             "GET": {"parameters": [{"name": "q", "in": "query", "schema": schema["properties"]["sql"]}]}}[method]
+    raw = spec({"/v1/query": {method.lower(): {
+        **takes, "responses": {"200": {"description": "ok"}}}}}, servers=[{"url": f"https://{host}"}])
     database = tmp_path / "raildash.db"
     store = Store(database)
     asp_id = store.load_asp(json.dumps(asp(listeners=[DEMO_LISTENER])).encode())["asp_id"]
@@ -1476,6 +1480,9 @@ def test_a_statement_that_writes_reads_in_words_and_allow_this_clears_it(tmp_pat
             body = json.dumps({"sql": sql})
             item["request"] = {"method": "POST", "path": "/v1/query", "body": body, "headers": {
                 "host": host, "content-type": "application/json", "content-length": str(len(body))}}
+            if method == "GET":
+                item["request"] = {
+                    "method": "GET", "path": f"/v1/query?{urlencode({'q': sql})}", "headers": {"host": host}}
             _post(url, "/webhook/http-interactions", token,
                   json.dumps({"session_id": "browser", "interactions": [item]}).encode())
         with sync_playwright() as playwright:
@@ -1487,7 +1494,7 @@ def test_a_statement_that_writes_reads_in_words_and_allow_this_clears_it(tmp_pat
             card = page.locator("#guardrail-body .guardrail-card")
             row = card.locator("tr", has=page.locator("code", has_text=f"{entry} (writes)"))
             expect(row).to_contain_text(
-                "POST /v1/query ran UPDATE in sql, where this agent's SQL only read", timeout=TIMEOUT)
+                f"{method} /v1/query ran UPDATE in {said}, where this agent's SQL only read", timeout=TIMEOUT)
             assert "c-91" not in card.inner_text()
             card.locator(".guardrail-active-policy > summary").click()
             expect(card.locator(".guardrail-active-policy")).to_contain_text(f"SQL that only reads{entry}")

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import time
+from urllib.parse import quote, urlencode
 
 import pytest
 
@@ -27,6 +28,13 @@ def orders() -> dict:
     return a.parse_spec(spec({"/v1/query": {"post": {
         "operationId": "queryOrders", "summary": "Read-only.",
         "requestBody": {"content": {"application/json": {"schema": schema}}},
+        "responses": {"200": {"description": "ok"}}}}}, servers=[{"url": f"https://{HOST}"}]))
+
+
+@pytest.fixture()
+def by_url() -> dict:
+    return a.parse_spec(spec({"/v1/query": {"get": {
+        "parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}],
         "responses": {"200": {"description": "ok"}}}}}, servers=[{"url": f"https://{HOST}"}]))
 
 
@@ -197,6 +205,44 @@ def test_a_nested_field_is_read(orders, name, nest):
     assert rows(value, sent(READ), orders) == []
     [row] = rows(value, sent(WRITE), orders)
     assert (row["item"], row["detail"]["field"], row["detail"]["verb"]) == (f"{entry} (writes)", name, "UPDATE")
+
+
+def url(text, more: str = "", method: str = "GET") -> dict:
+    return call(method, f"/v1/query?{urlencode({'q': text})}{more}", host=HOST)
+
+
+def test_a_url_parameter_is_read(by_url):
+    entry = f"{HOST} GET /v1/query ?q"
+    assert g._seeded_statements([url(READ), url("SELECT 1"), call("GET", "/v1/query", host=HOST)], {HOST: by_url}) == {
+        "read_only_statements": [entry]}
+    for other in (WRITE, "Select a gift for Ann"):
+        assert g._seeded_statements([url(READ), url(other)], {HOST: by_url}) == {}
+    value = guardrail_with(read_only_statements=[entry])
+    assert g.guardrail_problems(value) == []
+    assert rows(value, url(READ, "&note=Update+me#delete from b"), by_url) == []
+    for sent in (url(WRITE), url(WRITE, method="HEAD"), url(READ, "&q=drop%20table%20b"), url(READ, "&%71=drop+table+b"),
+                 url(READ, "#;drop table b"), url(READ, f"#&q={quote(WRITE)}"),  # servers read past a raw `#`
+                 call("GET", f"https://{HOST}/v1/query?x=1#&q={quote(WRITE)}", host=HOST)):
+        [row] = rows(value, sent, by_url)
+        assert (row["item"], row["detail"]["field"]) == (f"{entry} (writes)", "?q")
+        assert "c-91" not in json.dumps(row) and "SET" not in json.dumps(row)
+    rules = g.with_item_allowed(value["rules"], row)
+    assert "read_only_statements" not in rules["out_of_spec_calls"]
+
+
+def test_a_url_parameter_and_a_body_field_of_one_name_are_two(orders):
+    def sent(in_url, in_body):
+        return call("POST", f"/v1/query?{urlencode({'sql': in_url})}", {"sql": in_body}, host=HOST)
+    assert g._seeded_statements([sent(READ, WRITE)], {HOST: orders}) == {
+        "read_only_statements": [f"{HOST} POST /v1/query ?sql"]}
+    both = [f"{HOST} POST /v1/query ?sql", ENTRY]
+    assert g._seeded_statements([sent(READ, READ)], {HOST: orders}) == {"read_only_statements": both}
+    value = guardrail_with(read_only_statements=both)
+    assert [row["detail"]["field"] for row in rows(value, sent(WRITE, READ), orders)] == ["?sql"]
+    assert [row["detail"]["field"] for row in rows(value, sent(READ, WRITE), orders)] == ["sql"]
+    # A body RailDash can't read doesn't keep the URL from being read.
+    unread = call("POST", f"/v1/query?{urlencode({'sql': WRITE})}", "not json", host=HOST)
+    assert [row["detail"]["field"] for row in rows(value, unread, orders)] == ["?sql"]
 
 
 def test_a_long_document_does_not_keep_a_query_off_the_list(orders):

@@ -39,9 +39,9 @@ any written file read with no tap on the agent, is Unverified; v10 gives
 JSON body field the spec leaves writable whose name reads as a privilege
 flag (`isAdmin`, `roles`, `is_staff`) is out of spec unless its row key is
 listed, as a `readOnly` one is; v11 gives it the optional
-`read_only_statements` (DR-322): the JSON body fields in which the agent's
-SQL only reads, where a statement that writes is out of spec; v12 gives
-`data_actions` the same list for the arguments of MCP tools.
+`read_only_statements` (DR-322): the JSON body fields and URL parameters in
+which the agent's SQL only reads, where a statement that writes is out of
+spec; v12 gives `data_actions` the same list for the arguments of MCP tools.
 
 Like `raildash.asp`, this module has no database, HTTP or UI dependency and
 never reads the clock: every time it needs is an argument. Storage and the
@@ -177,7 +177,7 @@ from .asp import (
     BUNDLE_VERSION_V2, FILE_ACCESS_ATTRIBUTE, identity_problems, only_reads_left_out, generated_name_template,
 )
 from . import body_kinds as _bk
-from .ingest import _header, _split_host_path, legacy_exchange
+from .ingest import TARGET_KEYS, _header, _split_host_path, legacy_exchange
 from .json_safety import (
     MAX_SAFE_JSON_BYTES,
     JSONStructureGuard,
@@ -276,8 +276,8 @@ GUARDRAIL_CONTRACT_VERSION_V12 = SCHEMA_V12["properties"]["guardrail_contract_ve
 # the imported spec leaves writable whose name reads as a privilege flag
 # (`api_specs.privilege_name`) is a field row too, reason `privilege_field`.
 PRIVILEGE_MEMBER = "privilege_fields"
-# DR-322: v11's `out_of_spec_calls` member, the request body fields in which
-# the agent's SQL only reads (`raildash.sql_statements`), and the row kind of
+# DR-322: v11's `out_of_spec_calls` member, the request body fields and URL
+# parameters (`?q`) in which the agent's SQL only reads (`raildash.sql_statements`), and the row kind of
 # a statement in one of them that writes. v12 has the member in `data_actions`
 # too, as `{tool, argument}` entries: an MCP tool's arguments.
 STATEMENT_MEMBER = "read_only_statements"
@@ -1786,24 +1786,39 @@ def credential_violations(
     )]
 
 
-def _operation_body(
-    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any]
-) -> tuple[dict[str, Any], dict[str, Any] | list[Any]] | None:
-    """The operation of the spec a captured request matches, and its JSON
-    body; None when there is no such operation or body, or the capture
-    can't be read."""
-    from . import session_binding
+def _operation_texts(
+    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any], only: Iterable[str] | None = None,
+) -> tuple[dict[str, Any], dict[str, list[str]]] | None:
+    """The operation of the spec a captured request matches, and the texts
+    in its JSON body and its URL's query by field name
+    (`sql_statements.fields`, `parameters`); None when there is no such
+    operation, or the capture can't be read. `only` is the entries of
+    `read_only_statements` wanted; without it, every field."""
+    from . import session_binding, sql_statements
 
     request = _request_of(interaction) if host is not None else None
-    if request is None or not _bk.request_carries_body(request):
+    if request is None:
+        return None
+    target = next((request[key] for key in TARGET_KEYS if request.get(key)), None)
+    carries_body = _bk.request_carries_body(request)
+    if not carries_body and not (isinstance(target, str) and "?" in target):
         return None
     operation = session_binding.match_operation(spec, request.get("method"), _split_host_path(request)[1])
     if operation is None:
         return None
-    body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
-    if not isinstance(body, list) and not (parsed and isinstance(body, dict)):
-        return None
-    return operation, body
+    names = None
+    if only is not None:
+        prefix = _operation_entry(str(host), operation) + " "
+        names = {entry[len(prefix):] for entry in only if entry.startswith(prefix)}
+        if not names:
+            return operation, {}
+    texts = sql_statements.parameters(target, names)
+    if carries_body:
+        body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
+        if isinstance(body, list) or (parsed and isinstance(body, dict)):
+            for field, found in sql_statements.fields(body, names).items():
+                texts.setdefault(field, []).extend(found)
+    return operation, texts
 
 
 def statement_violations(
@@ -1811,22 +1826,22 @@ def statement_violations(
     source: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """`out_of_spec_calls` for a SQL statement that writes in a body field
-    where the agent's only read (DR-322): `listed` is the version's
+    or a URL parameter where the agent's only read (DR-322): `listed` is the
+    version's
     `read_only_statements`. The row is keyed by the entry and ` (writes)`,
     and names the statement's verb (null for more SQL than is read), never
     its text."""
     from . import api_specs, sql_statements
 
     entries = set(listed)
-    found = _operation_body(interaction, host, spec) if entries else None
+    found = _operation_texts(interaction, host, spec, entries) if entries else None
     if found is None:
         return []
-    operation, body = found
+    operation, fields = found
     prefix = _operation_entry(str(host), operation) + " "
-    names = {entry[len(prefix):] for entry in entries if entry.startswith(prefix)}
     rows = []
     budget = [sql_statements.REQUEST_CHARS]
-    for field, texts in sql_statements.fields(body, names).items():
+    for field, texts in fields.items():
         entry = prefix + field
         verb = sql_statements.first_write(texts, budget)
         if verb is not None:
@@ -3574,7 +3589,7 @@ def _seeded_statements(
     requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None,
 ) -> dict[str, Any]:
     """`propose_guardrail`'s `out_of_spec_calls.read_only_statements`
-    (DR-322): each body field that carried a SQL query in the window and
+    (DR-322): each body field or URL parameter that carried a SQL query in the window and
     nothing but SQL that only reads (`sql_statements.kind`); `{}` when
     there is none."""
     from . import sql_statements
@@ -3583,12 +3598,11 @@ def _seeded_statements(
     for request in requests:
         host = normalize_host(request.get("host"))
         spec = (specs or {}).get(host or "")
-        found = _operation_body(request, host, spec) if spec else None
+        found = _operation_texts(request, host, spec) if spec else None
         if found is None:
             continue
         prefix = _operation_entry(str(host), found[0])
-        sql_statements.add_kinds(seen, {(prefix, field): texts
-                                        for field, texts in sql_statements.fields(found[1]).items()})
+        sql_statements.add_kinds(seen, {(prefix, field): texts for field, texts in found[1].items()})
     entries = [entry for entry in map(" ".join, sql_statements.read_only(seen))
                if allowed_operation_problems(entry, STATEMENT_MEMBER) == []]
     return {STATEMENT_MEMBER: sorted(entries[:_V11_STATEMENTS["maxItems"]])} if entries else {}

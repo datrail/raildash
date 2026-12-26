@@ -170,7 +170,7 @@ guardrail with `out_of_spec_calls.read_only_statements` (contract v11) lists
 the JSON body fields in which the agent's SQL only reads, as `<host>
 <METHOD> <path template> <field>`. A nested field is named by its path:
 `query.sql` in an object, `batch[].sql` in an array, whose items share one
-name. A statement there that changes data, or
+name. A parameter in the URL (`GET /v1/query?q=SELECT ...`) is named `?q`. A statement there that changes data, or
 may, is a row: INSERT, UPDATE, DELETE, MERGE, `SELECT ... INTO`, DDL, CALL
 and the like, and one over 200,000 characters, which isn't read. Neither is
 what the listed fields of one request hold past 400,000, a short text
@@ -194,7 +194,7 @@ can do. **Allow this** takes the argument off the list.
 
 The words of the statement are read, not the database's rules. A function or
 a procedure called by its bare name that writes (`SELECT setval(...)`) isn't
-caught, nor is SQL in the URL. The dialect
+caught, nor is SQL sent as a form, as the whole body or in the URL's path. The dialect
 isn't known, so a text is read as MySQL quotes and comments and as the
 others do. Where the two differ, as on a `#` comment, a `--` one with no space
 after it or a backslash before a quote, a write's words inside the comment or the string count too

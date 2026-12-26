@@ -298,7 +298,7 @@
               "const": true
             },
             "read_only_statements": {
-              "$comment": "An exact host, the method, the spec's path template and the name of a field of its JSON request body, a nested one as `query.sql` or `batch[].sql`. The host's normalized exact form is checked in code.",
+              "$comment": "An exact host, the method, the spec's path template and the name of a field of its JSON request body, a nested one as `query.sql` or `batch[].sql`, or a URL parameter as `?q`. The host's normalized exact form is checked in code.",
               "type": "array",
               "uniqueItems": true,
               "minItems": 1,
