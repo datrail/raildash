@@ -2298,7 +2298,8 @@ function describeSessionRow(detail) {
     const asked = detail.tool ? detail.tool : `${detail.method} ${detail.template}`;
     const ran = detail.verb ? `ran ${detail.verb}` : "sent more SQL than RailDash reads";
     const field = detail.field || detail.argument;
-    const where = !detail.tool && field.startsWith("?") ? `the URL's ${field.slice(1)}` : field;
+    const where = detail.tool ? field : field === "(body)" ? "its body"
+      : field.startsWith("?") ? `the URL's ${field.slice(1)}` : field;
     return `${asked} ${ran} in ${where}, where this agent's SQL only read`;
   }
   const credentials = Array.isArray(detail.credentials) && detail.credentials.length

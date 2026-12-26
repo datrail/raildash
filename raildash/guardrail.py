@@ -39,7 +39,7 @@ any written file read with no tap on the agent, is Unverified; v10 gives
 JSON body field the spec leaves writable whose name reads as a privilege
 flag (`isAdmin`, `roles`, `is_staff`) is out of spec unless its row key is
 listed, as a `readOnly` one is; v11 gives it the optional
-`read_only_statements` (DR-322): the JSON body fields and URL parameters in
+`read_only_statements` (DR-322): the body fields and URL parameters in
 which the agent's SQL only reads, where a statement that writes is out of
 spec; v12 gives `data_actions` the same list for the arguments of MCP tools.
 
@@ -1790,8 +1790,8 @@ def _operation_texts(
     interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any], only: Iterable[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, list[str]]] | None:
     """The operation of the spec a captured request matches, and the texts
-    in its JSON body and its URL's query by field name
-    (`sql_statements.fields`, `parameters`); None when there is no such
+    in its body and its URL's query by field name
+    (`sql_statements.fields`, `form`, `parameters`; the whole body is `BODY`); None when there is no such
     operation, or the capture can't be read. `only` is the entries of
     `read_only_statements` wanted; without it, every field."""
     from . import session_binding, sql_statements
@@ -1815,9 +1815,23 @@ def _operation_texts(
     texts = sql_statements.parameters(target, names)
     if carries_body:
         body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
-        if isinstance(body, list) or (parsed and isinstance(body, dict)):
-            for field, found in sql_statements.fields(body, names).items():
-                texts.setdefault(field, []).extend(found)
+        document = isinstance(body, list) or (parsed and isinstance(body, dict))
+        read = []
+        if document:
+            read.append(sql_statements.fields(body, names))
+        elif isinstance(body, str) and (names is None or sql_statements.BODY in names):
+            read.append({sql_statements.BODY: [body]})
+        # A form is read from the text as sent. JSON labelled as one (curl
+        # does that) is read as both for the entries listed, and proposes no
+        # form field: its names would be pieces of the body.
+        labelled = _bk.FORM_MEDIA_TYPE in str(_header(request.get("headers"), "content-type")).lower()
+        if not document or (labelled and names is not None):
+            raw = _bk._raw_text(request.get("body"))  # noqa: SLF001
+            if raw is None and document:
+                raw = json.dumps(body, ensure_ascii=False)
+            read.append(sql_statements.form(raw or "", names))
+        for field, found in (item for part in read for item in part.items()):
+            texts.setdefault(field, []).extend(found)
     return operation, texts
 
 
@@ -3589,7 +3603,7 @@ def _seeded_statements(
     requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None,
 ) -> dict[str, Any]:
     """`propose_guardrail`'s `out_of_spec_calls.read_only_statements`
-    (DR-322): each body field or URL parameter that carried a SQL query in the window and
+    (DR-322): each body field, whole body or URL parameter that carried a SQL query in the window and
     nothing but SQL that only reads (`sql_statements.kind`); `{}` when
     there is none."""
     from . import sql_statements
