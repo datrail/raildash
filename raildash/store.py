@@ -499,7 +499,12 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore, NotifyStore):
                     f"processes using it and retry ({exc})"
                 ) from exc
             self._db.commit()
-        self._db.executescript(SCHEMA)
+        # One transaction while upgrading (a new database is one too): each
+        # statement on its own is synced to disk by itself, which took a new
+        # database about 0.2 s, and an interrupted start left part of the
+        # schema behind. Any other open finds everything there and writes
+        # nothing, so it takes no lock.
+        self._db.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;" if upgrading else SCHEMA)
         self._ensure_multi_agent_columns()
         self._ensure_content_columns()
         self._ensure_authenticated_columns()
