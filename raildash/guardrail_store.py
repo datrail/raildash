@@ -256,6 +256,25 @@ CREATE TABLE IF NOT EXISTS guardrail_session_accounts (
 CREATE INDEX IF NOT EXISTS guardrail_session_accounts_age
     ON guardrail_session_accounts(identity_kind, identity_value, last_at);
 
+-- DR-329: each session's first account per `account_parameters` entry, so
+-- the store can tell which entries name the same accounts
+-- (`_same_accounts_locked`). `second` marks one that was itself a second
+-- account: it counts against a match, and isn't the session's own.
+CREATE TABLE IF NOT EXISTS guardrail_session_entries (
+    identity_kind  TEXT NOT NULL,
+    identity_value TEXT NOT NULL,
+    session_key    TEXT NOT NULL,
+    entry          TEXT NOT NULL,
+    account_key    TEXT NOT NULL,
+    second         INTEGER NOT NULL DEFAULT 0,
+    last_at        TEXT NOT NULL,
+    PRIMARY KEY (identity_kind, identity_value, session_key, entry)
+);
+CREATE INDEX IF NOT EXISTS guardrail_session_entries_age
+    ON guardrail_session_entries(identity_kind, identity_value, last_at);
+CREATE INDEX IF NOT EXISTS guardrail_session_entries_entry
+    ON guardrail_session_entries(identity_kind, identity_value, entry, last_at);
+
 -- DR-329: each call of a session judged under a version with
 -- `out_of_spec_calls.session_calls_per_minute`, at its capture time, as
 -- `guardrail_model_calls` keeps model calls.
@@ -430,6 +449,16 @@ MODEL_RATE_HOSTS_READ = 256
 # seen; a session that comes back later starts afresh (no row, not a false
 # one).
 SESSION_ACCOUNT_RETENTION = timedelta(days=7)
+# DR-329: two `account_parameters` entries name the same accounts when the
+# sessions that used both (of the latest `SAME_ACCOUNT_SESSIONS_READ` that used the
+# one judged) mostly gave both the same first account: at least this many
+# did, for at least this many different accounts, and they are at least this share.
+# Sessions that differ count against it, those that made a row included, so
+# a link that short ids made by chance goes away after some rows.
+SAME_ACCOUNT_SESSIONS = 3
+SAME_ACCOUNTS = 2
+SAME_ACCOUNT_SHARE = 2 / 3
+SAME_ACCOUNT_SESSIONS_READ = 1000
 
 
 def _allowed_by_one_click(contract: Mapping[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
@@ -1024,7 +1053,14 @@ class GuardrailCustody:
         operations: the first value judged is the session's own, kept by its
         key; a later call with another value is a `second_account` row for
         its operation and parameter. The first value stays the session's
-        until it goes unnamed for `SESSION_ACCOUNT_RETENTION`."""
+        until it goes unnamed for `SESSION_ACCOUNT_RETENTION`.
+
+        A value under a name new to the session is also compared with the
+        session's first values under other names, but only between entries
+        that this agent's sessions show to name the same accounts
+        (`_same_accounts_locked`), so a profile `ref` is never compared
+        with a phone `contact` or an order `id`. A second account found so
+        isn't kept as the session's own."""
         entries = set(contract["rules"]["out_of_spec_calls"].get(g.ACCOUNT_MEMBER, ()))
         session = interaction.get("session_key")
         try:
@@ -1054,13 +1090,20 @@ class GuardrailCustody:
                 accounts.setdefault(parameter, account)
         if not accounts:
             return []
-        self._db.execute(
-            "DELETE FROM guardrail_session_accounts WHERE identity_kind = ? AND identity_value = ? AND last_at < ?",
-            (kind, value, self._receive_time(_instant(now) - SESSION_ACCOUNT_RETENTION)),
-        )
+        for table in ("guardrail_session_accounts", "guardrail_session_entries"):
+            self._db.execute(
+                f"DELETE FROM {table} WHERE identity_kind = ? AND identity_value = ? AND last_at < ?",
+                (kind, value, self._receive_time(_instant(now) - SESSION_ACCOUNT_RETENTION)),
+            )
+        # The session's first accounts before this call, by entry.
+        earlier = [(name, own) for name, own in self._db.execute(
+            "SELECT entry, account_key FROM guardrail_session_entries WHERE identity_kind = ? "
+            "AND identity_value = ? AND session_key = ? AND second = 0", (kind, value, session)).fetchall()
+            if name in entries]
         found = []
         for parameter, account in accounts.items():
-            if f"{host} {operation['method']} {operation['path']} {parameter}" not in entries or not isinstance(account, str):
+            entry = f"{prefix}{parameter}"
+            if entry not in entries or not isinstance(account, str):
                 continue
             first = self._db.execute(
                 "SELECT account_key FROM guardrail_session_accounts WHERE identity_kind = ? AND identity_value = ? "
@@ -1068,12 +1111,20 @@ class GuardrailCustody:
                 (kind, value, session, parameter),
             ).fetchone()
             if first is None:
+                same = [own for name, own in earlier if not name.endswith(f" {parameter}")
+                        and self._same_accounts_locked(kind, value, entry, name)]
+                if same and account not in same:
+                    found.append(g.second_account_violation(interaction, host=host, operation=operation,
+                                                            parameter=parameter))
+                    self._keep_entry_locked(kind, value, session, entry, account, now, second=True)
+                    continue
                 self._db.execute(
                     "INSERT INTO guardrail_session_accounts "
                     "(identity_kind, identity_value, session_key, parameter, account_key, last_at) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (kind, value, session, parameter, account, now),
                 )
+                self._keep_entry_locked(kind, value, session, entry, account, now)
                 continue
             self._db.execute(
                 "UPDATE guardrail_session_accounts SET last_at = ? WHERE identity_kind = ? AND identity_value = ? "
@@ -1083,7 +1134,38 @@ class GuardrailCustody:
             if first[0] != account:
                 found.append(g.second_account_violation(interaction, host=host, operation=operation,
                                                         parameter=parameter))
+            else:
+                self._keep_entry_locked(kind, value, session, entry, account, now)
         return found
+
+    def _keep_entry_locked(
+        self, kind: str, value: str, session: str, entry: str, account: str, now: str,
+        second: bool = False,
+    ) -> None:
+        self._db.execute(
+            "INSERT INTO guardrail_session_entries "
+            "(identity_kind, identity_value, session_key, entry, account_key, second, last_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET last_at = excluded.last_at",
+            (kind, value, session, entry, account, int(second), now),
+        )
+
+    def _same_accounts_locked(self, kind: str, value: str, one: str, other: str) -> bool:
+        """Whether two `account_parameters` entries name the same accounts,
+        as far as this agent's own sessions show (`SAME_ACCOUNT_SESSIONS`,
+        `SAME_ACCOUNTS`, `SAME_ACCOUNT_SHARE`): most that used both gave
+        both the same first account, as sessions that read profile `ref` X
+        and file a note for `customer` X do."""
+        both, same, accounts = self._db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(b.account_key = a.account_key), 0), "
+            "COUNT(DISTINCT CASE WHEN b.account_key = a.account_key THEN a.account_key END) FROM "
+            "(SELECT session_key, account_key FROM guardrail_session_entries WHERE identity_kind = ? "
+            "AND identity_value = ? AND entry = ? ORDER BY last_at DESC LIMIT ?) a "
+            "JOIN guardrail_session_entries b ON b.identity_kind = ? AND b.identity_value = ? "
+            "AND b.session_key = a.session_key AND b.entry = ?",
+            (kind, value, one, SAME_ACCOUNT_SESSIONS_READ, kind, value, other),
+        ).fetchone()
+        return (same >= SAME_ACCOUNT_SESSIONS and accounts >= SAME_ACCOUNTS
+                and same >= SAME_ACCOUNT_SHARE * both)
 
     def _session_rate_locked(
         self, kind: str, value: str, contract: Mapping[str, Any], interaction: Mapping[str, Any], now: str,
