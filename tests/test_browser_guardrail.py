@@ -1438,7 +1438,8 @@ def test_a_file_holding_new_served_fields_reads_in_words_and_allow_this_lists_th
             process.wait(timeout=5)
 
 
-@pytest.mark.parametrize("method, field, said", [("POST", "sql", "sql"), ("GET", "?q", "the URL's q")])
+@pytest.mark.parametrize("method, field, said", [("POST", "sql", "sql"), ("GET", "?q", "the URL's q"),
+                                                 ("POST", "(body)", "its body")])
 def test_a_statement_that_writes_reads_in_words_and_allow_this_clears_it(tmp_path, method, field, said):
     """DR-322: SQL that changes data in a body field or URL parameter where the agent's only read
     is a row the panel says in words, never with the statement; Allow this
@@ -1477,7 +1478,7 @@ def test_a_statement_that_writes_reads_in_words_and_allow_this_clears_it(tmp_pat
         for sql in ("SELECT id FROM orders", "UPDATE orders SET total = 0 WHERE customer = 'c-91'"):
             item = copy.deepcopy(capture()[0])
             item["timestamp"], item["interaction_id"] = _now(), sql
-            body = json.dumps({"sql": sql})
+            body = sql if field == "(body)" else json.dumps({"sql": sql})
             item["request"] = {"method": "POST", "path": "/v1/query", "body": body, "headers": {
                 "host": host, "content-type": "application/json", "content-length": str(len(body))}}
             if method == "GET":
