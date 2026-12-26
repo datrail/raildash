@@ -113,8 +113,7 @@ def _load(raw: bytes) -> Any:
         import yaml
 
         # The OpenShell import's safe loader: no aliases (the cheap way to
-        # blow up memory), no duplicate or non-scalar keys, and nothing
-        # whose reading time grows with the square of the file.
+        # blow up memory), no duplicate or non-scalar keys, core tags only.
         from .openshell_policy import load_yaml
 
         try:
@@ -482,7 +481,7 @@ def _parameters(document: Mapping[str, Any], *lists: Any) -> dict[str, list[str]
             parameter = _resolved(document, item)
             where = parameter.get("in") if parameter is not None else None
             name = _name(parameter.get("name")) if parameter is not None else None
-            if where in found and name is not None and len(found[where]) < MAX_PARAMETERS:
+            if isinstance(where, str) and where in found and name is not None and len(found[where]) < MAX_PARAMETERS:
                 found[where].add(name)
     return {where: sorted(names) for where, names in found.items()}
 
@@ -490,6 +489,8 @@ def _parameters(document: Mapping[str, Any], *lists: Any) -> dict[str, list[str]
 def parse_spec(raw: bytes) -> dict[str, Any]:
     """The index of an OpenAPI 3.x spec file (JSON or YAML), or
     `SpecImportError` saying why it isn't one."""
+    from .openshell_policy import storable
+
     document = _load(raw)
     if not isinstance(document, Mapping):
         raise SpecImportError("not an OpenAPI spec: the file isn't a mapping")
@@ -559,7 +560,7 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
                 **({"base_paths": bases} if bases is not None else {}),
             })
     info = document.get("info") if isinstance(document.get("info"), Mapping) else {}
-    return {
+    index = {
         "index_version": INDEX_VERSION,
         "sha256": hashlib.sha256(raw).hexdigest(),
         "openapi": version,
@@ -570,6 +571,9 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
         "operations_complete": complete,
         "security_schemes": schemes,
     }
+    if not storable(index):
+        raise SpecImportError(r"a name or text in it holds half a surrogate pair (`\ud800`), which is no character")
+    return index
 
 
 def readable(index: Any) -> bool:

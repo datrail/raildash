@@ -80,13 +80,20 @@ def test_the_public_specs_index_their_operations_and_upload_marks(github, petsto
     (b'{"openapi": "3.1.0"}', "no `paths`"),
     (b"openapi: 3.0.0\npaths: &p {}\nother: *p\n", "aliases are not accepted"),
     (b"openapi: 3.0.0\nopenapi: 3.1.0\npaths: {}\n", "duplicate key"),
-    # Whole-number keys chosen to share one hash.
-    (b"openapi: 3.0.0\npaths: {}\nx: {%d: 1, %d: 1}\n" % (2**61 - 1, 2 * (2**61 - 1)), "too large to be a key"),
+    pytest.param(b"openapi: 3.0.0\npaths: {}\nx: {" + b", ".join(b"%d: 1" % n for n in range(1001)) + b"}\n",
+                 "numbers as keys", id="number-keys"),
     (b"openapi: 3.0.0\npaths: {}\nx: !!int '1:1:1'\n", "base-60"),
     (b"openapi: 3.0.0\npaths: {}\nx: !!int y\n", "can't be read"),
     (b"openapi: 3.0.0\npaths: {}\nx: !!bool y\n", "can't be read"),
-    (b"openapi: 3.0.0\npaths: {}\nx: !!timestamp y\n", "can't be read"),
-    (b"openapi: 3.0.0\npaths: {}\nx: " + b"9" * 5000, "can't be read"),
+    (b"openapi: 3.0.0\npaths: {}\nx: !!map [a]\n", "expected a mapping"),
+    (b"openapi: 3.0.0\npaths: {}\nx: !!timestamp y\n", "tag .* is not accepted"),
+    pytest.param(b"%TAG !a! " + b"a" * 9000 + b"\n---\nopenapi: 3.0.0\npaths: {}\nx: [!a!x , !a!x ]\n",
+                 "tag .* is not accepted", id="long-tag-prefix"),
+    pytest.param(b"openapi: 3.0.0\npaths: {}\nx: " + b"9" * 5000, "a number of more than", id="long-decimal"),
+    pytest.param(b"openapi: 3.0.0\ninfo: {version: 0x" + b"f" * 5000 + b"}\npaths: {}\n", "a number of more than",
+                 id="long-hex"),
+    (b'openapi: 3.0.0\ninfo: {title: "\\ud800"}\npaths: {}\n', "surrogate"),
+    (b'{"openapi": "3.0.0", "info": {"title": "\\ud800"}, "paths": {}}', "surrogate"),
 ])
 def test_a_file_that_isnt_an_openapi_3_spec_is_refused_with_why(raw, problem):
     with pytest.raises(a.SpecImportError, match=problem):
@@ -102,9 +109,14 @@ def test_dates_and_base_60_numbers_in_a_yaml_spec_are_text(value):
     assert len(a.parse_spec(raw.encode())["operations"]) == 1
 
 
+def test_a_parameter_whose_place_is_no_text_is_left_out():
+    paths = {"/a": {"get": {"parameters": [{"in": ["query"], "name": "b"}, {"in": "query", "name": "c"}]}}}
+    assert a.parse_spec(spec(paths))["operations"][0]["parameters"] == {"path": [], "query": ["c"]}
+
+
 def test_plain_numbers_and_status_code_keys_in_a_yaml_spec_stay_numbers():
-    loaded = a._load(b"a: 10\nb: 1.5\nc: 0x1f\nd: -3\ne: {200: ok, 2305843009213693950: ok}\n")  # noqa: SLF001
-    assert loaded == {"a": 10, "b": 1.5, "c": 31, "d": -3, "e": {200: "ok", 2**61 - 2: "ok"}}
+    loaded = a._load(b"a: 10\nb: 1.5\nc: 0x1f\nd: -3\ne: {200: ok, 2305843009213693951: ok}\n")  # noqa: SLF001
+    assert loaded == {"a": 10, "b": 1.5, "c": 31, "d": -3, "e": {200: "ok", 2**61 - 1: "ok"}}
 
 
 def test_size_and_operation_bounds(monkeypatch):
@@ -330,11 +342,11 @@ def test_routes_refuse_a_bad_file_or_host_with_422(client):
     assert client.post("/api/api-specs", content=GITHUB, headers=auth()).status_code == 422
 
 
-def test_routes_import_a_spec_with_an_impossible_date_and_refuse_an_unreadable_number(client):
+def test_routes_import_a_spec_with_an_impossible_date_and_refuse_an_unreadable_value(client):
     """Both answered 500."""
     spec_text = b"openapi: 3.0.0\ninfo: {version: 2026-02-30}\npaths: {}\n"
     assert client.post(f"/api/api-specs?host={GH}", content=spec_text, headers=auth()).status_code == 201
-    bad = client.post(f"/api/api-specs?host={GH}", content=spec_text + b"x: " + b"9" * 5000, headers=auth())
+    bad = client.post(f"/api/api-specs?host={GH}", content=spec_text + b"x: !!int y\n", headers=auth())
     assert bad.status_code == 422 and "can't be read" in bad.json()["detail"]
 
 

@@ -22,7 +22,6 @@ import hashlib
 import ipaddress
 import json
 import re
-import sys
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
@@ -67,16 +66,28 @@ class PolicyImportError(Exception):
     the guardrail routes answer with 409 (a state refusal): this is 422."""
 
 
+# Bounds on what one number, and one mapping's number keys, may cost. A spec's
+# only number keys are its responses' status codes.
+MAX_NUMBER_CHARS = 512
+MAX_NUMBER_KEYS = 1_000
+
+_INT_TAG, _FLOAT_TAG = "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"
+# What a node may be tagged: nothing, `!` (no type), or a core type.
+_TAGS = (None, "!", _INT_TAG, _FLOAT_TAG,
+         *(f"tag:yaml.org,2002:{name}" for name in ("str", "bool", "null", "seq", "map")))
+
+
 class _Loader(yaml.SafeLoader):
     """Safe YAML without aliases (OpenShell never writes one, and expanding
     them is the cheap way to blow up memory) or duplicate keys (OpenShell's
     own loader rejects them, so a file with one isn't its output).
 
     Dates and base-60 numbers (`2026-02-30`, `1:30`) stay text, as YAML 1.2
-    has them: PyYAML raises on an impossible date, and reads a base-60
-    number in time that grows with the square of its length. A whole number
-    as a key is refused past the point where Python's hashes repeat, since
-    keys chosen to collide take as long. Load through `load_yaml`."""
+    has them: PyYAML raises on an impossible date. Only the core tags are
+    read, checked before a node is built: a long `%TAG` prefix is copied
+    into every node that uses it. A mapping takes at most `MAX_NUMBER_KEYS`
+    numbers as keys, because Python's hashes of numbers can be made to
+    collide (its hashes of text can't). Load through `load_yaml`."""
 
     def compose_node(self, parent: Any, index: Any) -> Any:
         if self.check_event(yaml.AliasEvent):
@@ -84,10 +95,18 @@ class _Loader(yaml.SafeLoader):
             raise yaml.constructor.ConstructorError(
                 None, None, "YAML aliases are not accepted", event.start_mark
             )
+        event = self.peek_event()
+        if event.tag not in _TAGS:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"the YAML tag {event.tag[:64]!r} is not accepted", event.start_mark
+            )
         return super().compose_node(parent, index)
 
     def construct_mapping(self, node: Any, deep: bool = False) -> Any:
+        if not isinstance(node, yaml.MappingNode):
+            raise yaml.constructor.ConstructorError(None, None, "expected a mapping", node.start_mark)
         seen: set[Any] = set()
+        numbers = 0
         for key_node, _ in node.value:
             key = self.construct_object(key_node, deep=deep)
             try:
@@ -96,9 +115,10 @@ class _Loader(yaml.SafeLoader):
                 raise yaml.constructor.ConstructorError(
                     None, None, "a mapping key must be a scalar", key_node.start_mark
                 ) from None
-            if isinstance(key, int) and abs(key) >= sys.hash_info.modulus:
+            numbers += isinstance(key, (int, float))
+            if numbers > MAX_NUMBER_KEYS:
                 raise yaml.constructor.ConstructorError(
-                    None, None, "a number too large to be a key", key_node.start_mark
+                    None, None, f"more than {MAX_NUMBER_KEYS} numbers as keys in one mapping", key_node.start_mark
                 )
             if key in seen:
                 raise yaml.constructor.ConstructorError(
@@ -108,8 +128,14 @@ class _Loader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
     def construct_number(self, node: Any) -> Any:
-        """An int or float; base 60 can still be asked for with a tag."""
-        if ":" in self.construct_scalar(node):
+        """An int or float. Base 60 can still be asked for with a tag, and
+        a long hex number would load but not print."""
+        text = self.construct_scalar(node)
+        if len(text) > MAX_NUMBER_CHARS:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"a number of more than {MAX_NUMBER_CHARS} characters", node.start_mark
+            )
+        if ":" in text:
             raise yaml.constructor.ConstructorError(
                 None, None, "base-60 numbers are not accepted", node.start_mark
             )
@@ -118,7 +144,6 @@ class _Loader(yaml.SafeLoader):
         return self.construct_yaml_float(node)
 
 
-_INT_TAG, _FLOAT_TAG = "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"
 _Loader.add_constructor(_INT_TAG, _Loader.construct_number)
 _Loader.add_constructor(_FLOAT_TAG, _Loader.construct_number)
 _Loader.yaml_implicit_resolvers = {
@@ -133,12 +158,22 @@ _Loader.yaml_implicit_resolvers = {
 
 def load_yaml(text: str) -> Any:
     """`text` read by `_Loader`, every failure a `yaml.YAMLError`: PyYAML
-    lets a value it can't convert (`!!int x`, a number past Python's digit
-    limit) out as whatever the conversion raised."""
+    lets a value it can't convert (`!!int x`) out as whatever the
+    conversion raised."""
     try:
         return yaml.load(text, Loader=_Loader)  # noqa: S506 -- a SafeLoader subclass
-    except (ValueError, LookupError, AttributeError, ArithmeticError) as exc:
+    except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError) as exc:
         raise yaml.YAMLError(f"a value that can't be read: {str(exc)[:160]}") from exc
+
+
+def storable(value: Any) -> bool:
+    """Whether what a file held can be stored and answered as UTF-8: an
+    escape in it can write half a surrogate pair, which can't."""
+    try:
+        json.dumps(value, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _load(raw: bytes) -> tuple[str, Any]:
@@ -194,6 +229,8 @@ def parse_policy(raw: bytes) -> dict[str, Any]:
     `base`, the static sections an export starts from (`_base`; None when
     the upload carries none, as the collector's posts don't)."""
     form, document = _load(raw)
+    if not storable(document):
+        raise PolicyImportError(r"it holds half a surrogate pair (`\ud800`), which is no character")
     meta: dict[str, Any] = {"revision": None, "policy_source": None, "sandbox": None}
     if not isinstance(document, dict):
         # The commonest wrong file: the CLI's error text saved in its place

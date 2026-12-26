@@ -155,8 +155,9 @@ def test_allowed_ips_with_and_without_a_host():
     (b"version: 1\nnetwork_policies:\n  a: {endpoints: [{host: x.example, rules: [{deny: {}}]}]}\n", "no allow"),
     (b"version: 1\nnetwork_policies:\n  a: {}\n  a: {}\n", "duplicate key"),
     (b"version: 1\nx: &a [1]\ny: *a\n", "aliases are not accepted"),
-    (b"version: 1\nx: {%d: 1}\n" % (2**61 - 1), "too large to be a key"),
-    (b"version: 1\nx: " + b"9" * 5000, "can't be read"),
+    (b"version: 1\nx: !!int y\n", "can't be read"),
+    pytest.param(b"version: 0x" + b"f" * 5000 + b"\n", "a number of more than", id="long-hex"),
+    (b'version: 1\nnetwork_policies: {"\\ud800": {}}\n', "surrogate"),
     (b"version: 1\n# " + b"x" * osp.MAX_POLICY_BYTES, "over 256 KiB"),
     # A JSON view without its policy body (`policy get` without --full)
     # carries a top-level `version` too, and is still no policy.
