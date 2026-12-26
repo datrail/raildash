@@ -3,6 +3,10 @@
 VENV := .venv
 PY   := $(VENV)/bin/python
 
+# Tests run one worker per core; `make test WORKERS=0` runs them in one process.
+WORKERS ?= auto
+PYTEST  := $(PY) -m pytest -q -n $(WORKERS) --dist worksteal
+
 # The venv build must not leave a half-made .venv behind. The directory is
 # the make target, so if creation or the install fails partway (no
 # python3-venv package, a dropped network) and the directory survives, every
@@ -14,7 +18,7 @@ $(VENV):
 
 test: $(VENV)
 	$(PY) -m py_compile raildash/*.py
-	$(PY) -m pytest -q --ignore=tests/test_browser.py --ignore=tests/test_browser_asp_write_routes.py \
+	$(PYTEST) --ignore=tests/test_browser.py --ignore=tests/test_browser_asp_write_routes.py \
 		--ignore=tests/test_browser_guardrail.py --ignore=tests/test_browser_learning.py \
 		--ignore=tests/test_browser_visibility.py
 
@@ -22,7 +26,7 @@ test: $(VENV)
 # Playwright's Chromium is a large host dependency, while CI and acceptance
 # environments explicitly install it before exercising the real dashboard.
 browser-test: $(VENV)
-	$(PY) -m pytest -q tests/test_browser.py tests/test_browser_asp_write_routes.py \
+	$(PYTEST) tests/test_browser.py tests/test_browser_asp_write_routes.py \
 		tests/test_browser_guardrail.py tests/test_browser_learning.py \
 		tests/test_browser_visibility.py
 
