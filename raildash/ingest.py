@@ -234,16 +234,17 @@ def redact_query(path: Any, names: frozenset[str]) -> Any:
     """`path` with the value of each query parameter named in `names`
     replaced by `REDACTED`, the rest of it as sent; anything that isn't a
     string with a query is returned as it is (DR-329: a query parameter an
-    imported spec declares as an `apiKey` credential)."""
+    imported spec declares as an `apiKey` credential). A `#` ends nothing:
+    a client doesn't send one, and a server that gets one can read the
+    parameters after it."""
     if not names or not isinstance(path, str) or "?" not in path:
         return path
     head, rest = path.split("?", 1)
-    query, hash_, fragment = rest.partition("#")
     parts = []
-    for part in query.split("&"):
+    for part in rest.split("&"):
         name, equals, _value = part.partition("=")
         parts.append(f"{name}={REDACTED}" if equals and unquote_plus(name) in names else part)
-    return f"{head}?{'&'.join(parts)}{hash_}{fragment}"
+    return f"{head}?{'&'.join(parts)}"
 
 
 # A request line's target with a query, wherever it starts in the text (one
@@ -314,7 +315,8 @@ def _split_host_path(request: dict[str, Any]) -> tuple[str | None, str | None]:
     if isinstance(path, str) and "://" in path:
         parts = urlsplit(path)
         host = host or parts.netloc
-        path = parts.path + (f"?{parts.query}" if parts.query else "")
+        # What follows the path is kept as sent: `?#a=b` still has a query.
+        path = parts.path + path[len(re.split(r"[?#]", path, maxsplit=1)[0]):]
 
     if isinstance(host, str):
         host = host.strip() or None

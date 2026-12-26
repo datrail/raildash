@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import time
+from urllib.parse import quote, urlencode
 
 import pytest
 
@@ -13,6 +14,7 @@ from raildash import guardrail as g
 from raildash import sql_statements as sql
 from test_api_specs import call, portal_guardrail, spec
 from test_guardrail import store  # noqa: F401
+from test_guardrail_body_kinds import rest
 from test_guardrail_narrow_uploads import now  # noqa: F401
 
 HOST = "orders.example"
@@ -27,6 +29,13 @@ def orders() -> dict:
     return a.parse_spec(spec({"/v1/query": {"post": {
         "operationId": "queryOrders", "summary": "Read-only.",
         "requestBody": {"content": {"application/json": {"schema": schema}}},
+        "responses": {"200": {"description": "ok"}}}}}, servers=[{"url": f"https://{HOST}"}]))
+
+
+@pytest.fixture()
+def by_url() -> dict:
+    return a.parse_spec(spec({"/v1/query": {"get": {
+        "parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}],
         "responses": {"200": {"description": "ok"}}}}}, servers=[{"url": f"https://{HOST}"}]))
 
 
@@ -197,6 +206,95 @@ def test_a_nested_field_is_read(orders, name, nest):
     assert rows(value, sent(READ), orders) == []
     [row] = rows(value, sent(WRITE), orders)
     assert (row["item"], row["detail"]["field"], row["detail"]["verb"]) == (f"{entry} (writes)", name, "UPDATE")
+
+
+def url(text, more: str = "", method: str = "GET") -> dict:
+    return call(method, f"/v1/query?{urlencode({'q': text})}{more}", host=HOST)
+
+
+def test_a_url_parameter_is_read(by_url):
+    entry = f"{HOST} GET /v1/query ?q"
+    assert g._seeded_statements([url(READ), url("SELECT 1"), call("GET", "/v1/query", host=HOST)], {HOST: by_url}) == {
+        "read_only_statements": [entry]}
+    for other in (WRITE, "Select a gift for Ann"):
+        assert g._seeded_statements([url(READ), url(other)], {HOST: by_url}) == {}
+    value = guardrail_with(read_only_statements=[entry])
+    assert g.guardrail_problems(value) == []
+    assert rows(value, url(READ, "&note=Update+me#delete from b"), by_url) == []
+    for sent in (url(WRITE), url(WRITE, method="HEAD"), url(READ, "&q=drop%20table%20b"), url(READ, "&%71=drop+table+b"),
+                 url(READ, "#;drop table b"), url(READ, f"#&q={quote(WRITE)}"),  # servers read past a raw `#`
+                 call("GET", f"https://{HOST}/v1/query?x=1#&q={quote(WRITE)}", host=HOST)):
+        [row] = rows(value, sent, by_url)
+        assert (row["item"], row["detail"]["field"]) == (f"{entry} (writes)", "?q")
+        assert "c-91" not in json.dumps(row) and "SET" not in json.dumps(row)
+    rules = g.with_item_allowed(value["rules"], row)
+    assert "read_only_statements" not in rules["out_of_spec_calls"]
+
+
+def test_a_url_parameter_and_a_body_field_of_one_name_are_two(orders):
+    def sent(in_url, in_body):
+        return call("POST", f"/v1/query?{urlencode({'sql': in_url})}", {"sql": in_body}, host=HOST)
+    assert g._seeded_statements([sent(READ, WRITE)], {HOST: orders}) == {
+        "read_only_statements": [f"{HOST} POST /v1/query ?sql"]}
+    both = [f"{HOST} POST /v1/query ?sql", ENTRY]
+    assert g._seeded_statements([sent(READ, READ)], {HOST: orders}) == {"read_only_statements": both}
+    value = guardrail_with(read_only_statements=both)
+    assert [row["detail"]["field"] for row in rows(value, sent(WRITE, READ), orders)] == ["?sql"]
+    assert [row["detail"]["field"] for row in rows(value, sent(READ, WRITE), orders)] == ["sql"]
+    # A body RailDash can't read doesn't keep the URL from being read.
+    unread = call("POST", f"/v1/query?{urlencode({'sql': WRITE})}", "not json", host=HOST)
+    assert [row["detail"]["field"] for row in rows(value, unread, orders)] == ["?sql"]
+
+
+def test_a_body_that_is_the_statement_is_read(orders):
+    entry = f"{HOST} POST /v1/query (body)"
+
+    def sent(text, content_type="text/plain"):
+        return rest(HOST, text, content_type=content_type)
+    assert g._seeded_statements([sent(READ), sent("SHOW TABLES")], {HOST: orders}) == {"read_only_statements": [entry]}
+    for other in (WRITE, "id,total\n1,20\n", "Select a gift for Ann"):
+        assert g._seeded_statements([sent(READ), sent(other)], {HOST: orders}) == {}
+    value = guardrail_with(read_only_statements=[entry])
+    assert g.guardrail_problems(value) == []
+    assert rows(value, sent(READ), orders) == []
+    # What the body says it is changes nothing: the server needn't look.
+    for request in (sent(WRITE), sent(WRITE, "application/x-www-form-urlencoded"), sent(WRITE, "application/json"),
+                    sent(json.dumps(WRITE)), sent(f"/* a=b&c */ {WRITE}"), sent({"raw": WRITE})):
+        [row] = rows(value, request, orders)
+        assert (row["item"], row["detail"]["field"], row["detail"]["verb"]) == (f"{entry} (writes)", "(body)", "UPDATE")
+        assert "c-91" not in json.dumps(row)
+    rules = g.with_item_allowed(value["rules"], row)
+    assert "read_only_statements" not in rules["out_of_spec_calls"]
+
+
+def test_a_form_field_is_read(orders):
+    def sent(text, more=""):
+        return rest(HOST, urlencode({"db": "shop", "sql": text}) + more,
+                    content_type="application/x-www-form-urlencoded")
+    assert g._seeded_statements([sent(READ)], {HOST: orders}) == {"read_only_statements": [ENTRY]}
+    value = guardrail_with(read_only_statements=[ENTRY])
+    assert rows(value, sent(READ), orders) == []
+    # A form that is JSON too is read as the form its server gets.
+    tricks = ['{"a&sql=UPDATE b set c = 1&x":1}', '["&sql=UPDATE b set c = 1&x="]',
+              '"&sql=SELECT \'\\u0027\'; UPDATE b set c = 1 --\'&x="']
+    bodies = [*tricks, *({"raw": text} for text in tricks), json.loads(tricks[0])]
+    for request in (sent(WRITE), sent(READ, f"&sql={quote(WRITE)}"), sent(READ, f"&%73ql={quote(WRITE)}"),
+                    *(rest(HOST, body, content_type="Application/x-www-form-urlencoded; charset=utf-8")
+                      for body in bodies)):
+        [row] = rows(value, request, orders)
+        assert (row["item"], row["detail"]["field"]) == (f"{ENTRY} (writes)", "sql")
+
+    # JSON that curl labels as a form proposes its own fields, not pieces of itself.
+    labelled = rest(HOST, json.dumps({"sql": READ, "u": f"http://h/x?a=1&q={READ}"}),
+                    content_type="application/x-www-form-urlencoded")
+    assert g._seeded_statements([labelled], {HOST: orders}) == {"read_only_statements": [ENTRY]}
+
+
+def test_a_long_upload_costs_the_proposal_nothing(orders):
+    upload = rest(HOST, "a=1&" * 500_000, content_type="text/plain")
+    began = time.monotonic()
+    assert g._seeded_statements([upload] * 3 + [query(READ)], {HOST: orders}) == {"read_only_statements": [ENTRY]}
+    assert time.monotonic() - began < 10
 
 
 def test_a_long_document_does_not_keep_a_query_off_the_list(orders):

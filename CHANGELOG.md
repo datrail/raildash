@@ -10,7 +10,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Added
 
-- With an API spec imported, a SQL statement that changes data (`UPDATE`, `DELETE`, `INSERT`, DDL, ...) in a request field where the agent's SQL only read before the lock is an Out-of-spec calls row: `out_of_spec_calls.read_only_statements`, guardrail contract v11 (DR-322).
+- With an API spec imported, a SQL statement that changes data (`UPDATE`, `DELETE`, `INSERT`, DDL, ...) in a request body, a field of it (JSON or form) or a URL parameter where the agent's SQL only read before the lock is an Out-of-spec calls row: `out_of_spec_calls.read_only_statements`, guardrail contract v11 (DR-322).
 - The same for an MCP tool's arguments, with no API spec needed: SQL that changes data in an argument where the agent's SQL only read is a Data actions row. `data_actions.read_only_statements`, guardrail contract v12 (DR-322).
 - Both also read SQL in nested fields and arguments (`query.sql`, `batch[].sql`) (DR-322).
 - An ASP from a newer RailMon rule pack is compared with its baseline when the bundle declares the baseline's pack comparable (`rule_pack_compatible_from` at or below it), instead of reading `CONTRACT_MISMATCH` until a re-lock. What both bundles carry is compared: an attribute or source the baseline carries in no scope is listed with `pack_changed`, not as drift, and an item field no baseline item of that attribute carries is left out of the newer side's items. Such results are drift contract v5 (v1 bundles) and v6 (v2), naming both packs in `rule_packs`; drift-explained gives those changes the cause `pack`. The card says "Compared across rule packs 24 → 25; the pack added 1 attribute." and still offers the re-lock. Any other pack difference, and a bundle without the fields, is `CONTRACT_MISMATCH` as before, and a comparison within one pack is unchanged (DR-367).
@@ -26,6 +26,7 @@ Each PR adds its line under `## Unreleased`.
 ### Fixed
 
 - **Import API spec** and **Import OpenShell policy**: a YAML file with an impossible date (`version: 2026-02-30`) is read; a file with a value that can't be read or stored is refused with why (422). Both answered 500. A YAML file made to be slow or large to read is refused: 575 KB of colliding number keys took 6 s, and 257 KB of long tags 2.7 GB of memory (DR-326).
+- A raw `#` in a captured request line no longer hides the URL parameters after it: some servers read them, so a second account there is a row, and a credential there that the API spec declares is redacted. A call that a capture plan covers is still read up to the `#`, as the plan's contract says (DR-329).
 - A tool name or argument an agent writes with half a surrogate pair (`\ud800`) no longer keeps the proposal from being shown or adopted: captured JSON is read with it spelled out (DR-322).
 
 ## [v0.2.0-rc.25] - 2026-12-10

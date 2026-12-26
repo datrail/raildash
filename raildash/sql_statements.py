@@ -24,11 +24,14 @@ import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any
+from urllib.parse import parse_qsl
 
 # What a field's value is: a query that reads from something, a statement
 # that says nothing either way (`SELECT 1`, `SHOW TABLES`, `BEGIN`), or a
 # write or no SQL at all.
 QUERY, NEUTRAL, OTHER = "query", "neutral", "other"
+# The name of a request's whole body, where the body is the statement.
+BODY = "(body)"
 # The longest text read (under half a second), and what `write_verb` answers for a longer one.
 MAX_CHARS = 200_000
 TOO_LONG = "too long"
@@ -287,6 +290,30 @@ def fields(value: Any, only: Collection[str] | None = None) -> dict[str, list[st
                     found.setdefault(at, []).append(child)
             elif isinstance(child, (dict, list)):
                 stack.append((at, child))
+    return found
+
+
+def parameters(target: Any, only: Collection[str] | None = None) -> dict[str, list[str]]:
+    """The values in the query of a request's target, as sent, by field
+    name: `?q` for a parameter `q`, since a body field can be called `q`
+    too. A `#` ends nothing: a client doesn't send one, and a server that
+    gets one can read what follows it. `only` is as for `fields`."""
+    found: dict[str, list[str]] = {}
+    query = target.partition("?")[2] if isinstance(target, str) else ""
+    for name, value in parse_qsl(query):
+        at = f"?{name}"
+        if len(at) <= _MAX_FIELD if only is None else at in only:
+            found.setdefault(at, []).append(value)
+    return found
+
+
+def form(text: str, only: Collection[str] | None = None) -> dict[str, list[str]]:
+    """The values of a form's fields, by their names, from the body's text
+    as sent. `only` is as for `fields`."""
+    found: dict[str, list[str]] = {}
+    for name, value in parse_qsl(text):
+        if len(name) <= _MAX_FIELD if only is None else name in only:
+            found.setdefault(name, []).append(value)
     return found
 
 
