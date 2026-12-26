@@ -25,6 +25,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Fixed
 
+- **Import API spec** and **Import OpenShell policy**: a YAML file with an impossible date (`version: 2026-02-30`) is read, and one with a number too long to convert is refused with why (422); both answered 500. A YAML file made to be slow (keys chosen to collide, or a long base-60 number) no longer holds the import: 575 KB took 6 s, growing with the square (DR-326).
 - A tool name or argument an agent writes with half a surrogate pair (`\ud800`) no longer keeps the proposal from being shown or adopted: captured JSON is read with it spelled out (DR-322).
 
 ## [v0.2.0-rc.25] - 2026-12-10

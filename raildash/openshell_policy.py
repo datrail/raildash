@@ -22,6 +22,7 @@ import hashlib
 import ipaddress
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
@@ -69,7 +70,13 @@ class PolicyImportError(Exception):
 class _Loader(yaml.SafeLoader):
     """Safe YAML without aliases (OpenShell never writes one, and expanding
     them is the cheap way to blow up memory) or duplicate keys (OpenShell's
-    own loader rejects them, so a file with one isn't its output)."""
+    own loader rejects them, so a file with one isn't its output).
+
+    Dates and base-60 numbers (`2026-02-30`, `1:30`) stay text, as YAML 1.2
+    has them: PyYAML raises on an impossible date, and reads a base-60
+    number in time that grows with the square of its length. A whole number
+    as a key is refused past the point where Python's hashes repeat, since
+    keys chosen to collide take as long. Load through `load_yaml`."""
 
     def compose_node(self, parent: Any, index: Any) -> Any:
         if self.check_event(yaml.AliasEvent):
@@ -89,12 +96,49 @@ class _Loader(yaml.SafeLoader):
                 raise yaml.constructor.ConstructorError(
                     None, None, "a mapping key must be a scalar", key_node.start_mark
                 ) from None
+            if isinstance(key, int) and abs(key) >= sys.hash_info.modulus:
+                raise yaml.constructor.ConstructorError(
+                    None, None, "a number too large to be a key", key_node.start_mark
+                )
             if key in seen:
                 raise yaml.constructor.ConstructorError(
                     None, None, f"duplicate key {key!r}", key_node.start_mark
                 )
             seen.add(key)
         return super().construct_mapping(node, deep=deep)
+
+    def construct_number(self, node: Any) -> Any:
+        """An int or float; base 60 can still be asked for with a tag."""
+        if ":" in self.construct_scalar(node):
+            raise yaml.constructor.ConstructorError(
+                None, None, "base-60 numbers are not accepted", node.start_mark
+            )
+        if node.tag == _INT_TAG:
+            return self.construct_yaml_int(node)
+        return self.construct_yaml_float(node)
+
+
+_INT_TAG, _FLOAT_TAG = "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"
+_Loader.add_constructor(_INT_TAG, _Loader.construct_number)
+_Loader.add_constructor(_FLOAT_TAG, _Loader.construct_number)
+_Loader.yaml_implicit_resolvers = {
+    first: [
+        (tag, re.compile("(?![^:]*:)" + pattern.pattern, pattern.flags) if tag in (_INT_TAG, _FLOAT_TAG) else pattern)
+        for tag, pattern in resolvers
+        if tag != "tag:yaml.org,2002:timestamp"
+    ]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
+def load_yaml(text: str) -> Any:
+    """`text` read by `_Loader`, every failure a `yaml.YAMLError`: PyYAML
+    lets a value it can't convert (`!!int x`, a number past Python's digit
+    limit) out as whatever the conversion raised."""
+    try:
+        return yaml.load(text, Loader=_Loader)  # noqa: S506 -- a SafeLoader subclass
+    except (ValueError, LookupError, AttributeError, ArithmeticError) as exc:
+        raise yaml.YAMLError(f"a value that can't be read: {str(exc)[:160]}") from exc
 
 
 def _load(raw: bytes) -> tuple[str, Any]:
@@ -119,7 +163,7 @@ def _load(raw: bytes) -> tuple[str, Any]:
             except ValueError as exc:
                 raise PolicyImportError(f"not valid JSON: {exc}") from exc
         try:
-            return "yaml", yaml.load(text, Loader=_Loader)  # noqa: S506 -- a SafeLoader subclass
+            return "yaml", load_yaml(text)
         except yaml.YAMLError as exc:
             raise PolicyImportError(f"not valid YAML: {_first_line(str(exc))}") from exc
     except RecursionError as exc:

@@ -113,11 +113,12 @@ def _load(raw: bytes) -> Any:
         import yaml
 
         # The OpenShell import's safe loader: no aliases (the cheap way to
-        # blow up memory), no duplicate or non-scalar keys.
-        from .openshell_policy import _Loader
+        # blow up memory), no duplicate or non-scalar keys, and nothing
+        # whose reading time grows with the square of the file.
+        from .openshell_policy import load_yaml
 
         try:
-            return yaml.load(text, Loader=_Loader)  # noqa: S506 -- a SafeLoader subclass
+            return load_yaml(text)
         except yaml.YAMLError as exc:
             first = str(exc).strip().splitlines()[0] if str(exc).strip() else "unreadable"
             raise SpecImportError(f"not valid YAML: {first[:200]}") from exc
