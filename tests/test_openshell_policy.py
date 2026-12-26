@@ -174,6 +174,23 @@ def test_a_file_that_isnt_a_policy_is_an_error_never_an_empty_list(raw, message)
         osp.parse_policy(raw)
 
 
+def test_a_document_json_reads_but_cannot_write_is_refused(monkeypatch):
+    """Python 3.15 reads JSON nested deeper than it can write."""
+    deep: dict = {}
+    for _ in range(100_000):
+        deep = {"a": deep}
+    monkeypatch.setattr(osp, "_load", lambda raw: ("json", {"version": 1, "network_policies": {}, "x": deep}))
+    with pytest.raises(osp.PolicyImportError, match="nested too deeply"):
+        osp.parse_policy(b"")
+
+
+def test_a_character_written_as_two_escapes_is_read_as_one():
+    raw = b'version: 1\nnote: "a \\ud83d\\ude00"\nnetwork_policies: {"\\ud83d\\ude00": {}}\n'
+    assert osp.load_yaml(raw.decode()) == {
+        "version": 1, "note": "a \U0001f600", "network_policies": {"\U0001f600": {}}}
+    assert osp.parse_policy(raw)["endpoints"] == []
+
+
 def test_a_policy_with_no_network_rules_is_one_with_no_endpoints():
     # Not a failure: OpenShell's deny-by-default with nothing allowed.
     assert osp.parse_policy(b"version: 1\nfilesystem_policy: {read_only: [/usr]}\n")["endpoints"] == []

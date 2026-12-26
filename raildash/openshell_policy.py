@@ -72,6 +72,7 @@ MAX_NUMBER_CHARS = 512
 MAX_NUMBER_KEYS = 1_000
 
 _INT_TAG, _FLOAT_TAG = "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"
+_SURROGATE = re.compile("[\\ud800-\\udfff]")
 # What a node may be tagged: nothing, `!` (no type), or a core type.
 _TAGS = (None, "!", _INT_TAG, _FLOAT_TAG,
          *(f"tag:yaml.org,2002:{name}" for name in ("str", "bool", "null", "seq", "map")))
@@ -127,6 +128,14 @@ class _Loader(yaml.SafeLoader):
             seen.add(key)
         return super().construct_mapping(node, deep=deep)
 
+    def construct_scalar(self, node: Any) -> Any:
+        """A scalar, a character written as two escapes (`\\ud83d\\ude00`)
+        read as one, as JSON reads it."""
+        value = super().construct_scalar(node)
+        if node.style == '"' and _SURROGATE.search(value):
+            return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+        return value
+
     def construct_number(self, node: Any) -> Any:
         """An int or float. Base 60 can still be asked for with a tag, and
         a long hex number would load but not print."""
@@ -157,9 +166,9 @@ _Loader.yaml_implicit_resolvers = {
 
 
 def load_yaml(text: str) -> Any:
-    """`text` read by `_Loader`, every failure a `yaml.YAMLError`: PyYAML
-    lets a value it can't convert (`!!int x`) out as whatever the
-    conversion raised."""
+    """`text` read by `_Loader`, what it can't read a `yaml.YAMLError`:
+    PyYAML lets a value it can't convert (`!!int x`) out as whatever the
+    conversion raised. A file nested too deeply is a `RecursionError`."""
     try:
         return yaml.load(text, Loader=_Loader)  # noqa: S506 -- a SafeLoader subclass
     except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError) as exc:
@@ -229,7 +238,11 @@ def parse_policy(raw: bytes) -> dict[str, Any]:
     `base`, the static sections an export starts from (`_base`; None when
     the upload carries none, as the collector's posts don't)."""
     form, document = _load(raw)
-    if not storable(document):
+    try:
+        readable = storable(document)
+    except RecursionError as exc:  # json reads deeper than it writes on Python 3.15
+        raise PolicyImportError("nested too deeply to be a policy") from exc
+    if not readable:
         raise PolicyImportError(r"it holds half a surrogate pair (`\ud800`), which is no character")
     meta: dict[str, Any] = {"revision": None, "policy_source": None, "sandbox": None}
     if not isinstance(document, dict):
