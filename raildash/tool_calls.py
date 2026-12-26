@@ -173,8 +173,8 @@ def extract_tool_calls(
 
     A call is `{class, tool, endpoint, arguments_bytes, undeclared,
     content_kinds, destination, streamed, schema_known, schema_fallback,
-    texts}`; `texts` is its top-level string arguments, to be judged; no
-    row holds them.
+    arguments}`; `arguments` is what the call sent, to be judged; no row
+    holds it.
     The schema a call is checked against (§4.3):
 
     - requested: the tool list in the same request; when the request body
@@ -218,8 +218,7 @@ def extract_tool_calls(
             "streamed": streamed,
             "schema_known": schema_known,
             "schema_fallback": schema_fallback,
-            "texts": {name: value for name, value in arguments.items() if isinstance(value, str)}
-            if isinstance(arguments, dict) else {},
+            "arguments": arguments if isinstance(arguments, dict) else {},
         })
 
     messages = body if isinstance(body, list) else [body]

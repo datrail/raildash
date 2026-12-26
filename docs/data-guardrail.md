@@ -168,10 +168,13 @@ An operation that takes a query as text (`POST /v1/query` with a `sql`
 field) looks the same whether the statement reads or changes data. A
 guardrail with `out_of_spec_calls.read_only_statements` (contract v11) lists
 the JSON body fields in which the agent's SQL only reads, as `<host>
-<METHOD> <path template> <field>`. A statement there that changes data, or
+<METHOD> <path template> <field>`. A nested field is named by its path:
+`query.sql` in an object, `batch[].sql` in an array, whose items share one
+name. A statement there that changes data, or
 may, is a row: INSERT, UPDATE, DELETE, MERGE, `SELECT ... INTO`, DDL, CALL
-and the like, and one over 200,000 characters, which isn't read. (In tool
-calls, neither is what one request holds past 400,000.) The panel
+and the like, and one over 200,000 characters, which isn't read. Neither is
+what the listed fields of one request hold past 400,000, a short text
+counting as 64. The panel
 says "POST /v1/query ran UPDATE in sql, where this agent's SQL only read".
 The row never holds the statement. **Allow this** takes the field off the
 list.
@@ -184,14 +187,14 @@ through, isn't listed; add one with **Edit**.
 The same goes for an MCP tool that takes SQL (`query` with a `sql` argument),
 with no API spec needed. `data_actions.read_only_statements` (contract v12)
 lists the arguments in which the agent's SQL only reads, as `{"tool": ...,
-"argument": ...}`, and the proposal fills it from the tool calls in the
+"argument": ...}` with nested arguments named the same way, and the proposal fills it from the tool calls in the
 window. A write there is a Data actions row, even when the tool is allowed to
 update or delete: this is about what this agent's SQL did, not what the tool
 can do. **Allow this** takes the argument off the list.
 
 The words of the statement are read, not the database's rules. A function or
 a procedure called by its bare name that writes (`SELECT setval(...)`) isn't
-caught, nor is SQL in a nested field or argument, or in the URL. The dialect
+caught, nor is SQL in the URL. The dialect
 isn't known, so a text is read as MySQL quotes and comments and as the
 others do. Where the two differ, as on a `#` comment, a `--` one with no space
 after it or a backslash before a quote, a write's words inside the comment or the string count too

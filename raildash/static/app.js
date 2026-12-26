@@ -2296,7 +2296,7 @@ function describeSessionRow(detail) {
   if (detail.kind === "statement_write") {
     // An API's body field, or an MCP tool's argument.
     const asked = detail.tool ? detail.tool : `${detail.method} ${detail.template}`;
-    const ran = detail.verb ? `ran ${detail.verb}` : "sent a statement too long to read";
+    const ran = detail.verb ? `ran ${detail.verb}` : "sent more SQL than RailDash reads";
     return `${asked} ${ran} in ${detail.field || detail.argument}, where this agent's SQL only read`;
   }
   const credentials = Array.isArray(detail.credentials) && detail.credentials.length

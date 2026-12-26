@@ -552,7 +552,7 @@ class DataActionsStore:
                 "content_kinds": list(call.get("content_kinds") or []),
                 "endpoint": call["endpoint"] or None,
                 "wire_tool": call["tool"],
-                "texts": call.get("texts") or {},
+                "arguments": call.get("arguments") or {},
                 "not_offered": False,
             })
         return out
@@ -589,17 +589,18 @@ class DataActionsStore:
         # made after the window, an undeclared upload among them.
         called: dict[str, set[str]] = {}
         weak: dict[str, list[str]] = {}  # called tools with a weak read: their reasons
-        read: list[dict[str, Any]] = []
+        statements: dict[tuple[str, str], set[str]] = {}
         for request in requests:
             raw = request.get("raw")
             if isinstance(raw, str) and not any(marker in raw for marker in _CALL_MARKERS):
                 continue  # no call can be in it; an unreadable POST isn't a call to allow
             ref = capture_ref(request)
             found = self._extract_calls(request, ref)
-            for call in self._calls_for_rule(ref, found["calls"]):
+            calls = self._calls_for_rule(ref, found["calls"])
+            g.add_argument_kinds(statements, calls)
+            for call in calls:
                 if call["unreadable"] or not g.judged_tool(call["tool"]):
                     continue
-                read.append(call)
                 actions = set(call["classified"])
                 if call["undeclared"]:
                     actions.add(da.UPLOAD)
@@ -647,7 +648,7 @@ class DataActionsStore:
             {"tool": tool, "actions": [action for action in order if action in actions]}
             for tool, actions in sorted(called.items())
         ]
-        rule.update(g.read_only_arguments(read))  # DR-322
+        rule.update(g.read_only_arguments(statements))  # DR-322
         return {"rule": rule, "blocked_until_allowed": blocked}
 
     def data_action_tool(self, name: str) -> dict[str, Any] | None:

@@ -1786,12 +1786,12 @@ def credential_violations(
     )]
 
 
-def _body_texts(
+def _operation_body(
     interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any]
-) -> tuple[dict[str, Any], dict[str, str]] | None:
-    """The operation of the spec a captured request matches, and the text
-    of each top-level string field of its JSON object body; None when there
-    is no such operation or body, or the capture can't be read."""
+) -> tuple[dict[str, Any], dict[str, Any] | list[Any]] | None:
+    """The operation of the spec a captured request matches, and its JSON
+    body; None when there is no such operation or body, or the capture
+    can't be read."""
     from . import session_binding
 
     request = _request_of(interaction) if host is not None else None
@@ -1801,9 +1801,9 @@ def _body_texts(
     if operation is None:
         return None
     body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
-    if not parsed or not isinstance(body, dict):
+    if not isinstance(body, list) and not (parsed and isinstance(body, dict)):
         return None
-    return operation, {name: value for name, value in body.items() if isinstance(value, str)}
+    return operation, body
 
 
 def statement_violations(
@@ -1813,20 +1813,22 @@ def statement_violations(
     """`out_of_spec_calls` for a SQL statement that writes in a body field
     where the agent's only read (DR-322): `listed` is the version's
     `read_only_statements`. The row is keyed by the entry and ` (writes)`,
-    and names the statement's verb (null for one too long to read), never
+    and names the statement's verb (null for more SQL than is read), never
     its text."""
     from . import api_specs, sql_statements
 
     entries = set(listed)
-    found = _body_texts(interaction, host, spec) if entries else None
+    found = _operation_body(interaction, host, spec) if entries else None
     if found is None:
         return []
-    operation, texts = found
-    prefix = _operation_entry(str(host), operation)
+    operation, body = found
+    prefix = _operation_entry(str(host), operation) + " "
+    names = {entry[len(prefix):] for entry in entries if entry.startswith(prefix)}
     rows = []
-    for field, text in texts.items():
-        entry = f"{prefix} {field}"
-        verb = sql_statements.write_verb(text) if entry in entries else None
+    budget = [sql_statements.REQUEST_CHARS]
+    for field, texts in sql_statements.fields(body, names).items():
+        entry = prefix + field
+        verb = sql_statements.first_write(texts, budget)
         if verb is not None:
             rows.append(_violation(
                 "out_of_spec_calls", f"{entry} (writes)", OBSERVED, source, kind=STATEMENT_WRITE, host=host,
@@ -2819,23 +2821,29 @@ def _argument_entry(detail: Mapping[str, Any]) -> dict[str, Any]:
     return {"tool": detail.get("tool"), "argument": detail.get("argument")}
 
 
-def read_only_arguments(calls: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """The proposal's `data_actions.read_only_statements` (DR-322): each
-    argument of an MCP tool that carried a SQL query in the window's `calls`
-    and nothing but SQL that only reads; `{}` when there is none."""
+def add_argument_kinds(seen: dict[tuple[str, str], set[str]], calls: Iterable[Mapping[str, Any]]) -> None:
+    """Add what the SQL in one request's MCP `calls` does, by tool and
+    argument, to `seen`, for `read_only_arguments`."""
     from . import sql_statements
 
-    kinds: dict[tuple[str, str], set[str]] = {}
+    texts: dict[tuple[str, str], list[str]] = {}
     for call in calls:
-        if call.get("unreadable") or not judged_tool(call["tool"]):
-            continue
-        for argument, text in (call.get("texts") or {}).items():
-            seen = kinds.setdefault((call["tool"], argument), set())
-            if sql_statements.OTHER not in seen:
-                seen.add(sql_statements.kind(text))
-    entries = [{"tool": tool, "argument": argument} for (tool, argument), seen in sorted(kinds.items())
-               if sql_statements.QUERY in seen and sql_statements.OTHER not in seen]
+        if not call.get("unreadable") and judged_tool(call["tool"]):
+            for argument, found in sql_statements.fields(call.get("arguments")).items():
+                texts.setdefault((call["tool"], argument), []).extend(found)
+    sql_statements.add_kinds(seen, texts)
+
+
+def read_only_arguments(seen: Mapping[tuple[str, str], set[str]]) -> dict[str, Any]:
+    """The proposal's `data_actions.read_only_statements` (DR-322): each
+    argument of an MCP tool that carried a SQL query in the window
+    (`add_argument_kinds`) and nothing but SQL that only reads; `{}` when
+    there is none."""
+    from . import sql_statements
+
+    entries = [{"tool": tool, "argument": argument} for tool, argument in sql_statements.read_only(seen)]
     entries = [entry for entry in entries if _ARGUMENT_ENTRY.is_valid(entry)][:_V12_STATEMENTS["maxItems"]]
+    entries.sort(key=lambda entry: (entry["tool"], entry["argument"]))
     return {STATEMENT_MEMBER: entries} if entries else {}
 
 
@@ -2849,19 +2857,14 @@ def _argument_statements(
     from . import sql_statements
 
     rows = []
-    for entry in rule.get(STATEMENT_MEMBER, ()):
-        if entry["tool"] != call["tool"]:
-            continue
-        text = (call.get("texts") or {}).get(entry["argument"])
-        if text is None:
-            continue
-        if len(text) <= sql_statements.MAX_CHARS:  # a longer one isn't read
-            budget[0] -= len(text)
-        verb = sql_statements.write_verb(text) if budget[0] >= 0 else sql_statements.TOO_LONG
+    tool = call["tool"]
+    names = {entry["argument"] for entry in rule.get(STATEMENT_MEMBER, ()) if entry["tool"] == tool}
+    for argument, texts in (sql_statements.fields(call.get("arguments"), names) if names else {}).items():
+        verb = sql_statements.first_write(texts, budget)
         if verb is not None:
             rows.append(_violation(
-                DATA_ACTIONS, f"{entry['tool']} {entry['argument']} (writes)", call.get("class") or OBSERVED, source,
-                kind=STATEMENT_WRITE, tool=entry["tool"], argument=entry["argument"],
+                DATA_ACTIONS, f"{tool} {argument} (writes)", call.get("class") or OBSERVED, source,
+                kind=STATEMENT_WRITE, tool=tool, argument=argument,
                 verb=None if verb == sql_statements.TOO_LONG else verb, endpoint=call.get("endpoint")))
     return rows
 
@@ -2876,7 +2879,7 @@ def evaluate_data_actions(
     """`data_actions` against one request's calls (design §4.4).
 
     Each call is `{tool, class, actions, unclassified, unreadable,
-    undeclared, bytes, content_kinds, endpoint, texts}` as the store worked it out
+    undeclared, bytes, content_kinds, endpoint, arguments}` as the store worked it out
     (`DataActionsStore._calls_for_rule`): its actions from the tool's
     classification, `upload` added for an undeclared argument (`weak_read`
     and `reasons` are for the proposal; the rule doesn't read them). A version's
@@ -2891,7 +2894,7 @@ def evaluate_data_actions(
         return []
     source = _interaction_source(interaction)
     found: dict[str, dict[str, Any]] = {}
-    budget = [2 * sql_statements.MAX_CHARS]
+    budget = [sql_statements.REQUEST_CHARS]
     for call in calls:
         tool = call["tool"]
         if call.get("unreadable"):
@@ -3576,21 +3579,19 @@ def _seeded_statements(
     there is none."""
     from . import sql_statements
 
-    kinds: dict[str, set[str]] = {}
+    seen: dict[tuple[str, str], set[str]] = {}
     for request in requests:
         host = normalize_host(request.get("host"))
         spec = (specs or {}).get(host or "")
-        found = _body_texts(request, host, spec) if spec else None
+        found = _operation_body(request, host, spec) if spec else None
         if found is None:
             continue
         prefix = _operation_entry(str(host), found[0])
-        for field, text in found[1].items():
-            seen = kinds.setdefault(f"{prefix} {field}", set())
-            if sql_statements.OTHER not in seen:
-                seen.add(sql_statements.kind(text))
-    entries = sorted(entry for entry, seen in kinds.items()
-                     if sql_statements.QUERY in seen and sql_statements.OTHER not in seen and allowed_operation_problems(entry, STATEMENT_MEMBER) == [])
-    return {STATEMENT_MEMBER: entries[:_V11_STATEMENTS["maxItems"]]} if entries else {}
+        sql_statements.add_kinds(seen, {(prefix, field): texts
+                                        for field, texts in sql_statements.fields(found[1]).items()})
+    entries = [entry for entry in map(" ".join, sql_statements.read_only(seen))
+               if allowed_operation_problems(entry, STATEMENT_MEMBER) == []]
+    return {STATEMENT_MEMBER: sorted(entries[:_V11_STATEMENTS["maxItems"]])} if entries else {}
 
 
 def _seeded_destinations(

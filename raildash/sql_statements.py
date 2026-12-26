@@ -21,6 +21,9 @@ closed: the time is linear in it.
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from typing import Any
 
 # What a field's value is: a query that reads from something, a statement
 # that says nothing either way (`SELECT 1`, `SHOW TABLES`, `BEGIN`), or a
@@ -29,6 +32,14 @@ QUERY, NEUTRAL, OTHER = "query", "neutral", "other"
 # The longest text read (under half a second), and what `write_verb` answers for a longer one.
 MAX_CHARS = 200_000
 TOO_LONG = "too long"
+# What one request's texts may cost to read, in characters, the shortest text
+# counting as `_TEXT_CHARS`: past it they count as too long.
+REQUEST_CHARS = 2 * MAX_CHARS
+_TEXT_CHARS = 64
+# The longest name of a field a proposal lists, as v12 holds one, and how
+# many fields it tells apart.
+_MAX_FIELD = 256
+_MAX_SEEN = 50_000
 
 # Verbs that write wherever they stand as a statement's own word: SQL Server
 # needs no `;` between statements, and a CTE or an IF puts them inside one.
@@ -53,6 +64,9 @@ _PRAGMA_READS = frozenset({
     "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list",
     "foreign_key_check", "integrity_check", "quick_check",
 })
+# What a text that `kind` reads as a query or as neutral starts with, blanks and
+# `(` aside: a word of those two, a comment, or nothing.
+_MAYBE_SQL = re.compile(rf"[\s(;\ufeff]*(?:--|/\*|\#|(?:with|{'|'.join(sorted(_NEUTRAL_FIRST))})\b|\Z)", re.I)
 # What the statement EXPLAIN explains starts with; the words before it are options.
 _EXPLAINED = _VERBS | {"select", "with", "replace", "table", "values", "declare", "refresh"}
 # Words a select list holds between names, so three names in a row are prose.
@@ -247,3 +261,99 @@ def kind(text: object) -> str:
     if not sound:
         return OTHER
     return QUERY if any(QUERY in found for found in sound) else NEUTRAL
+
+
+def fields(value: Any, only: Collection[str] | None = None) -> dict[str, list[str]]:
+    """The strings in a JSON object or array, by the name of their field:
+    `sql`, `query.sql` in an object, `batch[].sql` in an array, whose items
+    share one name. Two fields can share a name too (`{"a.b": ...}` and
+    `{"a": {"b": ...}}`), so a name has every string found under it. `only`
+    is the names wanted; without it, all a contract can hold."""
+    longest = _MAX_FIELD if only is None else max(map(len, only), default=0)
+    found: dict[str, list[str]] = {}
+    stack: list[tuple[str, Any]] = [("", value)]
+    while stack:
+        name, node = stack.pop()
+        if isinstance(node, dict):
+            lead = f"{name}." if node is not value else ""
+            children = ((lead + key, child) for key, child in node.items() if len(lead) + len(key) <= longest)
+        elif isinstance(node, list) and len(name) + 2 <= longest:
+            children = ((f"{name}[]", child) for child in node)
+        else:
+            continue
+        for at, child in children:
+            if isinstance(child, str):
+                if only is None or at in only:
+                    found.setdefault(at, []).append(child)
+            elif isinstance(child, (dict, list)):
+                stack.append((at, child))
+    return found
+
+
+def _cost(text: str) -> int:
+    """What reading a text takes of `REQUEST_CHARS`: nothing past
+    `MAX_CHARS`, since it isn't read."""
+    return max(len(text), _TEXT_CHARS) if len(text) <= MAX_CHARS else 0
+
+
+def _affordable(texts: Iterable[str], budget: list[int]) -> Iterator[str | None]:
+    """Each text, or None once `budget`, what is left of the request's
+    `REQUEST_CHARS`, is spent. Blank texts say nothing and are left out."""
+    for text in texts:
+        if not text or text.isspace():
+            continue
+        budget[0] -= _cost(text)
+        yield text if budget[0] >= 0 else None
+
+
+def first_write(texts: Iterable[str], budget: list[int]) -> str | None:
+    """`write_verb` of the first of a field's texts that has one."""
+    for text in _affordable(texts, budget):
+        verb = TOO_LONG if text is None else write_verb(text)
+        if verb is not None:
+            return verb
+    return None
+
+
+# A field by what carries it (an operation, a tool) and its name.
+Field = tuple[str, str]
+
+
+def _depth(field: Field) -> int:
+    return field[1].count(".") + field[1].count("[]")
+
+
+def add_kinds(seen: dict[Field, set[str]], texts: Mapping[Field, list[str]]) -> None:
+    """Add to each field's kinds in `seen` those of one request's `texts`,
+    up to `OTHER`, after which nothing can change what the field is. A
+    field that holds anything but SQL is told by its first word and costs
+    nothing; of the rest the least nested are read first, then the cheapest."""
+    left = []
+    for field, found in texts.items():
+        # Ids used as keys make a field each: only so many are told apart.
+        if field not in seen and len(seen) >= _MAX_SEEN and _depth(field):
+            continue
+        known = seen.setdefault(field, set())
+        if OTHER in known:
+            continue
+        if all(map(_MAYBE_SQL.match, found)):
+            left.append(field)
+        else:
+            known.add(OTHER)
+    budget = [REQUEST_CHARS]
+    for field in sorted(left, key=lambda field: (_depth(field), sum(map(_cost, filter(str.strip, texts[field]))))):
+        for text in _affordable(texts[field], budget):
+            seen[field].add(OTHER if text is None else kind(text))
+            if OTHER in seen[field]:
+                break
+
+
+def read_only(seen: Mapping[Field, set[str]]) -> list[Field]:
+    """The fields that carried a query and nothing but SQL that only reads.
+    The least nested first, then those with the fewest beside them under one
+    top-level field: ids used as keys (`queries.<id>.sql`) make a field each,
+    and must not crowd out the others when the list is cut."""
+    found = [field for field, known in seen.items() if QUERY in known and OTHER not in known]
+    tops = {field: (field[0], re.split(r"\.|\[\]", field[1], maxsplit=1)[0]) for field in found}
+    beside = Counter(tops.values())
+    return sorted(found, key=lambda field: (_depth(field), beside[tops[field]] if _depth(field) else 0, field))
