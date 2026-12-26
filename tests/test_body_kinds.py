@@ -250,10 +250,10 @@ def test_a_repeated_key_hides_nothing():
 
 def test_hostile_texts_are_read_in_linear_time():
     import time
-    start = time.monotonic()
+    start = time.process_time()
     assert kind({"query": "#\n" * 1_000_000})["step"] == bk.STEP_HARD
     assert bk.path_template("/" + "a1" * 50_000 + "!") .startswith("/a1")
-    assert time.monotonic() - start < 2
+    assert time.process_time() - start < 2
 
 
 def test_with_no_recorded_size_a_body_isnt_parameters():
@@ -294,10 +294,10 @@ def test_graphql_query_text_is_exempt_from_the_1_kib_string_up_to_4_kib():
 
 def test_comments_before_a_graphql_document_are_read_in_linear_time():
     import time
-    start = time.monotonic()
+    start = time.process_time()
     for text in ("#" * 5000, "# \n" * 2000 + "x", "#    \n" * 2000 + "x"):
         assert gql(text)["kind"] != bk.PARAMETERS
-    assert time.monotonic() - start < 1
+    assert time.process_time() - start < 1
     assert bk.looks_like_graphql({"query": "# c\r\n  # d\n query { a }"})
 
 

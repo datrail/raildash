@@ -79,9 +79,9 @@ def test_the_wire_outranks_the_model_asking(order):
 
 def test_what_one_request_makes_it_read_is_bounded():
     many = [judged(READ.ljust(sql.MAX_CHARS)) for _ in range(256)]
-    began = time.monotonic()
+    began = time.process_time()
     found = evaluate(allowing(ENTRY), many)
-    assert time.monotonic() - began < 5  # reading them all takes a minute or more
+    assert time.process_time() - began < 5  # reading them all takes a minute or more
     assert set(found) == {ITEM} and found[ITEM]["detail"]["verb"] is None
     assert evaluate(allowing(ENTRY), many[:2]) == {}
 
@@ -223,6 +223,6 @@ def test_two_names_spelled_alike_keep_both_values():
 def test_many_names_spelled_alike_take_linear_time():
     names = ["".join(half) for half in itertools.product(("\\ud800", "\\\\ud800"), repeat=14)]
     text = "{" + ",".join(f'"{name}": 1' for name in names) + "}"
-    began = time.monotonic()
+    began = time.process_time()
     assert len(loads(text)) == len(names) == 2 ** 14
-    assert time.monotonic() - began < 2  # searching from the start each time takes a minute
+    assert time.process_time() - began < 2  # searching from the start each time takes a minute

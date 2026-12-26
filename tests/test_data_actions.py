@@ -437,9 +437,9 @@ def test_a_huge_schema_classifies_quickly_with_bounded_reasons():
     import time
 
     props = {f"p{i}": {"type": "string", "format": "byte"} for i in range(100_000)}
-    started = time.monotonic()
+    started = time.process_time()
     result = da.classify("sync", [schema(properties=props)])
-    assert time.monotonic() - started < 10
+    assert time.process_time() - started < 10
     assert result["actions"] == ["upload"]
     assert len(result["reasons"]) <= da.MAX_REASONS
 

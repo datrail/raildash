@@ -359,9 +359,9 @@ def test_segments_match_without_a_regex(template, value, fits):
 def test_matching_a_crafted_path_stays_linear():
     import time
     index = a.parse_spec(spec({"/f/{a}.{b}.{c}.{d}.json": {"post": {}}}))
-    start = time.monotonic()
+    start = time.process_time()
     assert a.match(index, "POST", "/f/" + "a." * 50_000) is None
-    assert time.monotonic() - start < 1.0
+    assert time.process_time() - start < 1.0
 
 
 def test_between_equal_matches_a_marked_operation_wins():
