@@ -15,9 +15,11 @@ Each PR adds its line under `## Unreleased`.
 - Both also read SQL in nested fields and arguments (`query.sql`, `batch[].sql`) (DR-322).
 - An ASP from a newer RailMon rule pack is compared with its baseline when the bundle declares the baseline's pack comparable (`rule_pack_compatible_from` at or below it), instead of reading `CONTRACT_MISMATCH` until a re-lock. What both bundles carry is compared: an attribute or source the baseline carries in no scope is listed with `pack_changed`, not as drift, and an item field no baseline item of that attribute carries is left out of the newer side's items. Such results are drift contract v5 (v1 bundles) and v6 (v2), naming both packs in `rule_packs`; drift-explained gives those changes the cause `pack`. The card says "Compared across rule packs 24 → 25; the pack added 1 attribute." and still offers the re-lock. Any other pack difference, and a bundle without the fields, is `CONTRACT_MISMATCH` as before, and a comparison within one pack is unchanged (DR-367).
 - With alerts on (`RAILDASH_NOTIFY_URL`), a `learning_ended` event goes out once when a new agent's learning period is over and it has no baseline yet, linking to its review in the Guardrail panel (DR-370).
+- `docs/detection-rules.md` lists what RailDash detects, by which rule, what each check needs and what is missed (DR-322).
 
 ### Changed
 
+- A session that names a second account under another parameter name is a row too: having read profile `ref` A, it files a note for `customer` B. The two entries are compared once the agent's sessions show they name the same accounts: at least three sessions and two in three gave both the same one, for at least two accounts (DR-329).
 - The Data Guardrail reads RailMon's written-file contents as on when the `file_content` source was attempted, not when the source is present, since RailMon will write the source with the setting off too (DR-367).
 - The README is a short page on what RailDash is, how to install and use it, and where the reference lives; the reference moved to `docs/` (`configuration.md`, `asp-custody.md`, `data-guardrail.md`, `alerts.md`, `local-write-safety.md`), one place per fact. The RailMon composer check reads RailMon's `app/scan` only, as every RailMon release since v0.1.0-m25 lays it out (DR-381).
 

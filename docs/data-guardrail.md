@@ -256,7 +256,15 @@ follow:
   <path template> <parameter>`), the first value is the session's own; a
   later call with another value is a row naming the operation and the
   parameter, "GET /v1/profiles/{ref} reached a second account in one session
-  (ref)". The proposal lists every such parameter and body field of the
+  (ref)". A value under a name new to the session is also compared with
+  the ones it used under other names, once this agent's sessions show that
+  the two entries name the same accounts: of its recent sessions that used
+  both, at least three and two in three gave both the same account, for at
+  least two different accounts (they read profile `ref` X, then filed a note
+  for `customer` X). Until then such a call raises nothing, and for an agent
+  that serves one account it never does. Sessions that differ count against
+  the match, those that made a row included: a match made by chance (short
+  ids) ends after some rows, and repeated leaks can end a true one. The proposal lists every such parameter and body field of the
   operations of the hosts the agent called whose spec gives sessions; remove any that isn't an
   account (an order number, say) with **Edit** before adopting, and add
   one RailDash's names miss (a transfer's `from`, the account it debits;
