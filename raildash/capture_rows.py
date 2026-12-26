@@ -9,11 +9,10 @@ without SQLite or the store, as their docstrings say.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from .ingest import redact_credential_headers, redact_raw_event
-from .json_safety import JSONStructureTooComplex, check_json_structure
+from .json_safety import JSONStructureTooComplex, check_json_structure, loads
 
 UNSAFE_LEGACY_CAPTURE = {
     "redacted": True,
@@ -26,7 +25,7 @@ def safe_raw(raw: str, *, raw_event: bool = False) -> Any:
     """Parse and redact one stored row without letting it break an API."""
     try:
         check_json_structure(raw)
-        parsed = json.loads(raw)
+        parsed = loads(raw)
         if not isinstance(parsed, dict):
             return UNSAFE_LEGACY_CAPTURE
         return (

@@ -21,8 +21,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from raildash.store import Store
@@ -269,7 +271,8 @@ def test_the_panel_shows_data_actions_in_the_proposal_and_offers_them_to_a_v1_ag
     database = tmp_path / "raildash.db"
     store = Store(database)
     store.upsert_session("s1")
-    store.add_interactions("s1", [listed(), call("read_doc", {"doc_id": "d"})], authenticated=True)
+    store.add_interactions("s1", [listed(), call("read_doc", {"doc_id": "d"}),
+                                  call("query_docs", {"sql": "SELECT id FROM docs"})], authenticated=True)
     asp_id = store.load_asp(json.dumps(asp(listeners=[DEMO_LISTENER])).encode())["asp_id"]
     alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
     proposal = store.propose_guardrail(alignment["alignment_version_id"])
@@ -309,6 +312,7 @@ def test_the_panel_shows_data_actions_in_the_proposal_and_offers_them_to_a_v1_ag
             expect(offer).to_contain_text("Add data actions", timeout=TIMEOUT)
             offer.locator("summary", has_text="Show the proposal").click()
             expect(offer).to_contain_text("mcp@docs.example.com/mcp__read_doc: read", timeout=TIMEOUT)
+            expect(offer).to_contain_text("SQL that only reads, in tool callsmcp@docs.example.com/mcp__query_docs sql")
             offer.get_by_role("button", name="Add data actions").click()
             expect(card.locator(".guardrail-data-actions-offer")).to_have_count(0, timeout=TIMEOUT)
             card.locator(".guardrail-active-policy > summary").click()
@@ -1423,6 +1427,144 @@ def test_a_file_holding_new_served_fields_reads_in_words_and_allow_this_lists_th
             expect(card.locator(".guardrail-rule[data-rule='saved_files']")).to_contain_text(
                 "couldn't be checked for served fields", timeout=TIMEOUT)
             expect(card).to_contain_text(f"files not checked for served fields: {NOTE} (gone)")
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+@pytest.mark.parametrize("method, field, said", [("POST", "sql", "sql"), ("GET", "?q", "the URL's q"),
+                                                 ("POST", "(body)", "its body")])
+def test_a_statement_that_writes_reads_in_words_and_allow_this_clears_it(tmp_path, method, field, said):
+    """DR-322: SQL that changes data in a body field or URL parameter where the agent's only read
+    is a row the panel says in words, never with the statement; Allow this
+    takes it off the policy's list."""
+    from raildash import guardrail as g
+    from test_api_specs import spec
+    host = "orders.example"
+    entry = f"{host} {method} /v1/query {field}"
+    schema = {"type": "object", "properties": {"sql": {"type": "string"}}}
+    takes = {"POST": {"requestBody": {"content": {"application/json": {"schema": schema}}}},
+             "GET": {"parameters": [{"name": "q", "in": "query", "schema": schema["properties"]["sql"]}]}}[method]
+    raw = spec({"/v1/query": {method.lower(): {
+        **takes, "responses": {"200": {"description": "ok"}}}}}, servers=[{"url": f"https://{host}"}])
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    asp_id = store.load_asp(json.dumps(asp(listeners=[DEMO_LISTENER])).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
+    rules["out_of_spec_calls"]["allowed_hosts"].append(host)
+    rules["out_of_spec_calls"][g.STATEMENT_MEMBER] = [entry]
+    store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    store.import_api_spec(host, raw)
+    store.close()
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        token = (tmp_path / "raildash.db.token").read_text().strip()
+        _heartbeat(url, token)
+        for sql in ("SELECT id FROM orders", "UPDATE orders SET total = 0 WHERE customer = 'c-91'"):
+            item = copy.deepcopy(capture()[0])
+            item["timestamp"], item["interaction_id"] = _now(), sql
+            body = sql if field == "(body)" else json.dumps({"sql": sql})
+            item["request"] = {"method": "POST", "path": "/v1/query", "body": body, "headers": {
+                "host": host, "content-type": "application/json", "content-length": str(len(body))}}
+            if method == "GET":
+                item["request"] = {
+                    "method": "GET", "path": f"/v1/query?{urlencode({'q': sql})}", "headers": {"host": host}}
+            _post(url, "/webhook/http-interactions", token,
+                  json.dumps({"session_id": "browser", "interactions": [item]}).encode())
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            card = page.locator("#guardrail-body .guardrail-card")
+            row = card.locator("tr", has=page.locator("code", has_text=f"{entry} (writes)"))
+            expect(row).to_contain_text(
+                f"{method} /v1/query ran UPDATE in {said}, where this agent's SQL only read", timeout=TIMEOUT)
+            assert "c-91" not in card.inner_text()
+            card.locator(".guardrail-active-policy > summary").click()
+            expect(card.locator(".guardrail-active-policy")).to_contain_text(f"SQL that only reads{entry}")
+            row.get_by_role("button", name="Allow this").click()
+            expect(row).to_contain_text("allowed by g2", timeout=TIMEOUT)
+            expect(card.locator(".guardrail-active-policy")).not_to_contain_text("SQL that only reads")
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_a_tool_call_that_writes_reads_in_words_and_allow_this_clears_it(tmp_path):
+    """DR-322: the same for the SQL an MCP tool call carries."""
+    from raildash import guardrail as g
+    host = "orders.example"
+    tool = f"mcp@{host}/mcp__query"
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    asp_id = store.load_asp(json.dumps(asp(listeners=[DEMO_LISTENER])).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
+    rules["data_actions"]["allowed"] = [{"tool": tool, "actions": ["read", "unclassified"]}]
+    rules["data_actions"][g.STATEMENT_MEMBER] = [{"tool": tool, "argument": "sql"}]
+    store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    store.close()
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        token = (tmp_path / "raildash.db.token").read_text().strip()
+        _heartbeat(url, token)
+        for sql in ("SELECT id FROM orders", "UPDATE orders SET total = 0 WHERE customer = 'c-91'"):
+            item = copy.deepcopy(capture()[0])
+            item["timestamp"], item["interaction_id"] = _now(), sql
+            # RailMon stores a JSON body parsed.
+            body = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "query", "arguments": {"sql": sql}}}
+            item["request"] = {"method": "POST", "path": "/mcp", "body": body, "headers": {
+                "host": host, "content-type": "application/json", "content-length": str(len(json.dumps(body)))}}
+            _post(url, "/webhook/http-interactions", token,
+                  json.dumps({"session_id": "browser", "interactions": [item]}).encode())
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            card = page.locator("#guardrail-body .guardrail-card")
+            row = card.locator("tr", has=page.locator("code", has_text=f"{tool} sql (writes)"))
+            expect(row).to_contain_text(
+                f"{tool} ran UPDATE in sql, where this agent's SQL only read", timeout=TIMEOUT)
+            assert "c-91" not in card.inner_text()
+            card.locator(".guardrail-active-policy > summary").click()
+            expect(card.locator(".guardrail-active-policy")).to_contain_text(f"SQL that only reads, in tool calls{tool} sql")
+            row.get_by_role("button", name="Allow this").click()
+            expect(row).to_contain_text("allowed by g2", timeout=TIMEOUT)
+            expect(card.locator(".guardrail-active-policy")).not_to_contain_text("SQL that only reads")
             assert errors == []
             browser.close()
     finally:

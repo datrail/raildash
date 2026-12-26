@@ -162,6 +162,46 @@ lock is a would-be row, so one **Allow this** keeps what it already does,
 and only a flag it never set is flagged after. It goes by the name alone:
 a flag named otherwise (`tier`, `plan`) isn't caught.
 
+## SQL that only reads
+
+An operation that takes a query as text (`POST /v1/query` with a `sql`
+field) looks the same whether the statement reads or changes data. A
+guardrail with `out_of_spec_calls.read_only_statements` (contract v11) lists
+where in a request the agent's SQL only reads, as `<host>
+<METHOD> <path template> <field>`. A nested field is named by its path:
+`query.sql` in an object, `batch[].sql` in an array, whose items share one
+name. A form's field goes by its name, a parameter in the URL
+(`GET /v1/query?q=SELECT ...`) is named `?q`, and a body that is the
+statement itself is named `(body)`. A statement there that changes data, or
+may, is a row: INSERT, UPDATE, DELETE, MERGE, `SELECT ... INTO`, DDL, CALL
+and the like, and one over 200,000 characters, which isn't read. Neither is
+what the listed fields of one request hold past 400,000, a short text
+counting as 64. The panel
+says "POST /v1/query ran UPDATE in sql, where this agent's SQL only read".
+The row never holds the statement. **Allow this** takes the field off the
+list.
+
+The proposal lists each field, on a host with an imported API spec, that
+carried a query in the window before the lock and nothing but SQL that only
+reads. A field the agent hadn't queried through, or had already written
+through, isn't listed; add one with **Edit**.
+
+The same goes for an MCP tool that takes SQL (`query` with a `sql` argument),
+with no API spec needed. `data_actions.read_only_statements` (contract v12)
+lists the arguments in which the agent's SQL only reads, as `{"tool": ...,
+"argument": ...}` with nested arguments named the same way, and the proposal fills it from the tool calls in the
+window. A write there is a Data actions row, even when the tool is allowed to
+update or delete: this is about what this agent's SQL did, not what the tool
+can do. **Allow this** takes the argument off the list.
+
+The words of the statement are read, not the database's rules. A function or
+a procedure called by its bare name that writes (`SELECT setval(...)`) isn't
+caught, nor is SQL in a multipart form or in the URL's path. The dialect
+isn't known, so a text is read as MySQL quotes and comments and as the
+others do. Where the two differ, as on a `#` comment, a `--` one with no space
+after it or a backslash before a quote, a write's words inside the comment or the string count too
+(`# update the totals`), which can raise a false row. A guardrail adopted before this has no list and isn't checked.
+
 ## Model calls a minute
 
 Out-of-spec calls also caps how many model calls
@@ -216,7 +256,15 @@ follow:
   <path template> <parameter>`), the first value is the session's own; a
   later call with another value is a row naming the operation and the
   parameter, "GET /v1/profiles/{ref} reached a second account in one session
-  (ref)". The proposal lists every such parameter and body field of the
+  (ref)". A value under a name new to the session is also compared with
+  the ones it used under other names, once this agent's sessions show that
+  the two entries name the same accounts: of its recent sessions that used
+  both, at least three and two in three gave both the same account, for at
+  least two different accounts (they read profile `ref` X, then filed a note
+  for `customer` X). Until then such a call raises nothing, and for an agent
+  that serves one account it never does. Sessions that differ count against
+  the match, those that made a row included: a match made by chance (short
+  ids) ends after some rows, and repeated leaks can end a true one. The proposal lists every such parameter and body field of the
   operations of the hosts the agent called whose spec gives sessions; remove any that isn't an
   account (an order number, say) with **Edit** before adopting, and add
   one RailDash's names miss (a transfer's `from`, the account it debits;
@@ -548,8 +596,8 @@ Data Guardrail, including `data_actions` (contract v2) and
 `egress_containment` (contract v3); `0.1.0` has no guardrail and ignores
 it. A source build from between the two may know contract v1 only: before
 running one on the same database, switch each agent to a version without
-those rules, or **Turn off**. The same goes for an older RailDash and a
-contract v4 version (body kinds).
+those rules, or **Turn off**. The same goes for an older RailDash and any
+later contract version (v4 to v12, listed below).
 
 ## Row limits
 
@@ -567,7 +615,8 @@ v3 `egress_containment`, v4 the body-kind members of `uploads`, v5
 `out_of_spec_calls.model_calls_per_minute`, v7 its `account_parameters`,
 `session_calls_per_minute` and `credential_optional`, v8
 `uploads.allowed_destinations`, v9 `saved_files.allowed_fields`, v10
-`out_of_spec_calls.privilege_fields`), and its
+`out_of_spec_calls.privilege_fields`, v11 its `read_only_statements`, v12
+`data_actions.read_only_statements`), and its
 pure evaluator
 is `raildash.guardrail`. Its storage and the two ingest hooks that call it
 are `raildash.guardrail_store`, served by the [routes](#routes) above. The dashboard's Data Guardrail panel, beside the alignment

@@ -93,6 +93,7 @@ The database is `raildash.db` in the current directory unless `--db` or
 | --- | --- |
 | Every setting and where it is described | [docs/configuration.md](docs/configuration.md) |
 | ASPs: locking, drift, rule packs, evidence-bundle ingest, multi-agent collections | [docs/asp-custody.md](docs/asp-custody.md) |
+| What is detected, by which rule, and what is missed | [docs/detection-rules.md](docs/detection-rules.md) |
 | The Data Guardrail: rules, routes, API specs, capture plans, OpenShell | [docs/data-guardrail.md](docs/data-guardrail.md) |
 | Alerts to a webhook | [docs/alerts.md](docs/alerts.md) |
 | The local write token, the `Host` check and the capture webhooks | [docs/local-write-safety.md](docs/local-write-safety.md) |

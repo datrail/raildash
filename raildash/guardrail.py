@@ -38,7 +38,10 @@ any written file read with no tap on the agent, is Unverified; v10 gives
 `out_of_spec_calls` the optional `privilege_fields` (DR-344): with it, a
 JSON body field the spec leaves writable whose name reads as a privilege
 flag (`isAdmin`, `roles`, `is_staff`) is out of spec unless its row key is
-listed, as a `readOnly` one is.
+listed, as a `readOnly` one is; v11 gives it the optional
+`read_only_statements` (DR-322): the body fields and URL parameters in
+which the agent's SQL only reads, where a statement that writes is out of
+spec; v12 gives `data_actions` the same list for the arguments of MCP tools.
 
 Like `raildash.asp`, this module has no database, HTTP or UI dependency and
 never reads the clock: every time it needs is an argument. Storage and the
@@ -174,12 +177,13 @@ from .asp import (
     BUNDLE_VERSION_V2, FILE_ACCESS_ATTRIBUTE, identity_problems, only_reads_left_out, generated_name_template,
 )
 from . import body_kinds as _bk
-from .ingest import _header, _split_host_path, legacy_exchange
+from .ingest import TARGET_KEYS, _header, _split_host_path, legacy_exchange
 from .json_safety import (
     MAX_SAFE_JSON_BYTES,
     JSONStructureGuard,
     JSONStructureTooComplex,
     check_json_structure,
+    loads,
 )
 from . import capture_rows as _rows
 
@@ -232,6 +236,15 @@ SCHEMA_V9: dict[str, Any] = json.loads(SCHEMA_V9_PATH.read_text())
 # optional. A version is v10 exactly when it has `privilege_fields`.
 SCHEMA_V10_PATH = SCHEMA_PATH.with_name("guardrail-version-v10.schema.json")
 SCHEMA_V10: dict[str, Any] = json.loads(SCHEMA_V10_PATH.read_text())
+# DR-322: v11 adds `out_of_spec_calls.read_only_statements`, and has v10's
+# `privilege_fields` optional. A version is v11 when it has
+# `read_only_statements`, unless v12's member makes it a v12.
+SCHEMA_V11_PATH = SCHEMA_PATH.with_name("guardrail-version-v11.schema.json")
+SCHEMA_V11: dict[str, Any] = json.loads(SCHEMA_V11_PATH.read_text())
+# DR-322: v12 adds `data_actions.read_only_statements`, and has v11's
+# optional. A version is v12 exactly when `data_actions` has it.
+SCHEMA_V12_PATH = SCHEMA_PATH.with_name("guardrail-version-v12.schema.json")
+SCHEMA_V12: dict[str, Any] = json.loads(SCHEMA_V12_PATH.read_text())
 _VALIDATORS = {
     1: _VALIDATOR,
     2: Draft202012Validator(SCHEMA_V2, format_checker=FormatChecker()),
@@ -243,6 +256,8 @@ _VALIDATORS = {
     8: Draft202012Validator(SCHEMA_V8, format_checker=FormatChecker()),
     9: Draft202012Validator(SCHEMA_V9, format_checker=FormatChecker()),
     10: Draft202012Validator(SCHEMA_V10, format_checker=FormatChecker()),
+    11: Draft202012Validator(SCHEMA_V11, format_checker=FormatChecker()),
+    12: Draft202012Validator(SCHEMA_V12, format_checker=FormatChecker()),
 }
 
 GUARDRAIL_CONTRACT_VERSION = SCHEMA["properties"]["guardrail_contract_version"]["const"]
@@ -255,10 +270,22 @@ GUARDRAIL_CONTRACT_VERSION_V7 = SCHEMA_V7["properties"]["guardrail_contract_vers
 GUARDRAIL_CONTRACT_VERSION_V8 = SCHEMA_V8["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V9 = SCHEMA_V9["properties"]["guardrail_contract_version"]["const"]
 GUARDRAIL_CONTRACT_VERSION_V10 = SCHEMA_V10["properties"]["guardrail_contract_version"]["const"]
+GUARDRAIL_CONTRACT_VERSION_V11 = SCHEMA_V11["properties"]["guardrail_contract_version"]["const"]
+GUARDRAIL_CONTRACT_VERSION_V12 = SCHEMA_V12["properties"]["guardrail_contract_version"]["const"]
 # DR-344: v10's `out_of_spec_calls` member. Under it, a request-body field
 # the imported spec leaves writable whose name reads as a privilege flag
 # (`api_specs.privilege_name`) is a field row too, reason `privilege_field`.
 PRIVILEGE_MEMBER = "privilege_fields"
+# DR-322: v11's `out_of_spec_calls` member, the request body fields and URL
+# parameters (`?q`) in which the agent's SQL only reads (`raildash.sql_statements`), and the row kind of
+# a statement in one of them that writes. v12 has the member in `data_actions`
+# too, as `{tool, argument}` entries: an MCP tool's arguments.
+STATEMENT_MEMBER = "read_only_statements"
+STATEMENT_WRITE = "statement_write"
+_V11_STATEMENTS = SCHEMA_V11["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"][STATEMENT_MEMBER]
+_STATEMENT_ENTRY = Draft202012Validator(_V11_STATEMENTS["items"])
+_V12_STATEMENTS = SCHEMA_V12["properties"]["rules"]["properties"]["data_actions"]["properties"][STATEMENT_MEMBER]
+_ARGUMENT_ENTRY = Draft202012Validator(_V12_STATEMENTS["items"])
 _OPERATION_ENTRY = Draft202012Validator(
     SCHEMA_V5["properties"]["rules"]["properties"]["out_of_spec_calls"]["properties"]["allowed_operations"]["items"]
 )
@@ -361,8 +388,10 @@ def contract_rules(contract: Mapping[str, Any] | None) -> tuple[str, ...]:
 
 
 def contract_version(rules: Mapping[str, Any]) -> int:
-    """The contract version a rule set is written at: v10 when
-    `out_of_spec_calls` has `privilege_fields`, else v9 when
+    """The contract version a rule set is written at: v12 when
+    `data_actions` has `read_only_statements`, else v11 when
+    `out_of_spec_calls` has `read_only_statements`, else v10 when
+    it has `privilege_fields`, else v9 when
     `saved_files` has `allowed_fields`, else v8 when `uploads`
     has `allowed_destinations`, else v7 when
     `out_of_spec_calls` has one of `SESSION_MEMBERS`, else v6 when it has
@@ -370,6 +399,10 @@ def contract_version(rules: Mapping[str, Any]) -> int:
     `allowed_operations`, else v4 when `uploads`
     has a body-kind member, else v3 with `egress_containment`, else v2 with
     `data_actions`, else v1."""
+    if STATEMENT_MEMBER in (rules.get(DATA_ACTIONS) or {}):
+        return GUARDRAIL_CONTRACT_VERSION_V12
+    if STATEMENT_MEMBER in (rules.get("out_of_spec_calls") or {}):
+        return GUARDRAIL_CONTRACT_VERSION_V11
     if PRIVILEGE_MEMBER in (rules.get("out_of_spec_calls") or {}):
         return GUARDRAIL_CONTRACT_VERSION_V10
     if FIELDS_MEMBER in (rules.get("saved_files") or {}):
@@ -393,14 +426,16 @@ def contract_version(rules: Mapping[str, Any]) -> int:
 
 # Lists dropped when empty (`without_empty_operations`), by rule.
 _DROPPED_WHEN_EMPTY = {
-    "out_of_spec_calls": ("allowed_operations", ACCOUNT_MEMBER, CREDENTIAL_MEMBER),
+    "out_of_spec_calls": ("allowed_operations", ACCOUNT_MEMBER, CREDENTIAL_MEMBER, STATEMENT_MEMBER),
     "uploads": (DESTINATION_MEMBER,),
+    DATA_ACTIONS: (STATEMENT_MEMBER,),
 }
 
 
 def without_empty_operations(rules: Mapping[str, Any]) -> Mapping[str, Any]:
     """The rules with an empty `out_of_spec_calls.allowed_operations`,
-    `account_parameters` or `credential_optional`, or an empty
+    `account_parameters`, `credential_optional` or `read_only_statements`, an empty
+    `data_actions.read_only_statements`, or an empty
     `uploads.allowed_destinations`, dropped, so an editor that clears the
     list saves the rule set's one encoding (as Allow this drops an emptied
     `parameters_only_hosts`). Clearing `allowed_destinations` so stops the
@@ -554,7 +589,7 @@ def guardrail_problems(version: Any) -> list[str]:
         problems.append(f"rules.out_of_spec_calls.{MODEL_RATE_MEMBER}: must be an integer")
     if SESSION_RATE_MEMBER in rules["out_of_spec_calls"] and type(rules["out_of_spec_calls"][SESSION_RATE_MEMBER]) is not int:
         problems.append(f"rules.out_of_spec_calls.{SESSION_RATE_MEMBER}: must be an integer")
-    for member in ("allowed_operations", ACCOUNT_MEMBER, CREDENTIAL_MEMBER):
+    for member in ("allowed_operations", ACCOUNT_MEMBER, CREDENTIAL_MEMBER, STATEMENT_MEMBER):
         for entry in rules["out_of_spec_calls"].get(member, []):
             if _operation_host_problem(entry):
                 problems.append(f"rules.out_of_spec_calls.{member}: {entry!r} does not start with a "
@@ -584,10 +619,10 @@ def _operation_host_problem(entry: str) -> bool:
 def allowed_operation_problems(entry: Any, member: str = "allowed_operations") -> list[str]:
     """Why one row key can't be an entry of `member` (`allowed_operations`,
     by v5's item schema, v7's `account_parameters` or
-    `credential_optional`, or v8's `uploads.allowed_destinations`) with
+    `credential_optional`, v8's `uploads.allowed_destinations` or v11's `read_only_statements`) with
     its exact host, or `[]`."""
     validator = {ACCOUNT_MEMBER: _ACCOUNT_ENTRY, CREDENTIAL_MEMBER: _CREDENTIAL_ENTRY,
-                 DESTINATION_MEMBER: _DESTINATION_ENTRY}.get(member, _OPERATION_ENTRY)
+                 DESTINATION_MEMBER: _DESTINATION_ENTRY, STATEMENT_MEMBER: _STATEMENT_ENTRY}.get(member, _OPERATION_ENTRY)
     problems = [error.message for error in validator.iter_errors(entry)]
     if not problems and _operation_host_problem(entry):
         problems.append("does not start with a normalized exact host")
@@ -1232,7 +1267,7 @@ def _stored_raw(interaction: Mapping[str, Any]) -> dict[str, Any] | None:
             return None
         try:
             JSONStructureGuard(max_depth=MAX_STORED_ROW_DEPTH).feed(raw)
-            raw = json.loads(raw)
+            raw = loads(raw)
         except (JSONStructureTooComplex, ValueError, RecursionError):
             return None
     if not isinstance(raw, dict) or raw == _rows.UNSAFE_LEGACY_CAPTURE:
@@ -1477,7 +1512,7 @@ def _dispatch_event(data: str, add: Any) -> str | None:
     except JSONStructureTooComplex:
         return RESPONSE_UNSCANNABLE
     try:
-        event = json.loads(data)
+        event = loads(data)
     except (ValueError, RecursionError):
         return RESPONSE_UNPARSABLE_EVENT
     if isinstance(event, dict):
@@ -1751,12 +1786,93 @@ def credential_violations(
     )]
 
 
+def _operation_texts(
+    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any], only: Iterable[str] | None = None,
+) -> tuple[dict[str, Any], dict[str, list[str]]] | None:
+    """The operation of the spec a captured request matches, and the texts
+    in its body and its URL's query by field name
+    (`sql_statements.fields`, `form`, `parameters`; the whole body is `BODY`); None when there is no such
+    operation, or the capture can't be read. `only` is the entries of
+    `read_only_statements` wanted; without it, every field."""
+    from . import session_binding, sql_statements
+
+    request = _request_of(interaction) if host is not None else None
+    if request is None:
+        return None
+    target = next((request[key] for key in TARGET_KEYS if request.get(key)), None)
+    carries_body = _bk.request_carries_body(request)
+    if not carries_body and not (isinstance(target, str) and "?" in target):
+        return None
+    operation = session_binding.match_operation(spec, request.get("method"), _split_host_path(request)[1])
+    if operation is None:
+        return None
+    names = None
+    if only is not None:
+        prefix = _operation_entry(str(host), operation) + " "
+        names = {entry[len(prefix):] for entry in only if entry.startswith(prefix)}
+        if not names:
+            return operation, {}
+    texts = sql_statements.parameters(target, names)
+    if carries_body:
+        body, parsed, _ = _bk._json_value(request.get("body"))  # noqa: SLF001
+        document = isinstance(body, list) or (parsed and isinstance(body, dict))
+        read = []
+        if document:
+            read.append(sql_statements.fields(body, names))
+        elif isinstance(body, str) and (names is None or sql_statements.BODY in names):
+            read.append({sql_statements.BODY: [body]})
+        # A form is read from the text as sent. JSON labelled as one (curl
+        # does that) is read as both for the entries listed, and proposes no
+        # form field: its names would be pieces of the body.
+        labelled = _bk.FORM_MEDIA_TYPE in str(_header(request.get("headers"), "content-type")).lower()
+        if not document or (labelled and names is not None):
+            raw = _bk._raw_text(request.get("body"))  # noqa: SLF001
+            if raw is None and document:
+                raw = json.dumps(body, ensure_ascii=False)
+            read.append(sql_statements.form(raw or "", names))
+        for field, found in (item for part in read for item in part.items()):
+            texts.setdefault(field, []).extend(found)
+    return operation, texts
+
+
+def statement_violations(
+    interaction: Mapping[str, Any], host: str | None, spec: Mapping[str, Any], listed: Iterable[str],
+    source: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """`out_of_spec_calls` for a SQL statement that writes in a body field
+    or a URL parameter where the agent's only read (DR-322): `listed` is the
+    version's
+    `read_only_statements`. The row is keyed by the entry and ` (writes)`,
+    and names the statement's verb (null for more SQL than is read), never
+    its text."""
+    from . import api_specs, sql_statements
+
+    entries = set(listed)
+    found = _operation_texts(interaction, host, spec, entries) if entries else None
+    if found is None:
+        return []
+    operation, fields = found
+    prefix = _operation_entry(str(host), operation) + " "
+    rows = []
+    budget = [sql_statements.REQUEST_CHARS]
+    for field, texts in fields.items():
+        entry = prefix + field
+        verb = sql_statements.first_write(texts, budget)
+        if verb is not None:
+            rows.append(_violation(
+                "out_of_spec_calls", f"{entry} (writes)", OBSERVED, source, kind=STATEMENT_WRITE, host=host,
+                method=operation.get("method"), template=operation.get("path"), field=field, entry=entry,
+                verb=None if verb == sql_statements.TOO_LONG else verb, operation=api_specs.operation_name(operation)))
+    return rows
+
+
 def second_account_violation(
     interaction: Mapping[str, Any], *, host: str, operation: Mapping[str, Any], parameter: str,
 ) -> dict[str, Any]:
     """The `out_of_spec_calls` row of a session that reached a second
     account (DR-329): the call's `parameter` holds another value than the
-    session's first for that name. Keyed by the `account_parameters`
+    session's first for that name, or for another name of the same
+    accounts. Keyed by the `account_parameters`
     entry and ` (second account)`; it names the operation and the
     parameter, never a value. The store finds the first value, which
     needs history."""
@@ -1994,6 +2110,8 @@ def evaluate_request(
             found for found in credential_violations(interaction, host, spec, source)
             if _operation_entry(str(host), found["detail"]) not in optional
         )
+        found_out_of_spec.extend(
+            statement_violations(interaction, host, spec, out_of_spec.get(STATEMENT_MEMBER, ()), source))
     return {
         "uploads": found_uploads,
         "out_of_spec_calls": found_out_of_spec,
@@ -2636,11 +2754,16 @@ def item_allowed(guardrail: Mapping[str, Any], violation: Mapping[str, Any]) -> 
             return detail.get("entry") not in out_of_spec.get(ACCOUNT_MEMBER, ())
         if detail.get("kind") == MISSING_CREDENTIAL:
             return _operation_entry(str(detail.get("host")), detail) in out_of_spec.get(CREDENTIAL_MEMBER, ())
+        if detail.get("kind") == STATEMENT_WRITE:
+            # Allowed once its field isn't one the agent only reads through.
+            return detail.get("entry") not in out_of_spec.get(STATEMENT_MEMBER, ())
         return item != UNKNOWN_HOST and host_allowed(item, out_of_spec["allowed_hosts"])
     if rule == DATA_ACTIONS:
         if DATA_ACTIONS not in rules:
             # A v1 version has no such rule: switching back to one stops it.
             return True
+        if detail.get("kind") == STATEMENT_WRITE:
+            return _argument_entry(detail) not in rules[DATA_ACTIONS].get(STATEMENT_MEMBER, ())
         return data_action_row_allowed(rules[DATA_ACTIONS], detail)
     if rule == EGRESS:
         if EGRESS not in rules:
@@ -2722,6 +2845,59 @@ def data_action_item(tool: str, action: str, endpoint: str | None) -> str:
     return f"{tool} · {action}"
 
 
+def _argument_entry(detail: Mapping[str, Any]) -> dict[str, Any]:
+    """A statement row's entry in `data_actions.read_only_statements`."""
+    return {"tool": detail.get("tool"), "argument": detail.get("argument")}
+
+
+def add_argument_kinds(seen: dict[tuple[str, str], set[str]], calls: Iterable[Mapping[str, Any]]) -> None:
+    """Add what the SQL in one request's MCP `calls` does, by tool and
+    argument, to `seen`, for `read_only_arguments`."""
+    from . import sql_statements
+
+    texts: dict[tuple[str, str], list[str]] = {}
+    for call in calls:
+        if not call.get("unreadable") and judged_tool(call["tool"]):
+            for argument, found in sql_statements.fields(call.get("arguments")).items():
+                texts.setdefault((call["tool"], argument), []).extend(found)
+    sql_statements.add_kinds(seen, texts)
+
+
+def read_only_arguments(seen: Mapping[tuple[str, str], set[str]]) -> dict[str, Any]:
+    """The proposal's `data_actions.read_only_statements` (DR-322): each
+    argument of an MCP tool that carried a SQL query in the window
+    (`add_argument_kinds`) and nothing but SQL that only reads; `{}` when
+    there is none."""
+    from . import sql_statements
+
+    entries = [{"tool": tool, "argument": argument} for tool, argument in sql_statements.read_only(seen)]
+    entries = [entry for entry in entries if _ARGUMENT_ENTRY.is_valid(entry)][:_V12_STATEMENTS["maxItems"]]
+    entries.sort(key=lambda entry: (entry["tool"], entry["argument"]))
+    return {STATEMENT_MEMBER: entries} if entries else {}
+
+
+def _argument_statements(
+    rule: Mapping[str, Any], call: Mapping[str, Any], source: dict[str, Any], budget: list[int],
+) -> list[dict[str, Any]]:
+    """One call's rows for SQL that writes in an argument where the agent's
+    only read. Like `statement_violations`, a row never holds the text.
+    `budget` holds the characters still read of this request's statements: a
+    batch of long ones reads as too long, not for as long as it takes."""
+    from . import sql_statements
+
+    rows = []
+    tool = call["tool"]
+    names = {entry["argument"] for entry in rule.get(STATEMENT_MEMBER, ()) if entry["tool"] == tool}
+    for argument, texts in (sql_statements.fields(call.get("arguments"), names) if names else {}).items():
+        verb = sql_statements.first_write(texts, budget)
+        if verb is not None:
+            rows.append(_violation(
+                DATA_ACTIONS, f"{tool} {argument} (writes)", call.get("class") or OBSERVED, source,
+                kind=STATEMENT_WRITE, tool=tool, argument=argument,
+                verb=None if verb == sql_statements.TOO_LONG else verb, endpoint=call.get("endpoint")))
+    return rows
+
+
 def judged_tool(tool: str) -> bool:
     return tool.startswith(JUDGED_TOOL_PREFIXES)
 
@@ -2732,18 +2908,22 @@ def evaluate_data_actions(
     """`data_actions` against one request's calls (design §4.4).
 
     Each call is `{tool, class, actions, unclassified, unreadable,
-    undeclared, bytes, content_kinds, endpoint}` as the store worked it out
+    undeclared, bytes, content_kinds, endpoint, arguments}` as the store worked it out
     (`DataActionsStore._calls_for_rule`): its actions from the tool's
     classification, `upload` added for an undeclared argument (`weak_read`
     and `reasons` are for the proposal; the rule doesn't read them). A version's
     override replaces the classified actions (not the undeclared upload).
-    One request yields one violation per (tool, action).
+    One request yields one violation per (tool, action), and one per
+    argument listed in `read_only_statements` whose SQL writes.
     """
+    from . import sql_statements
+
     rule = (guardrail.get("rules") or {}).get(DATA_ACTIONS)
     if rule is None:
         return []
     source = _interaction_source(interaction)
     found: dict[str, dict[str, Any]] = {}
+    budget = [sql_statements.REQUEST_CHARS]
     for call in calls:
         tool = call["tool"]
         if call.get("unreadable"):
@@ -2760,6 +2940,10 @@ def evaluate_data_actions(
                 actions = [("unclassified", False)] if rule.get("unclassified") != "allow" else []
             if call.get("not_offered"):
                 actions.append(("not_offered", False))
+            for row in _argument_statements(rule, call, source, budget):
+                known = found.setdefault(row["item"], row)
+                if call.get("class") == OBSERVED:
+                    known["evidence_class"] = OBSERVED
         for action, from_undeclared in actions:
             if data_action_allowed(rule, tool, action):
                 continue
@@ -3146,6 +3330,8 @@ def propose_guardrail(
                 # DR-344: when an imported spec leaves a privilege flag
                 # writable; what the window set shows as would-be rows.
                 **_seeded_privilege(specs),
+                # DR-322: the fields whose SQL only read in the window.
+                **_seeded_statements(requests, specs),
             },
         },
     }
@@ -3413,6 +3599,29 @@ def _seeded_privilege(specs: Mapping[str, Mapping[str, Any]] | None) -> dict[str
     return {PRIVILEGE_MEMBER: True} if on else {}
 
 
+def _seeded_statements(
+    requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """`propose_guardrail`'s `out_of_spec_calls.read_only_statements`
+    (DR-322): each body field, whole body or URL parameter that carried a SQL query in the window and
+    nothing but SQL that only reads (`sql_statements.kind`); `{}` when
+    there is none."""
+    from . import sql_statements
+
+    seen: dict[tuple[str, str], set[str]] = {}
+    for request in requests:
+        host = normalize_host(request.get("host"))
+        spec = (specs or {}).get(host or "")
+        found = _operation_texts(request, host, spec) if spec else None
+        if found is None:
+            continue
+        prefix = _operation_entry(str(host), found[0])
+        sql_statements.add_kinds(seen, {(prefix, field): texts for field, texts in found[1].items()})
+    entries = [entry for entry in map(" ".join, sql_statements.read_only(seen))
+               if allowed_operation_problems(entry, STATEMENT_MEMBER) == []]
+    return {STATEMENT_MEMBER: sorted(entries[:_V11_STATEMENTS["maxItems"]])} if entries else {}
+
+
 def _seeded_destinations(
     requests: Sequence[Mapping[str, Any]], uploading: Sequence[bool],
     specs: Mapping[str, Mapping[str, Any]] | None,
@@ -3573,6 +3782,14 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
             if entry not in out_of_spec.get(CREDENTIAL_MEMBER, ()):
                 out_of_spec[CREDENTIAL_MEMBER] = sorted([*out_of_spec.get(CREDENTIAL_MEMBER, ()), entry])
             return updated
+        if detail.get("kind") == STATEMENT_WRITE:
+            # The agent may write through this field: it leaves the list.
+            entries = [entry for entry in out_of_spec.get(STATEMENT_MEMBER, ()) if entry != detail.get("entry")]
+            if entries:
+                out_of_spec[STATEMENT_MEMBER] = entries
+            else:
+                out_of_spec.pop(STATEMENT_MEMBER, None)
+            return updated
         if detail.get("kind") in SPEC_ROW_KINDS:
             # Exactly this operation or field, as the row keys it: the path
             # is the agent's own, so it is matched literally, never as a glob.
@@ -3586,6 +3803,13 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
     if rule == DATA_ACTIONS:
         if DATA_ACTIONS not in updated:
             raise ValueError("this version has no data_actions rule")
+        if detail.get("kind") == STATEMENT_WRITE:
+            # The agent may write through this argument: it leaves the list.
+            listed = updated[DATA_ACTIONS].pop(STATEMENT_MEMBER, [])
+            entries = [entry for entry in listed if entry != _argument_entry(detail)]
+            if entries:
+                updated[DATA_ACTIONS][STATEMENT_MEMBER] = entries
+            return updated
         tool, action = detail.get("tool"), detail.get("action")
         if not isinstance(tool, str) or action not in (*DATA_ACTION_KINDS, *DATA_ACTION_PSEUDO):
             raise ValueError("this data-action row can't be read back into a tool and action")

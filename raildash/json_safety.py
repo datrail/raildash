@@ -10,7 +10,9 @@ ceiling on the number of containers/members and on nesting depth before
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from typing import Any
 
 MAX_JSON_STRUCTURE_TOKENS = 2_200_000
 MAX_JSON_DEPTH = 128
@@ -92,3 +94,40 @@ class JSONStructureGuard:
 def check_json_structure(data: bytes | bytearray | memoryview | str) -> None:
     """Apply the default bounds to an already-buffered JSON document."""
     JSONStructureGuard().feed(data)
+
+
+def _spelled(text: str) -> str:
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def loads(text: str, **options: Any) -> Any:
+    """`json.loads`, with half a surrogate pair spelled out (`a\\ud800`).
+
+    JSON can escape half a pair, and Python reads it into a string that can't
+    be encoded: no database, API answer or contract can hold it, so one tool
+    name or argument an agent wrote that way would fail whatever reads the
+    capture later. Every key keeps its value: one whose spelling another key
+    has already is told apart by a number, so nothing sent can hide behind it."""
+    value = json.loads(text, **options)
+    if "\\ud" not in text and "\\uD" not in text:
+        return value
+    root = [value]
+    stack: list[Any] = [root]
+    alike = 0  # never reset: many names spelled alike must not search again
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key in [key for key in node if _spelled(key) != key]:
+                name = spelled = _spelled(key)
+                while name in node:
+                    alike += 1
+                    name = f"{spelled}\ufffd{alike}"
+                node[name] = node.pop(key)
+            for key, child in node.items():
+                if isinstance(child, str):
+                    node[key] = _spelled(child)
+            stack.extend(child for child in node.values() if isinstance(child, (dict, list)))
+        else:
+            node[:] = [_spelled(child) if isinstance(child, str) else child for child in node]
+            stack.extend(child for child in node if isinstance(child, (dict, list)))
+    return root[0]
