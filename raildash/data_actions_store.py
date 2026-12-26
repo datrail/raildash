@@ -552,6 +552,7 @@ class DataActionsStore:
                 "content_kinds": list(call.get("content_kinds") or []),
                 "endpoint": call["endpoint"] or None,
                 "wire_tool": call["tool"],
+                "texts": call.get("texts") or {},
                 "not_offered": False,
             })
         return out
@@ -575,6 +576,7 @@ class DataActionsStore:
         is listed as blocked until allowed, with its actions and reasons,
         and so is a called tool whose only action is a weak read: a call
         doesn't make its server's hint or description true (RC-414).
+        `read_only_statements` is each argument whose SQL only read (DR-322).
         Returns `{"rule": {...}, "blocked_until_allowed": [...]}`."""
         requests = list(requests)
         refs = sorted({capture_ref(request) for request in requests})
@@ -587,6 +589,7 @@ class DataActionsStore:
         # made after the window, an undeclared upload among them.
         called: dict[str, set[str]] = {}
         weak: dict[str, list[str]] = {}  # called tools with a weak read: their reasons
+        read: list[dict[str, Any]] = []
         for request in requests:
             raw = request.get("raw")
             if isinstance(raw, str) and not any(marker in raw for marker in _CALL_MARKERS):
@@ -596,6 +599,7 @@ class DataActionsStore:
             for call in self._calls_for_rule(ref, found["calls"]):
                 if call["unreadable"] or not g.judged_tool(call["tool"]):
                     continue
+                read.append(call)
                 actions = set(call["classified"])
                 if call["undeclared"]:
                     actions.add(da.UPLOAD)
@@ -643,6 +647,7 @@ class DataActionsStore:
             {"tool": tool, "actions": [action for action in order if action in actions]}
             for tool, actions in sorted(called.items())
         ]
+        rule.update(g.read_only_arguments(read))  # DR-322
         return {"rule": rule, "blocked_until_allowed": blocked}
 
     def data_action_tool(self, name: str) -> dict[str, Any] | None:

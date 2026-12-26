@@ -1566,12 +1566,11 @@ function renderGuardrailPolicy(rules, openshell = false) {
   // DR-205: what each MCP tool may do with data (a version with data_actions, v2 on).
   const actions = rules.data_actions;
   if (actions) {
-    add("Data actions allowed", listOrNone(actions.allowed, (entry) => `${entry.tool}: ${entry.actions.join(", ")}`));
+    dataActionLines(actions).forEach(([term, text]) => add(term, text));
     const overrides = Object.entries(actions.overrides || {});
     if (overrides.length) {
       add("Overrides", overrides.map(([tool, set]) => `${tool}: ${set.join(", ") || "none"}`).join("; "));
     }
-    add("Unclassified tools", actions.unclassified === "allow" ? "allowed" : "flagged");
   }
   // DR-207: what the agent's egress must be (a version with egress_containment, v3 on).
   const egress = rules.egress_containment;
@@ -2207,11 +2206,26 @@ function renderNarrowUploadsOffer(agentRef, offer, refresh) {
   return section;
 }
 
+// A `data_actions` rule's lines, for a policy and for the offer to add one:
+// everything the offer would add but overrides, which it never has.
+function dataActionLines(rule) {
+  const lines = [
+    ["Data actions allowed", listOrNone(rule.allowed, (entry) => `${entry.tool}: ${entry.actions.join(", ")}`)],
+    ["Unclassified tools", rule.unclassified === "allow" ? "allowed" : "flagged"],
+  ];
+  // DR-322 (v12): the tool arguments in which the agent's SQL only reads.
+  const readOnly = rule.read_only_statements || [];
+  if (readOnly.length) {
+    lines.push(["SQL that only reads, in tool calls",
+      readOnly.map((entry) => `${entry.tool} ${entry.argument}`).join("; ")]);
+  }
+  return lines;
+}
+
 function renderDataActionsPolicy(rule) {
   const dl = el("dl", "guardrail-policy");
   const add = (term, text) => dl.append(el("dt", null, term), el("dd", null, text));
-  add("Data actions allowed", listOrNone(rule.allowed, (entry) => `${entry.tool}: ${entry.actions.join(", ")}`));
-  add("Unclassified tools", rule.unclassified === "allow" ? "allowed" : "flagged");
+  dataActionLines(rule).forEach(([term, text]) => add(term, text));
   return dl;
 }
 
@@ -2280,8 +2294,10 @@ function describeSessionRow(detail) {
       `the guardrail allows ${fmtInt(detail.cap)}`;
   }
   if (detail.kind === "statement_write") {
+    // An API's body field, or an MCP tool's argument.
+    const asked = detail.tool ? detail.tool : `${detail.method} ${detail.template}`;
     const ran = detail.verb ? `ran ${detail.verb}` : "sent a statement too long to read";
-    return `${detail.method} ${detail.template} ${ran} in ${detail.field}, where this agent's SQL only read`;
+    return `${asked} ${ran} in ${detail.field || detail.argument}, where this agent's SQL only read`;
   }
   const credentials = Array.isArray(detail.credentials) && detail.credentials.length
     ? detail.credentials.join(" or ") : "its credential";
@@ -2342,7 +2358,7 @@ function guardrailRowAllowable(row, hasActive) {
     && row.key_listable === false) return false;
   // A tool name is the agent's own: with a * it would allow as a glob, and
   // calls past the cap name no endpoint to allow them at.
-  if (row.rule === "data_actions"
+  if (row.rule === "data_actions" && row.detail.kind !== "statement_write"
     && ((row.detail.tool || "").includes("*")
       || (row.detail.action === "unreadable" && !row.detail.endpoint))) return false;
   return true;
@@ -2512,7 +2528,9 @@ function renderGuardrailRow(row, refresh, hasActive, active = null) {
   if (row.counts) tr.dataset.counts = "true";
   const item = el("td");
   item.append(el("code", null, row.overflow ? `${row.count} more items` : row.item));
-  if (row.rule === "data_actions" && row.detail.tool && row.detail.action !== "unreadable") {
+  if (row.rule === "data_actions" && row.detail.kind === "statement_write") {
+    item.append(el("div", "muted", describeSessionRow(row.detail)));
+  } else if (row.rule === "data_actions" && row.detail.tool && row.detail.action !== "unreadable") {
     item.append(renderDataActionWhy(row.detail.tool, row.detail.action, active, refresh));
   }
   if (row.rule === "uploads" && row.detail.kind === "host") {

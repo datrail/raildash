@@ -37,7 +37,7 @@ from urllib.parse import urlsplit
 from . import guardrail as g
 from . import tool_schemas as ts
 from .ingest import MEDIA_TYPE_KINDS, _header, _split_host_path, legacy_exchange
-from .json_safety import JSONStructureTooComplex, check_json_structure
+from .json_safety import JSONStructureTooComplex, check_json_structure, loads
 
 REQUESTED = "requested"
 OBSERVED = "observed"
@@ -69,7 +69,7 @@ def _arguments(value: Any) -> Any:
     if isinstance(value, str):
         try:
             check_json_structure(value)
-            return json.loads(value)
+            return loads(value)
         except (JSONStructureTooComplex, ValueError, RecursionError):
             return value
     return value
@@ -172,7 +172,9 @@ def extract_tool_calls(
     """`{calls, mcp_post_unreadable, truncated}` for one stored exchange.
 
     A call is `{class, tool, endpoint, arguments_bytes, undeclared,
-    content_kinds, destination, streamed, schema_known, schema_fallback}`.
+    content_kinds, destination, streamed, schema_known, schema_fallback,
+    texts}`; `texts` is its top-level string arguments, to be judged; no
+    row holds them.
     The schema a call is checked against (§4.3):
 
     - requested: the tool list in the same request; when the request body
@@ -216,6 +218,8 @@ def extract_tool_calls(
             "streamed": streamed,
             "schema_known": schema_known,
             "schema_fallback": schema_fallback,
+            "texts": {name: value for name, value in arguments.items() if isinstance(value, str)}
+            if isinstance(arguments, dict) else {},
         })
 
     messages = body if isinstance(body, list) else [body]

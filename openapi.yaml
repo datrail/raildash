@@ -377,7 +377,10 @@ paths:
         template> <field> (writes)`, with its `entry` in
         `read_only_statements`, `field`, `method`, `template`, `operation`
         and the statement's `verb`, null for one too long to read). It
-        never carries the statement.
+        never carries the statement. A `data_actions` row of that kind (item
+        `<tool> <argument> (writes)`) has the `tool` and `argument` in place
+        of the operation, with the `verb`; the two are its entry in that
+        rule's `read_only_statements`.
         DR-337 adds an `uploads` kind, `destination` (item `<host>
         <name>=<value> ...`, the path parameters of the host's spec
         operation that name where the upload goes, with its `entry`,
