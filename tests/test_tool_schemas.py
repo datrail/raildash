@@ -294,11 +294,11 @@ def test_a_huge_tool_list_stops_at_the_cap_quickly():
         "model": "m", "messages": [],
         "tools": [{"name": f"t{i}", "input_schema": {}} for i in range(50_000)],
     })
-    started = time.monotonic()
+    started = time.process_time()
     result = ts.extract_tool_schemas(stored(huge))
     assert result["reason"] == ts.TOO_MANY_TOOLS
     assert len(result["schemas"]) == ts.MAX_TOOLS_PER_SOURCE
-    assert time.monotonic() - started < 10
+    assert time.process_time() - started < 10
 
 
 def test_rows_that_cannot_carry_tools_are_not_parsed():

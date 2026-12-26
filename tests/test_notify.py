@@ -39,11 +39,11 @@ class Receiver:
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802 - http.server's name
                 body = self.rfile.read(int(self.headers["Content-Length"]))
-                self.send_response(204)
-                self.end_headers()
-                with outer._changed:
+                with outer._changed:  # before the answer: a test looks as soon as it has one
                     outer.bodies.append(json.loads(body))
                     outer._changed.notify_all()
+                self.send_response(204)
+                self.end_headers()
 
             def log_message(self, *args) -> None:
                 pass
