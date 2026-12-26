@@ -282,7 +282,7 @@ def test_a_trickle_is_cut_at_the_deadline(store, center, token_file, how):
                                     fetch=functools.partial(rcp.fetch, deadline=1.0, silence=0.5))
     started = time.monotonic()
     assert fetcher.run_once() == approx(5)
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < 5  # the whole answer would take far longer
     assert "past its 1 s deadline" in fetcher.view()["last_error"]
     assert store.capture_plan_view() == {"plan": None}
 

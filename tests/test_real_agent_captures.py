@@ -197,9 +197,9 @@ def test_a_hostile_script_is_read_in_linear_time():
     import time
 
     for code in ("tools" + " " * 200_000 + "x", ("tools " * 40_000) + "[", "tools?." + " " * 200_000):
-        started = time.monotonic()
+        started = time.process_time()
         g.custom_tool_call_names(_exec(code))
-        assert time.monotonic() - started < 1.0
+        assert time.process_time() - started < 1.0
 
 
 def test_a_custom_tool_call_reaches_data_actions_without_other_markers(tmp_path):

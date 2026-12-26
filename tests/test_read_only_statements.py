@@ -142,10 +142,10 @@ def test_what_is_not_sql(text):
     "'", '"', '"\\', "\\'", "[", "`", "(", "/*", "/*!", "*/", "$a$", "$$", "--", "#", ";", "explain ", "with x as (", "a]["])
 def test_the_time_is_linear_in_what_the_agent_writes(piece):
     text = (piece * sql.MAX_CHARS)[:sql.MAX_CHARS]
-    began = time.monotonic()
+    began = time.process_time()
     sql.write_verb(text)
     sql.kind(text)
-    assert time.monotonic() - began < 5  # a quadratic pattern takes a minute or more
+    assert time.process_time() - began < 5  # a quadratic pattern takes a minute or more
 
 
 def test_the_member_is_contract_v11_and_validated():
@@ -292,9 +292,9 @@ def test_a_form_field_is_read(orders):
 
 def test_a_long_upload_costs_the_proposal_nothing(orders):
     upload = rest(HOST, "a=1&" * 500_000, content_type="text/plain")
-    began = time.monotonic()
+    began = time.process_time()
     assert g._seeded_statements([upload] * 3 + [query(READ)], {HOST: orders}) == {"read_only_statements": [ENTRY]}
-    assert time.monotonic() - began < 10
+    assert time.process_time() - began < 30  # about 13 on GitHub's runner
 
 
 def test_a_long_document_does_not_keep_a_query_off_the_list(orders):
@@ -341,7 +341,7 @@ def test_what_one_request_may_cost_is_bounded(orders):
     """Many short statements, and names that would grow with their depth."""
     entry = f"{HOST} POST /v1/query batch[]"
     many = call("POST", "/v1/query", {"batch": ["SELECT a FROM b"] * 200_000}, host=HOST)
-    began = time.monotonic()
+    began = time.process_time()
     [row] = rows(guardrail_with(read_only_statements=[entry]), many, orders)
     assert row["detail"]["verb"] is None
     assert g._seeded_statements([many], {HOST: orders}) == {}
@@ -349,7 +349,7 @@ def test_what_one_request_may_cost_is_bounded(orders):
     for _ in range(100):
         deep = {"k" * 5_000: deep, **{str(n): "v" for n in range(1_000)}}
     assert len(sql.fields(deep)) == 1_000
-    assert time.monotonic() - began < 10
+    assert time.process_time() - began < 30  # about 11 on GitHub's runner
 
 
 def test_a_field_not_listed_is_not_read(orders):

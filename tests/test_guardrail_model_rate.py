@@ -304,9 +304,9 @@ def test_a_20000_call_burst_is_checked_in_bounded_time(store, cap, rows_, last):
     there, and says so."""
     import time
     calls = burst(datetime.now(timezone.utc) - timedelta(minutes=5), 20000, spacing=0.001)
-    began = time.perf_counter()
+    began = time.process_time()
     found = judge(store, calls, cap=cap)
-    took = time.perf_counter() - began
+    took = time.process_time() - began
     assert len(found) == rows_
     assert found[-1]["detail"]["count"] == last and found[-1]["detail"]["count_at_least"] is True
     assert took < 90, took
