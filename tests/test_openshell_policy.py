@@ -155,6 +155,9 @@ def test_allowed_ips_with_and_without_a_host():
     (b"version: 1\nnetwork_policies:\n  a: {endpoints: [{host: x.example, rules: [{deny: {}}]}]}\n", "no allow"),
     (b"version: 1\nnetwork_policies:\n  a: {}\n  a: {}\n", "duplicate key"),
     (b"version: 1\nx: &a [1]\ny: *a\n", "aliases are not accepted"),
+    (b"version: 1\nx: !!int y\n", "can't be read"),
+    pytest.param(b"version: 0x" + b"f" * 5000 + b"\n", "a number of more than", id="long-hex"),
+    (b'version: 1\nnetwork_policies: {"\\ud800": {}}\n', "surrogate"),
     (b"version: 1\n# " + b"x" * osp.MAX_POLICY_BYTES, "over 256 KiB"),
     # A JSON view without its policy body (`policy get` without --full)
     # carries a top-level `version` too, and is still no policy.
@@ -169,6 +172,23 @@ def test_allowed_ips_with_and_without_a_host():
 def test_a_file_that_isnt_a_policy_is_an_error_never_an_empty_list(raw, message):
     with pytest.raises(osp.PolicyImportError, match=message):
         osp.parse_policy(raw)
+
+
+def test_a_document_json_reads_but_cannot_write_is_refused(monkeypatch):
+    """Python 3.15 reads JSON nested deeper than it can write."""
+    deep: dict = {}
+    for _ in range(100_000):
+        deep = {"a": deep}
+    monkeypatch.setattr(osp, "_load", lambda raw: ("json", {"version": 1, "network_policies": {}, "x": deep}))
+    with pytest.raises(osp.PolicyImportError, match="nested too deeply"):
+        osp.parse_policy(b"")
+
+
+def test_a_character_written_as_two_escapes_is_read_as_one():
+    raw = b'version: 1\nnote: "a \\ud83d\\ude00"\nnetwork_policies: {"\\ud83d\\ude00": {}}\n'
+    assert osp.load_yaml(raw.decode()) == {
+        "version": 1, "note": "a \U0001f600", "network_policies": {"\U0001f600": {}}}
+    assert osp.parse_policy(raw)["endpoints"] == []
 
 
 def test_a_policy_with_no_network_rules_is_one_with_no_endpoints():
