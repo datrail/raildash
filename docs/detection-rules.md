@@ -30,7 +30,7 @@ baseline's proposal.
 | MCP tool doing more than it may | The tool's actions (read, upload, update, delete, execute), read from its name and schema, aren't all allowed for it. Also a call with an undeclared argument, one RailDash can't read, or a tool the server didn't offer | |
 | API call that isn't in the spec, or a field that is read-only or unlisted | Method, path and body fields are matched to the spec | Spec |
 | Privilege flag not set before † | A writable field whose name reads as a privilege (`role`, `isAdmin`) | Spec |
-| SQL that writes where the agent only read † | The statement's verbs | Spec, and a read-only query in that field before |
+| SQL that writes where the agent only read † | The statement's verbs, in an API call's body, a field of it (nested or a form's) or a URL parameter, or in an MCP tool's argument | A read-only query in that place before; for an API call, also the spec |
 | Second account in one session † | The session names another account than its first, under the same parameter or one that sessions have shown to match | Spec, a call to that host before, and a readable session (below) |
 | Call without its credential | The spec requires an `apiKey` that the call doesn't carry | Spec, with an `apiKey` RailDash can read (below) |
 | Burst of calls in one session † | More calls in 60 seconds than the cap: three times the busiest minute any one session had before, at least 30 | Spec, a call to a host with one before, and a readable session (below) |
@@ -57,7 +57,7 @@ they don't count.
 - An account under a parameter name RailDash doesn't recognize, such as a
   transfer's `from`, until you add it with **Edit**.
 - A write inside a SQL function called by name (`SELECT setval(...)`), and SQL
-  in a nested field, the URL or a tool call.
+  in a multipart form or the URL's path.
 - A privilege field with an ordinary name (`tier`, `plan`), unless the spec
   marks it read-only.
 - DNS lookups, and files the agent deletes or renames: RailMon doesn't
@@ -68,6 +68,7 @@ they don't count.
 
 A rule reads *Unverified*, not *Held*, when its evidence is missing: no recent
 signal from RailMon, traffic RailDash can't tie to one agent, tool calls it
-can't read, or a stale or partial ASP. The checks that need a spec or a
-session don't do this: without one they are skipped, and the rule can still
-read *Held*.
+can't read, or a stale or partial ASP. On a busy host that includes *Saved
+files* when RailMon can't rule out that it missed one of the agent's file
+events. The checks that need a spec or a session don't do this: without one
+they are skipped, and the rule can still read *Held*.
