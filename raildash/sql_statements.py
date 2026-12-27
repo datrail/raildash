@@ -161,7 +161,7 @@ def _sets_server(tokens: _Tokens) -> bool:
     comma. What an assignment reads (`SET @a = @@global.b`) doesn't count."""
     depth = 0
     for at, token in enumerate(tokens):
-        if token == "select" and not depth:
+        if token == "select" and not depth and tokens[at - 1] != "@":
             return False  # SQL Server needs no `;` before the next statement
         depth += (token == "(") - (token == ")")
         if at and (token != "," or depth):
@@ -172,7 +172,7 @@ def _sets_server(tokens: _Tokens) -> bool:
         if scope not in _SET_WRITES:
             continue
         # After a comma the word can be a value: `SET search_path = a, global`.
-        named = not at or after == "=" or (after != "" and _word(after))
+        named = not at or after in ("=", ":") or (after != "" and _word(after))
         if after == "." if variable else named:
             return True
     return False
