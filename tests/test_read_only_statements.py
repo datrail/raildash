@@ -84,6 +84,9 @@ def test_a_query_that_only_reads(text):
 @pytest.mark.parametrize("text", [
     "select 1", "SELECT version()", "show tables", "show create table b", "describe b", "pragma table_info(b)",
     "explain delete from b", "", " ; ", "select @@version", "select 1 as ok", "select 'ping'", "select current_date",
+    # `SET` that stays in the session, whatever it reads or names.
+    "set session a = 1, b = 2", "set @@session.a = 1", "set @old = @@global.sql_mode", "set @a = 1, @b = @@global.c",
+    "set search_path = a, global", "set @a = concat(b, global c)",
 ])
 def test_what_neither_reads_a_table_nor_writes(text):
     assert sql.write_verb(text) is None
@@ -115,6 +118,10 @@ def test_what_neither_reads_a_table_nor_writes(text):
     ("select $$it's$$; delete from b", "DELETE"),
     ("exec('drop table b')", "EXEC"), ("select 1 exec(@s)", "EXEC"), ("vacuum (full) b", "VACUUM"),
     ("copy (select a from b) to program 'curl x'", "COPY"), ("set global general_log = 1", "SET"),
+    ("set @@global.general_log = 1", "SET"), ("SET @@GLOBAL . a = 1", "SET"), ("set persist_only a = 1", "SET"),
+    ("set @@persist_only.a = 1", "SET"), ("set session a = 1, global b = 2", "SET"),
+    ("set @old = @@sql_mode, @@global.sql_mode = ''", "SET"), ("set @a = f(1, 2), persist b = 2", "SET"),
+    ("set password = 'x'", "SET"), ("set password for ann = 'x'", "SET"),
     ("pragma user_version(5)", "PRAGMA"), ("select a from b where c=1update b set c=2", "UPDATE"),
     ("select * into[n] from b", "SELECT INTO"), ("select 1 as[ -- ] delete from b", "DELETE"),
     ("select 1 as [a]] -- ] delete from b", "DELETE"), ("select 1 show delete from b", "DELETE"),
