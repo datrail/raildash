@@ -20,7 +20,9 @@ MAX_JSON_DEPTH = 128
 MAX_JSON_SCALAR_CHARS = 8 * 1024 * 1024
 MAX_SAFE_JSON_BYTES = 16 * 1024 * 1024
 
-_STRUCTURAL, _STRUCTURAL_BYTES = re.compile(r'["{}\[\],:]'), re.compile(rb'["{}\[\],:]')
+# Outside a string: a short string whole, or the next character that matters.
+_STRUCTURAL = re.compile(r'"[^"\\]{0,64}"|["{}\[\],:]')
+_STRUCTURAL_BYTES = re.compile(rb'"[^"\\]{0,64}"|["{}\[\],:]')
 # Inside a string: an escape, the closing quote, or a backslash that ends the chunk.
 _IN_STRING, _IN_STRING_BYTES = re.compile(r'\\.|["\\]', re.DOTALL), re.compile(rb'\\.|["\\]', re.DOTALL)
 # A chunk's item is a character of a text and a number of bytes.
@@ -73,8 +75,12 @@ class JSONStructureGuard:
                 stop = found.start()
                 if scalar + stop - at > MAX_JSON_SCALAR_CHARS:
                     raise JSONStructureTooComplex(f"JSON scalar exceeds {MAX_JSON_SCALAR_CHARS} characters")
-                at = stop + 1
-                scalar = 0
+                at = found.end()
+                scalar = at - stop - 1  # a short string's text and closing quote
+                if scalar:
+                    if scalar > MAX_JSON_SCALAR_CHARS:
+                        raise JSONStructureTooComplex(f"JSON scalar exceeds {MAX_JSON_SCALAR_CHARS} characters")
+                    continue
                 unit = chunk[stop]
                 if unit in _QUOTE:
                     self._in_string = True
