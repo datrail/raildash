@@ -872,6 +872,9 @@ _LONG_REF = {"$ref": "#/x" + "/a" * 100_000}
     (_paths(1, {"requestBody": {"content": {
         f"application/{n}+json": {"schema": _WIDE_REF} for n in range(1500)}}}),
      {"schemas": {"Wide": {"properties": {"n" * 700_000: {}}}}}),
+    # File media types, each kept with its reason.
+    (_paths(1500, {"requestBody": {"$ref": "#/components/requestBodies/B"}}),
+     {"requestBodies": {"B": {"content": {f"image/{n}": {} for n in range(400)}}}}),
 ])
 def test_a_small_spec_whose_index_would_be_large_is_refused(monkeypatch, paths, components):
     monkeypatch.setattr(a, "MAX_INDEX_SECONDS", 1000)  # the size decides, on a slow machine too
@@ -901,6 +904,21 @@ def test_a_small_spec_that_would_take_long_to_read_is_refused(monkeypatch, item,
     assert len(raw) < 1024 * 1024
     with pytest.raises(a.SpecImportError, match="too much to read"):
         a.parse_spec(raw)
+
+
+def test_a_server_url_its_variables_make_very_long_leaves_the_bases_unknown():
+    variables = {"v": {"default": "a" * 1000}}
+    raw = spec({"/a": {"get": {}}}, servers=[{"url": "/{v}" * 5, "variables": variables},
+                                             {"url": "/{v}" * 100_000, "variables": variables}])
+    index = a.parse_spec(raw)
+    assert index["base_paths"] == [("/" + "a" * 1000) * 5]
+    assert index["operations_complete"] is False
+
+
+def test_a_very_long_blank_property_name_is_cut_in_its_reason():
+    raw = spec({"/a": body_op({"application/json": {"schema": {"properties": {" " * 5000: {"format": "binary"}}}}})})
+    [reason] = a.parse_spec(raw)["operations"][0]["media"]["application/json"]
+    assert len(reason) < 2 * a.MAX_TEXT
 
 
 def test_a_schema_many_operations_share_is_read_once(monkeypatch):

@@ -88,6 +88,8 @@ READABLE_INDEX_VERSIONS = (1, 2, 3)
 MAX_SCHEMES = 64
 MAX_PARAMETERS = 64
 MAX_NAME = 128
+# A server URL is read up to this length, its variables filled in.
+MAX_URL = 8192
 # At most this many fields of one request body are judged out of spec.
 MAX_FIELD_FINDINGS = 16
 
@@ -222,7 +224,7 @@ class _Walk:
                 why = data_carrying(str(name), {})
                 if why is not None:
                     self._add(why.replace("argument", "property"))
-                self.walk(spec, depth + 1, refs, f'property "{_text(str(name)) or name}"')
+                self.walk(spec, depth + 1, refs, f'property "{_text(str(name)) or str(name)[:MAX_TEXT]}"')
         if isinstance(schema.get("items"), Mapping):
             self.walk(schema["items"], depth + 1, refs, "an array item")
         if isinstance(schema.get("additionalProperties"), Mapping):
@@ -259,13 +261,16 @@ class _Schemas:
     def media_reasons(self, media_type: str, entry: Any) -> list[str]:
         """Why bodies of one media type carry files or content, or `[]`."""
         self.budget.check()
-        self.budget.keep(len(media_type))
+        self.budget.keep(len(json.dumps(media_type)))
         if _file_media_type(media_type):
-            return [f"takes {media_type}"]
+            reasons = [f"takes {media_type}"]
+            self.budget.keep(len(json.dumps(reasons)))
+            return reasons
         return self._once("reasons", _schema_reasons, entry)
 
-    def body_fields(self, entry: Any) -> dict[str, Any] | None:
+    def body_fields(self, media_type: str, entry: Any) -> dict[str, Any] | None:
         """`_body_fields` of one media type's schema."""
+        self.budget.keep(len(json.dumps(media_type)))
         return self._once("fields", _body_fields, entry)
 
 
@@ -434,17 +439,18 @@ def _segment_matches(tokens: tuple[tuple[int, str], ...], value: str) -> bool:
 _SERVER_VARIABLE = re.compile(r"\{([^{}]*)\}")
 
 
-def _base_paths(servers: Any) -> tuple[list[str], bool]:
+def _base_paths(servers: Any, budget: _Budget) -> tuple[list[str], bool]:
     """The base paths of one `servers` list, and whether they are all
     known. A server variable ({version}) is read as its `default`; one with
     no default left in the path makes the bases unknown, since requests
-    could then go under any path."""
+    could then go under any path, and so does a URL over `MAX_URL`."""
     bases: dict[str, None] = {}
     known = True
     for server in servers if isinstance(servers, list) else []:
         url = server.get("url") if isinstance(server, Mapping) else None
         if not isinstance(url, str):
             continue
+        budget.check()
         variables = server.get("variables") if isinstance(server.get("variables"), Mapping) else {}
 
         def default(found: re.Match[str]) -> str:
@@ -452,6 +458,12 @@ def _base_paths(servers: Any) -> tuple[list[str], bool]:
             value = value.get("default") if isinstance(value, Mapping) else None
             return value if isinstance(value, str) else found.group(0)
 
+        length = len(url)
+        for name in _SERVER_VARIABLE.finditer(url) if length <= MAX_URL else ():
+            length += len(default(name)) - len(name.group(0))
+        if length > MAX_URL:
+            known = False
+            continue
         url = _SERVER_VARIABLE.sub(default, url)
         try:
             path = (urlsplit(url).path if "://" in url else url.split("?", 1)[0]).rstrip("/")
@@ -460,7 +472,8 @@ def _base_paths(servers: Any) -> tuple[list[str], bool]:
             continue
         if "{" in path or (path and not path.startswith("/")):
             known = False
-        elif path:
+        elif path and path not in bases:
+            budget.keep(len(path))
             bases[path] = None
     return list(bases), known
 
@@ -569,8 +582,8 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
     # Whether every operation the spec defines is in the index: a path item
     # that can't be read, or a base path that isn't known, leaves requests
     # the index can't place, so no request is called an undefined operation.
-    root_bases, complete = _base_paths(document.get("servers"))
     budget = _Budget()
+    root_bases, complete = _base_paths(document.get("servers"), budget)
     schemes = _security_schemes(document, budget)
     schemas = _Schemas(document, budget)
     root_security = _security(document.get("security"))
@@ -584,7 +597,7 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
             continue
         # A `servers` that is null, not a list or empty is absent: the
         # outer level's base paths apply.
-        item_bases, known = _base_paths(item["servers"]) if _has_servers(item) else (None, True)
+        item_bases, known = _base_paths(item["servers"], budget) if _has_servers(item) else (None, True)
         complete = complete and known
         for method in METHODS:
             operation = item.get(method)
@@ -593,7 +606,7 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
             budget.check()
             # The nearest `servers` list wins (operation, then path item,
             # then the document), as OpenAPI reads them.
-            bases, known = _base_paths(operation["servers"]) if _has_servers(operation) else (item_bases, True)
+            bases, known = _base_paths(operation["servers"], budget) if _has_servers(operation) else (item_bases, True)
             complete = complete and known
             if len(operations) >= MAX_OPERATIONS:
                 raise SpecImportError(f"more than {MAX_OPERATIONS} operations")
@@ -609,7 +622,7 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
                         media[media_type.strip().lower()] = schemas.media_reasons(media_type.strip().lower(), entry)
                         bare = media_type.split(";", 1)[0].strip().lower()
                         if _json_media_type(bare):
-                            record = schemas.body_fields(entry)
+                            record = schemas.body_fields(bare, entry)
                             if record is not None:
                                 fields[bare] = record
             # DR-329: an operation's own `security` replaces the document's
