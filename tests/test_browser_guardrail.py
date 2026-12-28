@@ -1513,6 +1513,76 @@ def test_a_statement_that_writes_reads_in_words_and_allow_this_clears_it(tmp_pat
             process.wait(timeout=5)
 
 
+def test_a_guardrail_without_the_sql_checks_is_offered_them(tmp_path):
+    """DR-322: after an upgrade the panel offers the places where the agent's
+    SQL only read; adding them saves a version that lists them."""
+    from datetime import datetime
+    from test_api_specs import spec
+    host = "orders.example"
+    tool = f"mcp@{host}/mcp__query"
+    schema = {"type": "object", "properties": {"sql": {"type": "string"}}}
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    asp_id = store.load_asp(json.dumps(asp(listeners=[DEMO_LISTENER])).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    store.adopt_guardrail(alignment["alignment_version_id"])
+    store.import_api_spec(host, spec({"/v1/query": {"post": {
+        "requestBody": {"content": {"application/json": {"schema": schema}}},
+        "responses": {"200": {"description": "ok"}}}}}, servers=[{"url": f"https://{host}"}]))
+    store.close()
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        token = (tmp_path / "raildash.db.token").read_text().strip()
+        _heartbeat(url, token)
+        read = {"sql": "SELECT id FROM orders"}
+        items = []
+        for path, body in (("/v1/query", read), ("/mcp", {
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "query", "arguments": read}})):
+            item = copy.deepcopy(capture()[0])
+            item["timestamp"], item["interaction_id"] = _now(), path
+            item["timestamp_ns"] = int(
+                datetime.fromisoformat(item["timestamp"].replace("Z", "+00:00")).timestamp() * 1e9)
+            item["request"] = {"method": "POST", "path": path, "body": body, "headers": {
+                "host": host, "content-type": "application/json", "content-length": str(len(json.dumps(body)))}}
+            items.append(item)
+        _post(url, "/webhook/http-interactions", token,
+              json.dumps({"session_id": "browser", "interactions": items}).encode())
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            card = page.locator("#guardrail-body .guardrail-card")
+            offer = card.locator(".guardrail-statement-checks-offer")
+            expect(offer.locator("li")).to_have_text([f"{host} POST /v1/query sql", f"{tool} sql"], timeout=TIMEOUT)
+            if os.environ.get("RAILDASH_SHOT_DIR"):
+                offer.screenshot(path=os.path.join(os.environ["RAILDASH_SHOT_DIR"], "sql-checks-offer.png"))
+            offer.get_by_role("button", name="Add SQL checks").click()
+            expect(offer).to_have_count(0, timeout=TIMEOUT)
+            card.locator(".guardrail-active-policy > summary").click()
+            policy = card.locator(".guardrail-active-policy")
+            expect(policy).to_contain_text(f"SQL that only reads{host} POST /v1/query sql")
+            expect(policy).to_contain_text(f"SQL that only reads, in tool calls{tool} sql")
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
 def test_a_tool_call_that_writes_reads_in_words_and_allow_this_clears_it(tmp_path):
     """DR-322: the same for the SQL an MCP tool call carries."""
     from raildash import guardrail as g
