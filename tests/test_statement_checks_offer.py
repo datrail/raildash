@@ -132,3 +132,15 @@ def test_the_routes_take_the_token_and_the_shown_places(client):  # noqa: F811
     assert http.post(url, json={"fields": ["x"]}, headers=token).status_code == 409
     assert http.post(url, json={"fields": [FIELD]}, headers=token).status_code == 201
     assert http.post(f"{url}/dismiss", json={"fields": [FIELD]}, headers=token).status_code == 409
+
+
+def test_the_panel_still_shows_the_state_when_the_offer_fails(store, monkeypatch):  # noqa: F811
+    ref = upgraded(store)
+    send(store, sql(READ))
+
+    def broken(*_):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(g, "new_statement_checks", broken)
+    detail = store.guardrail_detail(ref)
+    assert detail["statement_checks_offer"] is None and detail["state"]

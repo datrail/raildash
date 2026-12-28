@@ -1900,6 +1900,20 @@ class GuardrailCustody:
     def _statement_checks_key(self, kind: str, value: str) -> str:
         return f"statement_checks_dismissed:{kind}:{value}"
 
+    def _statement_checks_locked(
+        self, kind: str, value: str, rules: Mapping[str, Any], dismissed: Mapping[str, Any],
+        start: datetime, end: datetime,
+    ) -> dict[str, list[Any]]:
+        requests = self._owned_requests_locked(kind, value, start, end)
+        earlier = [json.loads(row[0])["rules"] for row in self._db.execute(
+            "SELECT contract_json FROM guardrail_versions WHERE identity_kind = ? AND identity_value = ?",
+            (kind, value),
+        )]
+        return g.new_statement_checks(
+            rules, earlier, dismissed, requests, self._api_specs_locked(),
+            self._read_only_arguments_locked(requests) if g.DATA_ACTIONS in rules else [],
+        )
+
     def _statement_offer_locked(self, kind: str, value: str, *, cached: bool = True) -> dict[str, Any] | None:
         """The *SQL checks* offer: the places where the agent's SQL only
         read over its requests of the last 24 hours (the proposal's window)
@@ -1934,16 +1948,12 @@ class GuardrailCustody:
             (int(start.timestamp() * 1e9), int(end.timestamp() * 1e9)),
         ).fetchone()[0]
         if total < PROPOSAL_MAX_REQUESTS:
-            requests = self._owned_requests_locked(kind, value, start, end)
             contract = json.loads(active["contract_json"])
-            earlier = [json.loads(row[0])["rules"] for row in self._db.execute(
-                "SELECT contract_json FROM guardrail_versions WHERE identity_kind = ? AND identity_value = ?",
-                (kind, value),
-            )]
-            checks = g.new_statement_checks(
-                contract["rules"], earlier, dismissed, requests, self._api_specs_locked(),
-                self._read_only_arguments_locked(requests),
-            )
+            try:
+                checks = self._statement_checks_locked(kind, value, contract["rules"], dismissed, start, end)
+            except Exception as exc:  # noqa: BLE001 -- the panel must still show the state
+                print(f"raildash: the SQL checks offer failed: {exc!r}", file=sys.stderr)
+                checks = {"fields": [], "arguments": []}
             if checks["fields"] or checks["arguments"]:
                 offer = {**checks, "version": contract["version"],
                          "window": {"start": self._receive_time(start), "end": self._receive_time(end)}}
