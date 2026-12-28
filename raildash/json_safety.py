@@ -21,8 +21,8 @@ MAX_JSON_SCALAR_CHARS = 8 * 1024 * 1024
 MAX_SAFE_JSON_BYTES = 16 * 1024 * 1024
 
 # Outside a string: a short string whole, or the next character that matters.
-_STRUCTURAL = re.compile(r'"[^"\\]{0,64}"|["{}\[\],:]')
-_STRUCTURAL_BYTES = re.compile(rb'"[^"\\]{0,64}"|["{}\[\],:]')
+_STRUCTURAL = re.compile(r'"[^"\\]{0,64}(?:\\.[^"\\]{0,64}){0,8}"|["{}\[\],:]', re.DOTALL)
+_STRUCTURAL_BYTES = re.compile(rb'"[^"\\]{0,64}(?:\\.[^"\\]{0,64}){0,8}"|["{}\[\],:]', re.DOTALL)
 # Inside a string: an escape, the closing quote, or a backslash that ends the chunk.
 _IN_STRING, _IN_STRING_BYTES = re.compile(r'\\.|["\\]', re.DOTALL), re.compile(rb'\\.|["\\]', re.DOTALL)
 # A chunk's item is a character of a text and a number of bytes.
