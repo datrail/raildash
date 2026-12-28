@@ -2863,15 +2863,20 @@ def add_argument_kinds(seen: dict[tuple[str, str], set[str]], calls: Iterable[Ma
     sql_statements.add_kinds(seen, texts)
 
 
+def read_only_argument_entries(seen: Mapping[tuple[str, str], set[str]]) -> list[dict[str, str]]:
+    """Every such argument, the least nested first: `read_only_arguments` keeps as many as a version holds."""
+    from . import sql_statements
+
+    entries = [{"tool": tool, "argument": argument} for tool, argument in sql_statements.read_only(seen)]
+    return [entry for entry in entries if _ARGUMENT_ENTRY.is_valid(entry)]
+
+
 def read_only_arguments(seen: Mapping[tuple[str, str], set[str]]) -> dict[str, Any]:
     """The proposal's `data_actions.read_only_statements` (DR-322): each
     argument of an MCP tool that carried a SQL query in the window
     (`add_argument_kinds`) and nothing but SQL that only reads; `{}` when
     there is none."""
-    from . import sql_statements
-
-    entries = [{"tool": tool, "argument": argument} for tool, argument in sql_statements.read_only(seen)]
-    entries = [entry for entry in entries if _ARGUMENT_ENTRY.is_valid(entry)][:_V12_STATEMENTS["maxItems"]]
+    entries = read_only_argument_entries(seen)[:_V12_STATEMENTS["maxItems"]]
     entries.sort(key=lambda entry: (entry["tool"], entry["argument"]))
     return {STATEMENT_MEMBER: entries} if entries else {}
 
@@ -3603,9 +3608,17 @@ def _seeded_statements(
     requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None,
 ) -> dict[str, Any]:
     """`propose_guardrail`'s `out_of_spec_calls.read_only_statements`
-    (DR-322): each body field, whole body or URL parameter that carried a SQL query in the window and
-    nothing but SQL that only reads (`sql_statements.kind`); `{}` when
+    (DR-322): as many of `_read_only_fields` as a version holds; `{}` when
     there is none."""
+    entries = _read_only_fields(requests, specs)[:_V11_STATEMENTS["maxItems"]]
+    return {STATEMENT_MEMBER: sorted(entries)} if entries else {}
+
+
+def _read_only_fields(
+    requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None,
+) -> list[str]:
+    """Each body field, whole body or URL parameter that carried a SQL query in the window and
+    nothing but SQL that only reads (`sql_statements.kind`), the least nested first."""
     from . import sql_statements
 
     seen: dict[tuple[str, str], set[str]] = {}
@@ -3617,9 +3630,8 @@ def _seeded_statements(
             continue
         prefix = _operation_entry(str(host), found[0])
         sql_statements.add_kinds(seen, {(prefix, field): texts for field, texts in found[1].items()})
-    entries = [entry for entry in map(" ".join, sql_statements.read_only(seen))
-               if allowed_operation_problems(entry, STATEMENT_MEMBER) == []]
-    return {STATEMENT_MEMBER: sorted(entries[:_V11_STATEMENTS["maxItems"]])} if entries else {}
+    return [entry for entry in map(" ".join, sql_statements.read_only(seen))
+            if allowed_operation_problems(entry, STATEMENT_MEMBER) == []]
 
 
 def new_statement_checks(
@@ -3639,7 +3651,7 @@ def new_statement_checks(
         listed["fields"] += each["out_of_spec_calls"].get(STATEMENT_MEMBER, [])
         listed["arguments"] += (each.get(DATA_ACTIONS) or {}).get(STATEMENT_MEMBER, [])
     found = {
-        "fields": _seeded_statements(requests, specs).get(STATEMENT_MEMBER, []),
+        "fields": _read_only_fields(requests, specs),
         "arguments": list(arguments) if DATA_ACTIONS in rules else [],
     }
     now = {"fields": rules["out_of_spec_calls"], "arguments": rules.get(DATA_ACTIONS) or {}}
@@ -3648,6 +3660,18 @@ def new_statement_checks(
         key: [entry for entry in entries if entry not in listed[key] and entry not in dismissed.get(key, ())][
             :max(0, most[key] - len(now[key].get(STATEMENT_MEMBER, ())))]
         for key, entries in found.items()
+    }
+
+
+def left_out_statement_checks(proposed: Mapping[str, Any], rules: Mapping[str, Any]) -> dict[str, list[Any]]:
+    """The places `proposed` lists as only reading that `rules`, the
+    proposal as the user edited it, doesn't."""
+    def listed(each: Mapping[str, Any], rule: str) -> list[Any]:
+        return (each.get(rule) or {}).get(STATEMENT_MEMBER, [])
+
+    return {
+        key: [entry for entry in listed(proposed, rule) if entry not in listed(rules, rule)]
+        for key, rule in (("fields", "out_of_spec_calls"), ("arguments", DATA_ACTIONS))
     }
 
 

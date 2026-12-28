@@ -577,7 +577,7 @@ class DataActionsStore:
         seen: dict[tuple[str, str], set[str]] = {}
         for calls in self._window_calls_locked(requests):
             g.add_argument_kinds(seen, calls)
-        return g.read_only_arguments(seen).get(g.STATEMENT_MEMBER, [])
+        return g.read_only_argument_entries(seen)
 
     def _data_actions_proposal_locked(
         self, requests: Iterable[Mapping[str, Any]], start: datetime, end: datetime,

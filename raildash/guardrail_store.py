@@ -1900,6 +1900,25 @@ class GuardrailCustody:
     def _statement_checks_key(self, kind: str, value: str) -> str:
         return f"statement_checks_dismissed:{kind}:{value}"
 
+    def _dismissed_checks_locked(self, kind: str, value: str) -> dict[str, list[Any]]:
+        found = self._db.execute(
+            "SELECT value FROM settings WHERE key = ?", (self._statement_checks_key(kind, value),)
+        ).fetchone()
+        try:
+            stored = json.loads(found[0]) if found is not None else {}
+        except ValueError:
+            stored = {}
+        stored = stored if isinstance(stored, dict) else {}
+        return {key: listed if isinstance(listed := stored.get(key), list) else [] for key in ("fields", "arguments")}
+
+    def _dismiss_checks_locked(self, kind: str, value: str, checks: Mapping[str, list[Any]]) -> None:
+        before = self._dismissed_checks_locked(kind, value)
+        dismissed = {key: [*listed, *(e for e in checks[key] if e not in listed)] for key, listed in before.items()}
+        self._db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (self._statement_checks_key(kind, value), json.dumps(dismissed)),
+        )
+
     def _statement_checks_locked(
         self, kind: str, value: str, rules: Mapping[str, Any], dismissed: Mapping[str, Any],
         start: datetime, end: datetime,
@@ -1930,12 +1949,9 @@ class GuardrailCustody:
         active = self._active_guardrail_row(kind, value)
         if active is None:
             return None
-        found = self._db.execute(
-            "SELECT value FROM settings WHERE key = ?", (self._statement_checks_key(kind, value),)
-        ).fetchone()
-        dismissed = json.loads(found[0]) if found is not None else {}
+        dismissed = self._dismissed_checks_locked(kind, value)
         end = datetime.now(timezone.utc)
-        key = (active["guardrail_version_id"], found[0] if found is not None else "", self._api_specs_stamp())
+        key = (active["guardrail_version_id"], json.dumps(dismissed), self._api_specs_stamp())
         cache = self.__dict__.setdefault("_statement_offer_cache", {})
         kept = cache.get((kind, value))
         if cached and kept is not None and kept["key"] == key and 0 <= end.timestamp() - kept["at"] < STATEMENT_OFFER_MAX_AGE:
@@ -1997,14 +2013,7 @@ class GuardrailCustody:
             if active is None:
                 raise ValueError("this agent has no active guardrail")
             wanted = self._offered_checks_locked(kind, value, checks, cached=True)
-            key = self._statement_checks_key(kind, value)
-            found = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-            before = json.loads(found[0]) if found is not None else {}
-            dismissed = {name: [*before.get(name, ()), *listed] for name, listed in wanted.items()}
-            self._db.execute(
-                "INSERT INTO settings (key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, json.dumps(dismissed)),
-            )
+            self._dismiss_checks_locked(kind, value, wanted)
             self._event(kind, value, "dismiss_statement_checks", active["guardrail_version_id"], wanted)
             return {"agent_ref": ref, "dismissed": wanted}
 
@@ -2649,6 +2658,12 @@ class GuardrailCustody:
                 kind, value, rules, derived_from=alignment_version_id, created_by="adopt",
                 detail={"edited": edited},
             )
+            if edited:
+                # DR-322: a place left out of the proposal isn't offered later.
+                proposed = self._proposal_locked(alignment)["guardrail"]
+                left_out = g.left_out_statement_checks(proposed["rules"], rules) if proposed is not None else {}
+                if any(left_out.values()):
+                    self._dismiss_checks_locked(kind, value, left_out)
             return self._version_view(active, active=True)
 
     def edit_guardrail(self, guardrail_version_id: str, rules: Mapping[str, Any]) -> dict[str, Any]:

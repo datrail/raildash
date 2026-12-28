@@ -144,3 +144,40 @@ def test_the_panel_still_shows_the_state_when_the_offer_fails(store, monkeypatch
     monkeypatch.setattr(g, "new_statement_checks", broken)
     detail = store.guardrail_detail(ref)
     assert detail["statement_checks_offer"] is None and detail["state"]
+
+
+def test_a_place_left_out_when_adopting_is_not_offered(store):  # noqa: F811
+    from test_guardrail_custody import baseline
+    store.import_api_spec(HOST, SPEC)
+    send(store, sql(READ))
+    time.sleep(0.01)
+    alignment, ref = baseline(store)
+    rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
+    assert rules["out_of_spec_calls"].pop(g.STATEMENT_MEMBER) == [FIELD]
+    store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    assert offer(store, ref) is None
+
+
+def test_more_places_than_a_version_holds_are_offered_in_turn(client, monkeypatch):  # noqa: F811
+    from raildash import app as app_module
+    fresh(monkeypatch)
+    http, db = client
+    ref = upgraded(db)
+    url, token = f"/api/guardrails/{ref}/statement-checks", {"X-RailDash-Token": app_module.LOCAL_TOKEN}
+    nested = {"q": {f"{n:04}": {"sql": READ} for n in range(1030)}}
+    send(db, now(HOST, nested, path="/v1/query"))
+    first = offer(db, ref)["fields"]
+    assert len(first) == g._V11_STATEMENTS["maxItems"]
+    assert http.post(f"{url}/dismiss", json={"fields": first}, headers=token).status_code == 201
+    second = offer(db, ref)["fields"]
+    assert len(second) == 6 and not set(first) & set(second)
+    assert http.post(url, json={"fields": second}, headers=token).status_code == 201
+
+
+def test_unreadable_dismissals_count_as_none(store):  # noqa: F811
+    ref = upgraded(store)
+    send(store, sql(READ))
+    key = store._statement_checks_key(*store._resolve_agent_ref(ref))
+    for value in ("{", "[]", '{"fields": 1}'):
+        store._db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
+        assert offer(store, ref)["fields"] == [FIELD]
