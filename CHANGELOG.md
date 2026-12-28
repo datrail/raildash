@@ -29,6 +29,7 @@ Each PR adds its line under `## Unreleased`.
 - **Import API spec** and **Import OpenShell policy**: a YAML file with an impossible date (`version: 2026-02-30`) is read; a file with a value that can't be read or stored is refused with why (422). Both answered 500. A YAML file made to be slow or large to read is refused: 575 KB of colliding number keys took 6 s, and 257 KB of long tags 2.7 GB of memory (DR-326).
 - A raw `#` in a captured request line no longer hides the URL parameters after it: some servers read them, so a second account there is a row, and a credential there that the API spec declares is redacted. A call that a capture plan covers is still read up to the `#`, as the plan's contract says (DR-329).
 - A tool name or argument an agent writes with half a surrogate pair (`\ud800`) no longer keeps the proposal from being shown or adopted: captured JSON is read with it spelled out (DR-322).
+- Every form of `SET` that changes a server setting reads as a write: `SET @@global.x = 1`, `SET PERSIST_ONLY x = 1` and `SET SESSION a = 1, GLOBAL b = 2` read as harmless before (DR-322).
 
 ## [v0.2.0-rc.25] - 2026-12-10
 

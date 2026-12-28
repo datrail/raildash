@@ -61,7 +61,7 @@ _NEUTRAL_FIRST = frozenset({
     "commit", "rollback", "end", "declare", "savepoint", "release", "reset", "if",
 })
 # `SET` that changes the server or an account, not the session.
-_SET_WRITES = frozenset({"global", "persist", "password"})
+_SET_WRITES = frozenset({"global", "persist", "persist_only", "password"})
 # The `PRAGMA name(value)` forms that read; any other sets.
 _PRAGMA_READS = frozenset({
     "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list",
@@ -155,15 +155,38 @@ def _executed(tokens: _Tokens) -> _Tokens:
     return []
 
 
+def _sets_server(tokens: _Tokens) -> bool:
+    """Whether a `SET` changes the server or an account in any of its
+    assignments: `SET GLOBAL a = 1`, `SET @@global.a = 1`, or either after a
+    comma. What an assignment reads (`SET @a = @@global.b`) doesn't count."""
+    depth = 0
+    for at, token in enumerate(tokens):
+        if token == "select" and not depth and tokens[at - 1] != "@":
+            return False  # SQL Server needs no `;` before the next statement
+        depth += (token == "(") - (token == ")")
+        if at and (token != "," or depth):
+            continue
+        variable = tokens[at + 1:at + 3] == ["@", "@"]
+        start = at + 3 if variable else at + 1
+        scope, after = [*tokens[start:start + 2], "", ""][:2]
+        if scope not in _SET_WRITES:
+            continue
+        # After a comma the word can be a value: `SET search_path = a, global`.
+        named = not at or after in ("=", ":") or (after != "" and _word(after))
+        if after == "." if variable else named:
+            return True
+    return False
+
+
 def _verb(tokens: _Tokens) -> str | None:
     """The verb of a statement that changes data, or that may."""
     tokens = _executed(tokens)
     if not tokens:
         return None
-    first, second = tokens[0], tokens[1] if len(tokens) > 1 else ""
+    first = tokens[0]
     if first in _FIRST_VERBS:
         return first.upper()
-    if first == "set" and second in _SET_WRITES:
+    if first == "set" and _sets_server(tokens):
         return "SET"
     if first == "pragma":
         reads = "=" not in tokens and ("(" not in tokens or not _PRAGMA_READS.isdisjoint(tokens))
