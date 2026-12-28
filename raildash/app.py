@@ -1444,6 +1444,36 @@ async def api_dismiss_narrow_uploads(agent_ref: str, request: Request) -> dict[s
     return _guardrail_call(get_store().dismiss_narrow_uploads, agent_ref, await _narrow_hosts(request))
 
 
+async def _statement_checks(request: Request) -> dict[str, list[Any]]:
+    checks = await _json_body(request, max_bytes=MAX_CONTROL_BODY_BYTES * 256)  # up to every place a version may list
+    if (not isinstance(checks, dict) or not set(checks) <= {"fields", "arguments"} or not any(checks.values())
+            or not all(isinstance(listed, list) and len(listed) <= 1000 for listed in checks.values())):
+        raise HTTPException(422, "send the offered fields and arguments as lists, at least one entry")
+    return checks
+
+
+@app.post(
+    "/api/guardrails/{agent_ref}/statement-checks",
+    status_code=201,
+    dependencies=[Depends(require_local_token)],
+)
+async def api_add_statement_checks(agent_ref: str, request: Request) -> dict[str, Any]:
+    """**Add SQL checks** (DR-322): a new version that flags SQL that changes
+    data at the offered places. Body `{"fields": [...], "arguments": [...]}`,
+    each in the current offer (the detail route's `statement_checks_offer`)."""
+    return _guardrail_call(get_store().add_statement_checks, agent_ref, await _statement_checks(request))
+
+
+@app.post(
+    "/api/guardrails/{agent_ref}/statement-checks/dismiss",
+    status_code=201,
+    dependencies=[Depends(require_local_token)],
+)
+async def api_dismiss_statement_checks(agent_ref: str, request: Request) -> dict[str, Any]:
+    """**Dismiss** those places of the *SQL checks* offer; they aren't offered again."""
+    return _guardrail_call(get_store().dismiss_statement_checks, agent_ref, await _statement_checks(request))
+
+
 @app.post(
     "/api/guardrails/{agent_ref}/egress-containment",
     status_code=201,

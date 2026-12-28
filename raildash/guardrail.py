@@ -3622,6 +3622,48 @@ def _seeded_statements(
     return {STATEMENT_MEMBER: sorted(entries[:_V11_STATEMENTS["maxItems"]])} if entries else {}
 
 
+def new_statement_checks(
+    rules: Mapping[str, Any], earlier: Iterable[Mapping[str, Any]], dismissed: Mapping[str, Any],
+    requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None,
+    arguments: Sequence[Mapping[str, str]],
+) -> dict[str, list[Any]]:
+    """What the *SQL checks* offer would add to `rules` (DR-322): `fields`,
+    for `out_of_spec_calls.read_only_statements`, and `arguments`, for
+    `data_actions`'s when the version has that rule, each a place where the
+    SQL of `requests` only read. Not one that any of the `earlier` rule sets
+    listed (someone took it off since, or **Allow this** did) or that was
+    dismissed, nor more than the contract holds."""
+    earlier = [rules, *earlier]
+    listed = {"fields": [], "arguments": []}
+    for each in earlier:
+        listed["fields"] += each["out_of_spec_calls"].get(STATEMENT_MEMBER, [])
+        listed["arguments"] += (each.get(DATA_ACTIONS) or {}).get(STATEMENT_MEMBER, [])
+    found = {
+        "fields": _seeded_statements(requests, specs).get(STATEMENT_MEMBER, []),
+        "arguments": list(arguments) if DATA_ACTIONS in rules else [],
+    }
+    now = {"fields": rules["out_of_spec_calls"], "arguments": rules.get(DATA_ACTIONS) or {}}
+    most = {"fields": _V11_STATEMENTS["maxItems"], "arguments": _V12_STATEMENTS["maxItems"]}
+    return {
+        key: [entry for entry in entries if entry not in listed[key] and entry not in dismissed.get(key, ())][
+            :max(0, most[key] - len(now[key].get(STATEMENT_MEMBER, ())))]
+        for key, entries in found.items()
+    }
+
+
+def with_statement_checks(rules: Mapping[str, Any], checks: Mapping[str, Sequence[Any]]) -> dict[str, Any]:
+    """`rules` with the places of `checks` listed as only reading (`new_statement_checks`)."""
+    updated = json.loads(json.dumps(rules))
+    if checks["fields"]:
+        rule = updated["out_of_spec_calls"]
+        rule[STATEMENT_MEMBER] = sorted([*rule.get(STATEMENT_MEMBER, ()), *checks["fields"]])
+    if checks["arguments"]:
+        rule = updated[DATA_ACTIONS]
+        rule[STATEMENT_MEMBER] = sorted([*rule.get(STATEMENT_MEMBER, ()), *checks["arguments"]],
+                                        key=lambda entry: (entry["tool"], entry["argument"]))
+    return updated
+
+
 def _seeded_destinations(
     requests: Sequence[Mapping[str, Any]], uploading: Sequence[bool],
     specs: Mapping[str, Mapping[str, Any]] | None,
