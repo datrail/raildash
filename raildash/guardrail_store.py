@@ -2658,12 +2658,6 @@ class GuardrailCustody:
                 kind, value, rules, derived_from=alignment_version_id, created_by="adopt",
                 detail={"edited": edited},
             )
-            if edited:
-                # DR-322: a place left out of the proposal isn't offered later.
-                proposed = self._proposal_locked(alignment)["guardrail"]
-                left_out = g.left_out_statement_checks(proposed["rules"], rules) if proposed is not None else {}
-                if any(left_out.values()):
-                    self._dismiss_checks_locked(kind, value, left_out)
             return self._version_view(active, active=True)
 
     def edit_guardrail(self, guardrail_version_id: str, rules: Mapping[str, Any]) -> dict[str, Any]:

@@ -146,7 +146,7 @@ def test_the_panel_still_shows_the_state_when_the_offer_fails(store, monkeypatch
     assert detail["statement_checks_offer"] is None and detail["state"]
 
 
-def test_a_place_left_out_when_adopting_is_not_offered(store):  # noqa: F811
+def test_a_place_left_out_when_adopting_is_offered_until_dismissed(store):  # noqa: F811
     from test_guardrail_custody import baseline
     store.import_api_spec(HOST, SPEC)
     send(store, sql(READ))
@@ -155,6 +155,8 @@ def test_a_place_left_out_when_adopting_is_not_offered(store):  # noqa: F811
     rules = store.propose_guardrail(alignment["alignment_version_id"])["guardrail"]["rules"]
     assert rules["out_of_spec_calls"].pop(g.STATEMENT_MEMBER) == [FIELD]
     store.adopt_guardrail(alignment["alignment_version_id"], rules)
+    assert offer(store, ref)["fields"] == [FIELD]
+    store.dismiss_statement_checks(ref, {"fields": [FIELD]})
     assert offer(store, ref) is None
 
 

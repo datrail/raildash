@@ -3644,7 +3644,8 @@ def new_statement_checks(
     `data_actions`'s when the version has that rule, each a place where the
     SQL of `requests` only read. Not one that any of the `earlier` rule sets
     listed (someone took it off since, or **Allow this** did) or that was
-    dismissed, nor more than the contract holds."""
+    dismissed, nor more than the contract holds. One taken out of the
+    proposal before adopting is in no version, so it is offered."""
     earlier = [rules, *earlier]
     listed = {"fields": [], "arguments": []}
     for each in earlier:
@@ -3660,18 +3661,6 @@ def new_statement_checks(
         key: [entry for entry in entries if entry not in listed[key] and entry not in dismissed.get(key, ())][
             :max(0, most[key] - len(now[key].get(STATEMENT_MEMBER, ())))]
         for key, entries in found.items()
-    }
-
-
-def left_out_statement_checks(proposed: Mapping[str, Any], rules: Mapping[str, Any]) -> dict[str, list[Any]]:
-    """The places `proposed` lists as only reading that `rules`, the
-    proposal as the user edited it, doesn't."""
-    def listed(each: Mapping[str, Any], rule: str) -> list[Any]:
-        return (each.get(rule) or {}).get(STATEMENT_MEMBER, [])
-
-    return {
-        key: [entry for entry in listed(proposed, rule) if entry not in listed(rules, rule)]
-        for key, rule in (("fields", "out_of_spec_calls"), ("arguments", DATA_ACTIONS))
     }
 
 

@@ -208,7 +208,8 @@ spec was imported, has no list. The panel then offers **Add SQL checks**: the
 places where the agent's SQL only read in the last 24 hours and that no
 version has listed. Adding them saves a new version; the captures are read
 again at that moment, so a place it has written through since is refused.
-**Dismiss** stops offering those. The offer is worked out at most every ten
+A place you took out of the proposal before adopting is offered too, once:
+**Dismiss** stops offering what is shown. The offer is worked out at most every ten
 minutes, and not at all when the last 24 hours hold 5,000 captured requests
 or more, since one that wrote could be missing; use **Edit** then.
 
