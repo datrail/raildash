@@ -126,6 +126,9 @@ def _ip_literal(host: str) -> bool:
 # before new captures are read again, and before the window is moved.
 NARROW_OFFER_MIN_AGE = 60
 NARROW_OFFER_MAX_AGE = 600
+# DR-322: how long a computed *SQL checks* offer is kept: it reads a day of
+# captures again, and nothing waits on it.
+STATEMENT_OFFER_MAX_AGE = 600
 MAX_GUARDRAIL_EVENTS_SHOWN = 100
 # DR-249: Blocked by OpenShell shows a day of denials (design §4.3), and
 # keeps a week, for an agent whose page isn't open every day.
@@ -1892,6 +1895,128 @@ class GuardrailCustody:
             self._event(kind, value, "dismiss_narrow_uploads", active["guardrail_version_id"], {"hosts": hosts})
             return {"agent_ref": ref, "dismissed": hosts}
 
+    # -------------------------------------------- SQL checks (DR-322)
+
+    def _statement_checks_key(self, kind: str, value: str) -> str:
+        return f"statement_checks_dismissed:{kind}:{value}"
+
+    def _dismissed_checks_locked(self, kind: str, value: str) -> dict[str, list[Any]]:
+        found = self._db.execute(
+            "SELECT value FROM settings WHERE key = ?", (self._statement_checks_key(kind, value),)
+        ).fetchone()
+        try:
+            stored = json.loads(found[0]) if found is not None else {}
+        except ValueError:
+            stored = {}
+        stored = stored if isinstance(stored, dict) else {}
+        return {key: listed if isinstance(listed := stored.get(key), list) else [] for key in ("fields", "arguments")}
+
+    def _dismiss_checks_locked(self, kind: str, value: str, checks: Mapping[str, list[Any]]) -> None:
+        before = self._dismissed_checks_locked(kind, value)
+        dismissed = {key: [*listed, *(e for e in checks[key] if e not in listed)] for key, listed in before.items()}
+        self._db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (self._statement_checks_key(kind, value), json.dumps(dismissed)),
+        )
+
+    def _statement_checks_locked(
+        self, kind: str, value: str, rules: Mapping[str, Any], dismissed: Mapping[str, Any],
+        start: datetime, end: datetime,
+    ) -> dict[str, list[Any]]:
+        requests = self._owned_requests_locked(kind, value, start, end)
+        earlier = [json.loads(row[0])["rules"] for row in self._db.execute(
+            "SELECT contract_json FROM guardrail_versions WHERE identity_kind = ? AND identity_value = ?",
+            (kind, value),
+        )]
+        return g.new_statement_checks(
+            rules, earlier, dismissed, requests, self._api_specs_locked(),
+            self._read_only_arguments_locked(requests) if g.DATA_ACTIONS in rules else [],
+        )
+
+    def _statement_offer_locked(self, kind: str, value: str, *, cached: bool = True) -> dict[str, Any] | None:
+        """The *SQL checks* offer: the places where the agent's SQL only
+        read over its requests of the last 24 hours (the proposal's window)
+        and that no version has listed, so a guardrail adopted before the
+        checks existed, or before a host's spec was imported, can have them
+        (`guardrail.new_statement_checks`). None when there is nothing to
+        offer, or the window holds more requests than are read, where one
+        that wrote could be missing.
+
+        The detail route asks on every poll, so the answer is kept until the
+        version, the dismissals or the specs change, or ten minutes pass. A
+        kept one can be out of date, never wrong to accept: accepting
+        re-computes it."""
+        active = self._active_guardrail_row(kind, value)
+        if active is None:
+            return None
+        dismissed = self._dismissed_checks_locked(kind, value)
+        end = datetime.now(timezone.utc)
+        key = (active["guardrail_version_id"], json.dumps(dismissed), self._api_specs_stamp())
+        cache = self.__dict__.setdefault("_statement_offer_cache", {})
+        kept = cache.get((kind, value))
+        if cached and kept is not None and kept["key"] == key and 0 <= end.timestamp() - kept["at"] < STATEMENT_OFFER_MAX_AGE:
+            return kept["offer"]
+        start = end - g.PROPOSAL_LOOKBACK
+        offer = None
+        # As for *narrow uploads*, the limit is on every agent's captures.
+        total = self._db.execute(
+            "SELECT count(*) FROM interactions WHERE authenticated = 1 AND timestamp_ns BETWEEN ? AND ?",
+            (int(start.timestamp() * 1e9), int(end.timestamp() * 1e9)),
+        ).fetchone()[0]
+        if total < PROPOSAL_MAX_REQUESTS:
+            contract = json.loads(active["contract_json"])
+            try:
+                checks = self._statement_checks_locked(kind, value, contract["rules"], dismissed, start, end)
+            except Exception as exc:  # noqa: BLE001 -- the panel must still show the state
+                print(f"raildash: the SQL checks offer failed: {exc!r}", file=sys.stderr)
+                checks = {"fields": [], "arguments": []}
+            if checks["fields"] or checks["arguments"]:
+                offer = {**checks, "version": contract["version"],
+                         "window": {"start": self._receive_time(start), "end": self._receive_time(end)}}
+        cache[(kind, value)] = {"key": key, "at": end.timestamp(), "offer": offer}
+        return offer
+
+    def _offered_checks_locked(
+        self, kind: str, value: str, checks: Mapping[str, list[Any]], *, cached: bool,
+    ) -> dict[str, list[Any]]:
+        """`checks` (`{"fields": [...], "arguments": [...]}`), every one in the offer."""
+        wanted = {key: list(checks.get(key, ())) for key in ("fields", "arguments")}
+        offer = self._statement_offer_locked(kind, value, cached=cached) or {"fields": [], "arguments": []}
+        for key, listed in wanted.items():
+            if any(entry not in offer[key] or listed.count(entry) > 1 for entry in listed):
+                raise ValueError("not in the SQL checks offer now; reload to see the current one")
+        return wanted
+
+    def add_statement_checks(self, ref: str, checks: Mapping[str, list[Any]]) -> dict[str, Any]:
+        """**Add SQL checks**: a new version that also lists `checks`, every
+        one in the current offer (computed now, not read from the cache)."""
+        with self._write_transaction():
+            kind, value = self._resolve_agent_ref(ref)
+            active = self._active_guardrail_row(kind, value)
+            if active is None:
+                raise ValueError("this agent has no active guardrail")
+            wanted = self._offered_checks_locked(kind, value, checks, cached=False)
+            contract = json.loads(active["contract_json"])
+            created = self._create_version_locked(
+                kind, value, g.with_statement_checks(contract["rules"], wanted),
+                derived_from=contract["derived_from"]["alignment_version_id"],
+                created_by="add_statement_checks", detail=wanted,
+            )
+            return self._version_view(created, active=True)
+
+    def dismiss_statement_checks(self, ref: str, checks: Mapping[str, list[Any]]) -> dict[str, Any]:
+        """**Dismiss** those of the *SQL checks* offer: not offered again
+        for this agent; a place first seen later still can be."""
+        with self._write_transaction():
+            kind, value = self._resolve_agent_ref(ref)
+            active = self._active_guardrail_row(kind, value)
+            if active is None:
+                raise ValueError("this agent has no active guardrail")
+            wanted = self._offered_checks_locked(kind, value, checks, cached=True)
+            self._dismiss_checks_locked(kind, value, wanted)
+            self._event(kind, value, "dismiss_statement_checks", active["guardrail_version_id"], wanted)
+            return {"agent_ref": ref, "dismissed": wanted}
+
     def _egress_locked(self, kind: str, value: str) -> dict[str, Any] | None:
         """The newest ASP's egress containment and declared proxy, as the
         panel's Egress line shows them (DR-207 §4.4), or None with no ASP.
@@ -2912,6 +3037,7 @@ class GuardrailCustody:
                 "learning": self._learning_view_locked(kind, value, now),
                 "data_actions_offer_available": self._data_actions_offer_available_locked(kind, value),
                 "narrow_uploads_offer": self._narrow_offer_locked(kind, value) if active is not None else None,
+                "statement_checks_offer": self._statement_offer_locked(kind, value) if active is not None else None,
                 "egress": self._egress_locked(kind, value),
                 "openshell_policy": self._openshell_policy_view_locked(kind, value, allowed_hosts),
                 "openshell_denials": self._openshell_denials_locked(kind, value, allowed_hosts),

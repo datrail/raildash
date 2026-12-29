@@ -39,6 +39,8 @@ Nothing is locked or checked until then.
 | `POST /api/guardrails/{agent_ref}/data-actions/dismiss` `{}` | Dismiss the *Add data actions* offer; it isn't offered again |
 | `POST /api/guardrails/{agent_ref}/narrow-uploads` `{"hosts": [...]}` | Narrow uploads: a new version moving the offered upload hosts (the detail's `narrow_uploads_offer`) to `parameters_only_hosts`; 409 for a host not in the offer now |
 | `POST /api/guardrails/{agent_ref}/narrow-uploads/dismiss` `{"hosts": [...]}` | Dismiss the *Narrow uploads* offer for those upload hosts; they aren't offered again |
+| `POST /api/guardrails/{agent_ref}/statement-checks` `{"fields": [...], "arguments": [...]}` | Add SQL checks: a new version that also flags SQL that changes data at the offered places (the detail's `statement_checks_offer`); 409 for one not in the offer now |
+| `POST /api/guardrails/{agent_ref}/statement-checks/dismiss` `{"fields": [...], "arguments": [...]}` | Dismiss those places of the *Add SQL checks* offer; they aren't offered again |
 | `GET /api/api-specs` | The imported API specs, one per host: title, version, operations, and how many take files or content |
 | `POST /api/api-specs?host=...` (the spec file) | Import an API spec: an OpenAPI 3.x file (JSON or YAML) for one host, replacing any it had; 422 says what was wrong with a bad host or a file that isn't a spec |
 | `DELETE /api/api-specs/{host}` | Remove a host's spec; 404 when it has none |
@@ -200,7 +202,16 @@ caught, nor is SQL in a multipart form or in the URL's path. The dialect
 isn't known, so a text is read as MySQL quotes and comments and as the
 others do. Where the two differ, as on a `#` comment, a `--` one with no space
 after it or a backslash before a quote, a write's words inside the comment or the string count too
-(`# update the totals`), which can raise a false row. A guardrail adopted before this has no list and isn't checked.
+(`# update the totals`), which can raise a false row. 
+A guardrail adopted before these checks existed, or before the host's API
+spec was imported, has no list. The panel then offers **Add SQL checks**: the
+places where the agent's SQL only read in the last 24 hours and that no
+version has listed. Adding them saves a new version; the captures are read
+again at that moment, so a place it has written through since is refused.
+**Dismiss** stops offering the places shown. One you took out of the proposal
+before adopting is offered too, until you dismiss it. The offer is worked out at most every ten
+minutes, and not at all when the last 24 hours hold 5,000 captured requests
+or more, since one that wrote could be missing; use **Edit** then.
 
 ## Model calls a minute
 

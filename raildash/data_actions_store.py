@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import urlsplit
 
 from . import data_actions as da
@@ -563,6 +563,22 @@ class DataActionsStore:
         with self._lock:
             return self._data_action_rows_locked(capture_refs)
 
+    def _window_calls_locked(self, requests: Iterable[Mapping[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+        """Each request's MCP tool calls, read again as the rule would judge them now."""
+        for request in requests:
+            raw = request.get("raw")
+            if isinstance(raw, str) and not any(marker in raw for marker in _CALL_MARKERS):
+                continue  # no call can be in it; an unreadable POST isn't a call to allow
+            ref = capture_ref(request)
+            yield self._calls_for_rule(ref, self._extract_calls(request, ref)["calls"])
+
+    def _read_only_arguments_locked(self, requests: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
+        """The tool arguments whose SQL only read in `requests` (DR-322)."""
+        seen: dict[tuple[str, str], set[str]] = {}
+        for calls in self._window_calls_locked(requests):
+            g.add_argument_kinds(seen, calls)
+        return g.read_only_argument_entries(seen)
+
     def _data_actions_proposal_locked(
         self, requests: Iterable[Mapping[str, Any]], start: datetime, end: datetime,
     ) -> dict[str, Any]:
@@ -590,13 +606,7 @@ class DataActionsStore:
         called: dict[str, set[str]] = {}
         weak: dict[str, list[str]] = {}  # called tools with a weak read: their reasons
         statements: dict[tuple[str, str], set[str]] = {}
-        for request in requests:
-            raw = request.get("raw")
-            if isinstance(raw, str) and not any(marker in raw for marker in _CALL_MARKERS):
-                continue  # no call can be in it; an unreadable POST isn't a call to allow
-            ref = capture_ref(request)
-            found = self._extract_calls(request, ref)
-            calls = self._calls_for_rule(ref, found["calls"])
+        for calls in self._window_calls_locked(requests):
             g.add_argument_kinds(statements, calls)
             for call in calls:
                 if call["unreadable"] or not g.judged_tool(call["tool"]):

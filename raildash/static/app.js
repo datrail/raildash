@@ -2206,6 +2206,36 @@ function renderNarrowUploadsOffer(agentRef, offer, refresh) {
   return section;
 }
 
+// DR-322: places where the agent's SQL only read in the last 24 hours and
+// that no version lists, such as after an upgrade from a RailDash without
+// the check. The server reads them again when Add is clicked.
+function renderStatementChecksOffer(agentRef, offer, refresh) {
+  const section = el("section", "guardrail-offers guardrail-statement-checks-offer");
+  section.append(el("h5", null, "Add SQL checks"));
+  section.append(el("p", "muted",
+    "In the last 24 hours the agent's SQL only read here. Add these to flag a statement that changes data (UPDATE, DELETE, DDL, ...)."));
+  const list = el("ul");
+  [...offer.fields, ...offer.arguments.map((entry) => `${entry.tool} ${entry.argument}`)].forEach((text) => {
+    const li = el("li");
+    li.append(el("code", null, text));
+    list.append(li);
+  });
+  section.append(list);
+  const base = `/api/guardrails/${encodeURIComponent(agentRef)}/statement-checks`;
+  const checks = { fields: offer.fields, arguments: offer.arguments };
+  const actions = el("div", "asp-actions");
+  actions.append(guardrailButton("Add SQL checks", async () => {
+    await postJSON(base, checks);
+    refresh();
+  }, { key: `statement-checks:${agentRef}` }));
+  actions.append(guardrailButton("Dismiss", async () => {
+    await postJSON(`${base}/dismiss`, checks);
+    refresh();
+  }, { quiet: true, key: `statement-checks-dismiss:${agentRef}` }));
+  section.append(actions);
+  return section;
+}
+
 // A `data_actions` rule's lines, for a policy and for the offer to add one:
 // everything the offer would add but overrides, which it never has.
 function dataActionLines(rule) {
@@ -3095,6 +3125,9 @@ async function loadGuardrails(focusKey = null) {
       if (detail.narrow_uploads_offer && Array.isArray(detail.narrow_uploads_offer.hosts)
           && detail.narrow_uploads_offer.hosts.length) {
         card.append(renderNarrowUploadsOffer(detail.agent_ref, detail.narrow_uploads_offer, refresh));
+      }
+      if (detail.statement_checks_offer) {
+        card.append(renderStatementChecksOffer(detail.agent_ref, detail.statement_checks_offer, refresh));
       }
       card.append(renderGuardrailRows(detail.rows, refresh, true, detail.agent_ref, detail.active));
       const policy = el("details", "guardrail-active-policy");

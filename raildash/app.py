@@ -73,6 +73,8 @@ MAX_CAPTURE_START_CHARS = 128
 # webhook bound so one of these routes cannot be used to smuggle a large body
 # past a reviewer skimming "it's bounded like the others".
 MAX_CONTROL_BODY_BYTES = 4_096
+# Every place a guardrail version may list (DR-322): 1,024 fields and as many arguments.
+MAX_STATEMENT_CHECKS_BYTES = 4 * 1024 * 1024
 # A guardrail version's rules (adopt, edit): its saved-file and host lists
 # are the user's own, so larger than a control body, still bounded.
 MAX_GUARDRAIL_BODY_BYTES = 256 * 1024
@@ -1442,6 +1444,36 @@ async def api_dismiss_narrow_uploads(agent_ref: str, request: Request) -> dict[s
     """**Dismiss** the *narrow uploads* offer for `{"hosts": [...]}`; they
     aren't offered again."""
     return _guardrail_call(get_store().dismiss_narrow_uploads, agent_ref, await _narrow_hosts(request))
+
+
+async def _statement_checks(request: Request) -> dict[str, list[Any]]:
+    checks = await _json_body(request, max_bytes=MAX_STATEMENT_CHECKS_BYTES)
+    if (not isinstance(checks, dict) or not set(checks) <= {"fields", "arguments"} or not any(checks.values())
+            or not all(isinstance(listed, list) for listed in checks.values())):
+        raise HTTPException(422, "send the offered fields and arguments as lists, at least one entry")
+    return checks
+
+
+@app.post(
+    "/api/guardrails/{agent_ref}/statement-checks",
+    status_code=201,
+    dependencies=[Depends(require_local_token)],
+)
+async def api_add_statement_checks(agent_ref: str, request: Request) -> dict[str, Any]:
+    """**Add SQL checks** (DR-322): a new version that flags SQL that changes
+    data at the offered places. Body `{"fields": [...], "arguments": [...]}`,
+    each in the current offer (the detail route's `statement_checks_offer`)."""
+    return _guardrail_call(get_store().add_statement_checks, agent_ref, await _statement_checks(request))
+
+
+@app.post(
+    "/api/guardrails/{agent_ref}/statement-checks/dismiss",
+    status_code=201,
+    dependencies=[Depends(require_local_token)],
+)
+async def api_dismiss_statement_checks(agent_ref: str, request: Request) -> dict[str, Any]:
+    """**Dismiss** those places of the *SQL checks* offer; they aren't offered again."""
+    return _guardrail_call(get_store().dismiss_statement_checks, agent_ref, await _statement_checks(request))
 
 
 @app.post(
