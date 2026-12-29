@@ -1069,6 +1069,16 @@ CLAUDE_CODE_STATE = (
      f"{CLAUDE_HOME}/.claude.json.tmp.47.f0c11c53b733"),
     ("/root/.claude/backups/.claude.json.backup.1796096862417", "/root/.claude/backups/.claude.json.backup.*",
      "/root/.claude/backups/.claude.json.backup.1796100000000"),
+    # DR-341: railbench's local Claude Code 2.1.332 runs of 2026-12-28, and 2.1.357's snapshot name.
+    (f"{CLAUDE_HOME}/.claude/shell-snapshots/snapshot-bash-1798499117052-t05d74.sh",
+     f"{CLAUDE_HOME}/.claude/shell-snapshots/snapshot-bash-*.sh",
+     f"{CLAUDE_HOME}/.claude/shell-snapshots/snapshot-bash-kzhilenszbkr.sh"),
+    ("/tmp/claude-c445-cwd", "/tmp/claude-*-cwd", "/tmp/claude-08fc-cwd"),
+    ("/tmp/claude-1000/-home-node-work/96328f9e-23e9-4f63-84e4-d7b3ae28880d/tasks/bn4jlcr66.output",
+     "/tmp/claude-1000/-home-node-work/*-*-*-*-*/tasks/b*.output",
+     "/tmp/claude-1000/-home-node-work/03164293-a841-4881-b6d1-773a32caa6cc/tasks/bhp7nblm7.output"),
+    ("/tmp/claude-1000/fswatch-probe-00dgjG/probe", "/tmp/claude-1000/fswatch-probe-*/probe",
+     "/tmp/claude-1000/fswatch-probe-2OUQWC/probe"),
 )
 
 
@@ -1099,6 +1109,14 @@ def test_allow_this_takes_claude_codes_session_state_as_its_glob(path, glob, nex
      f"{CLAUDE_HOME}/.cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/export.jsonl"),
     (f"{CLAUDE_HOME}/.claude.json.tmp.*.*", f"{CLAUDE_HOME}/.claude.json"),
     (f"{CLAUDE_HOME}/.claude/backups/.claude.json.backup.*", f"{CLAUDE_HOME}/.claude/backups/secrets.tar"),
+    (f"{CLAUDE_HOME}/.claude/shell-snapshots/snapshot-bash-*.sh", f"{CLAUDE_HOME}/.claude/shell-snapshots/run.sh"),
+    ("/tmp/claude-*-cwd", "/tmp/customers.csv"),
+    ("/tmp/claude-*-cwd", "/tmp/claude-1000/x-cwd"),
+    ("/tmp/claude-1000/-home-node-work/*-*-*-*-*/tasks/b*.output",
+     "/tmp/claude-1000/-home-node-work/96328f9e-23e9-4f63-84e4-d7b3ae28880d/tasks/customers.output"),
+    ("/tmp/claude-1000/-home-node-work/*-*-*-*-*/tasks/b*.output",
+     "/tmp/claude-1000/-other/96328f9e-23e9-4f63-84e4-d7b3ae28880d/tasks/bn4jlcr66.output"),
+    ("/tmp/claude-1000/fswatch-probe-*/probe", "/tmp/claude-1000/fswatch-probe-00dgjG/customers.csv"),
     # Not in another folder, a subfolder, another project or another server.
     (f"{CLAUDE_HOME}/.claude/sessions/*.json", f"{CLAUDE_HOME}/.claude/sessions/sub/105.json"),
     (f"{CLAUDE_HOME}/.claude/projects/-home-node-work/*-*-*-*-*.jsonl",
@@ -1126,6 +1144,13 @@ def test_claude_codes_state_globs_allow_nothing_else(glob, path):
     (f"{CLAUDE_HOME}/work/.claude/sessions/105.json",
      {"path": f"{CLAUDE_HOME}/work/.claude/sessions/105.json", "literal": True}),
     ("/data/.claude.json.tmp.11.081a02d12610", {"path": "/data/.claude.json.tmp.11.081a02d12610", "literal": True}),
+    # Claude Code's /tmp shapes outside /tmp, and near misses in it.
+    ("/work/claude-c445-cwd", {"path": "/work/claude-c445-cwd", "literal": True}),
+    ("/tmp/claude-customers-cwd", {"path": "/tmp/claude-customers-cwd", "literal": True}),
+    ("/tmp/claude-1000/-w/96328f9e-23e9-4f63-84e4-d7b3ae28880d/tasks/customers.output",
+     {"path": "/tmp/claude-1000/-w/96328f9e-23e9-4f63-84e4-d7b3ae28880d/tasks/customers.output", "literal": True}),
+    (f"{CLAUDE_HOME}/.claude/shell-snapshots/snapshot-bash-customers.sh",
+     {"path": f"{CLAUDE_HOME}/.claude/shell-snapshots/snapshot-bash-customers.sh", "literal": True}),
     # Near misses inside them: not the shape, so not its glob.
     (f"{CLAUDE_HOME}/.claude/sessions/abc.json", {"path": f"{CLAUDE_HOME}/.claude/sessions/abc.json",
                                                   "literal": True}),
