@@ -650,7 +650,7 @@ def parse_denials(body: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------- the export
 
 # DR-258 (DR-194 M4, design §4.5): the guardrail in force as an OpenShell
-# policy the user applies. Lebin's §7 Q2 (2026-10-27): a policy generated
+# policy the user applies. A policy generated
 # from the ASP baseline is the first step towards enforcement.
 EXPORT_PORT = 443
 EXPORT_RULE_PREFIX = "raildash_"

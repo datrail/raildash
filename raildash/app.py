@@ -1,6 +1,6 @@
 """RailDash — a local view of what an agent actually did.
 
-The case this serves is the one Lebin asked for: somebody has installed only
+The case this serves: somebody has installed only
 the open-source components, has no Rail Center, and wants to see the RailMon
 report. So everything here works against a capture file or a webhook, and
 nothing here talks to a control plane.

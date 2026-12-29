@@ -1685,7 +1685,7 @@ function renderOpenshellPolicy(agentRef, policy, offerImport, refresh, exportabl
 }
 
 // DR-258 (DR-194 M4, design §4.5): the guardrail in force as an OpenShell
-// policy the user applies (Lebin's §7 Q2, 2026-10-27). RailDash never sends
+// policy the user applies. RailDash never sends
 // it to OpenShell. Every endpoint is `audit`, and the steps say how to apply
 // it and roll it back; `--dry-run` is `policy update`'s, not `policy set`'s.
 function renderOpenshellExport(agentRef) {

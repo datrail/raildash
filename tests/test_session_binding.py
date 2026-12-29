@@ -854,8 +854,7 @@ def test_an_entry_allow_this_took_off_is_not_compared(store):  # noqa: F811
 
 # A transfer names two accounts in its body: `from` is debited and must be
 # the caller's, `to` is a payee and may be anyone's. Neither is one of
-# ingest's names, so only an entry the operator writes makes `from` a key
-# (Lebin, #threat-research 2026-12-04: "IDs can be called a confusing name").
+# ingest's names, so only an entry the operator writes makes `from` a key.
 TRANSFER_SPEC = copy.deepcopy(SUPPORT_SPEC)
 TRANSFER_SPEC["paths"]["/v1/transfers"] = {"post": {
     "operationId": "transferFunds", "security": SESSION,

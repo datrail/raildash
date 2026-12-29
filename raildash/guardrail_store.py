@@ -139,7 +139,7 @@ OPENSHELL_DENIALS_READ = 20_000
 # that carries a base policy.
 OPENSHELL_BASE_SCAN = 50
 OPENSHELL_POLICIES_KEPT = 20
-# DR-261 (Lebin's DR-194 Q1, an attempt OpenShell blocked doesn't count): a
+# DR-261 (an attempt OpenShell blocked doesn't count): a
 # request answered 403, from an agent whose sandbox the collector reports
 # on, waits this long for OpenShell's own denial of it before it is judged,
 # and a denial logged this close to the capture is that request's.
@@ -1329,8 +1329,8 @@ class GuardrailCustody:
         self, interaction: Mapping[str, Any], kind: str, value: str, version: Mapping[str, Any],
         calls: Sequence[Mapping[str, Any]], now: str,
     ) -> bool:
-        """DR-261: a request OpenShell blocked isn't judged (Lebin's DR-194
-        Q1). Its supervisor answers such a request 403, but so can any
+        """DR-261: a request OpenShell blocked isn't judged.
+        Its supervisor answers such a request 403, but so can any
         server, so only OpenShell's own denial, from the collector, says it
         was blocked. A 403 from an agent whose sandbox the collector reports
         on is therefore not judged now: with that denial already stored it
@@ -1982,8 +1982,8 @@ class GuardrailCustody:
         span it couldn't show was complete (DR-249, design §4.2). A line
         posted again (the poll windows overlap) is stored once. Rows older
         than `OPENSHELL_DENIAL_RETENTION` go. A denial is OpenShell's report,
-        not a violation: nothing here changes a guardrail's state (Lebin's
-        §7 Q1, 2026-10-27), and the request a denial refused, which the
+        not a violation: nothing here changes a guardrail's state,
+        and the request a denial refused, which the
         collector captured answered 403, isn't judged either (DR-261)."""
         osp.check_sandbox(sandbox)
         batch = osp.parse_denials(body)
