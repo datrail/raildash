@@ -46,6 +46,7 @@ LISTING_PAGES_WINDOW = timedelta(minutes=10)
 MAX_PENDING = 1000
 BACKFILL_WINDOW = timedelta(hours=24)
 BACKFILL_SETTING = "data_actions_backfilled_v1"
+ENDPOINT_PORT_SETTING = "mcp_endpoint_ports_v1"
 MAX_DESTINATION_VALUE_CHARS = 200
 # Cheap substrings a stored row must hold to be worth parsing for calls; a
 # POST to a known MCP endpoint is parsed whatever it holds (unreadable calls).
@@ -375,6 +376,69 @@ class DataActionsStore:
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
             (BACKFILL_SETTING, self._receive_time()),
         )
+
+    def _rekey_mcp_endpoints(self) -> None:
+        """Once per database (DR-394): rows keyed by an MCP endpoint without
+        its port get the port their own capture's host had. Servers on one
+        host shared a row, which goes to the last one that used it; the
+        others' are recorded again from the captures."""
+        if self._db.execute("SELECT 1 FROM settings WHERE key = ?", (ENDPOINT_PORT_SETTING,)).fetchone():
+            return
+        for table, capture in (("tool_schemas", "interaction_id"), ("data_action_calls", "last_interaction_id"),
+                               ("data_action_pending", "interaction_id")):
+            rows = self._db.execute(
+                f"SELECT t.rowid, t.endpoint, i.host FROM {table} t "
+                f"JOIN interactions i ON i.interaction_id = t.{capture} "
+                "WHERE t.endpoint != '' AND i.host LIKE '%:%'"
+            ).fetchall()
+            for rowid, endpoint, host in rows:
+                name, authority = g.normalize_host(host), g.endpoint_authority(host)
+                if name and authority != name and endpoint.startswith(f"{name}/"):
+                    new = authority + endpoint[len(name):]
+                    self._db.execute(f"UPDATE OR IGNORE {table} SET endpoint = ? WHERE rowid = ?", (new, rowid))
+                    if table == "data_action_pending":
+                        self._db.execute("UPDATE data_action_pending SET tool = replace(tool, ?, ?) WHERE rowid = ?",
+                                         (f"mcp@{endpoint}__", f"mcp@{new}__", rowid))
+        self._record_shared_hosts()
+        self._db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                         (ENDPOINT_PORT_SETTING, self._receive_time()))
+
+    def _record_shared_hosts(self) -> None:
+        """For hosts reached on more than one port: every server's tool
+        lists of the last 30 days, and its calls of the last 24 hours (what
+        a proposal reads) where it has no row of that tool yet."""
+        authorities: dict[str, set[str]] = {}
+        for (host,) in self._db.execute("SELECT DISTINCT host FROM interactions WHERE host IS NOT NULL"):
+            if name := g.normalize_host(host):
+                authorities.setdefault(name, set()).add(g.endpoint_authority(host) or name)
+        shared = {name for name, found in authorities.items() if len(found) > 1}
+        if not shared:
+            return
+        now = datetime.now(timezone.utc)
+        since = {window: (now - window).strftime("%Y-%m-%dT%H:%M:%S") for window in (SCHEMA_WINDOW, BACKFILL_WINDOW)}
+        wanted = [row[0] for row in self._db.execute(
+            "SELECT id, host FROM interactions WHERE authenticated = 1 AND method = 'POST' "
+            "AND timestamp >= ? AND host IS NOT NULL ORDER BY id", (since[SCHEMA_WINDOW],)
+        ) if g.normalize_host(row[1]) in shared]
+        had = {tuple(row) for row in self._db.execute("SELECT capture_ref, endpoint, tool FROM data_action_calls")}
+        calls = []
+        for each in wanted:
+            row = self._db.execute(
+                "SELECT * FROM interactions WHERE id = ? AND raw LIKE '%tools/%'", (each,)).fetchone()
+            if row is None:
+                continue
+            stored = dict(row)
+            if "tools/list" in stored["raw"]:
+                self._record_tool_schemas(stored, at=self._capture_time(stored["timestamp"], now))
+            if stored["timestamp"] >= since[BACKFILL_WINDOW]:
+                calls.append(each)
+        for each in calls:  # once every list is in: a call is read against its server's
+            stored = dict(self._db.execute("SELECT * FROM interactions WHERE id = ?", (each,)).fetchone())
+            ref = capture_ref(stored)
+            for call in self._extract_calls(stored, ref)["calls"]:
+                if call["class"] == tc.OBSERVED and (ref, call["endpoint"], call["tool"]) not in had:
+                    self._upsert_call(ref, call, self._capture_time(stored["timestamp"], now),
+                                      stored.get("interaction_id"))
 
     def _capture_time(self, value: Any, now: datetime) -> str:
         """A capture's own timestamp in `_receive_time`'s fixed-width form, so

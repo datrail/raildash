@@ -513,6 +513,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore, NotifyStore):
         # secure_delete on, so this one never copies a credential it removes.
         self._ensure_body_kind_column()
         self._ensure_session_columns()
+        self._rekey_mcp_endpoints()
         self._backfill_data_actions()
         self._db.commit()
         if self.__dict__.pop("_session_pass_rewrote", 0):

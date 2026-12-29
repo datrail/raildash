@@ -94,7 +94,7 @@ def extract_tool_schemas(interaction: Mapping[str, Any]) -> dict[str, Any]:
 
     Returns `{"schemas": [...], "reason": str | None}`. Each schema is
     `{source, tool, host, endpoint, server, description, input_schema,
-    annotations, schema_hash}`: `endpoint` (host and path) is set for an MCP
+    annotations, schema_hash}`: `endpoint` (host, port and path) is set for an MCP
     `tools/list`, `server` for a provider-side MCP listing, whose `tool` is
     already `provider-mcp__<server>__<name>`.
     """
@@ -183,7 +183,7 @@ def extract_tool_schemas(interaction: Mapping[str, Any]) -> dict[str, Any]:
     # An MCP server's answer to `tools/list`.
     ids = _tools_list_ids(request_body)
     if ids:
-        endpoint = f"{host or g.UNKNOWN_HOST}{path or '/'}"
+        endpoint = f"{g.endpoint_authority(raw_host) or g.UNKNOWN_HOST}{path or '/'}"
         for message in _jsonrpc_replies(exchange):
             if _rpc_id(message.get("id")) not in ids:
                 continue

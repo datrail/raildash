@@ -20,7 +20,7 @@ from raildash.ingest import normalise
 from raildash.store import Store
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mcp-demo-captures.jsonl"
-ENDPOINT = "127.0.0.1/mcp"
+ENDPOINT = "127.0.0.1:8443/mcp"
 
 
 def captures() -> dict[str, dict]:
