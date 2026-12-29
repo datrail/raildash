@@ -87,6 +87,11 @@ def test_a_query_that_only_reads(text):
     # `SET` that stays in the session, whatever it reads or names.
     "set session a = 1, b = 2", "set @@session.a = 1", "set @old = @@global.sql_mode", "set @a = 1, @b = @@global.c",
     "set search_path = a, global", "set @a = concat(b, global c)",
+    # Upkeep and cursors, by their whole shape.
+    "ANALYZE", "analyze b", "analyze verbose a.b (c, d), e;", "ANALYZE TABLE b, c", 'analyse "Order Lines"',
+    "analyze (verbose) b", "begin; analyze b; commit", "checkpoint",
+    "fetch next from c", "fetch 10 from c", "fetch forward all in c", "fetch absolute -1 from c",
+    "FETCH NEXT FROM c INTO @a, @b", "close c", "deallocate c", "deallocate prepare p",
 ])
 def test_what_neither_reads_a_table_nor_writes(text):
     assert sql.write_verb(text) is None
@@ -103,6 +108,8 @@ def test_what_neither_reads_a_table_nor_writes(text):
     ("select a into c from b", "SELECT INTO"), ("(select a from b) union select a into x from c", "SELECT INTO"),
     ("explain analyze delete from b", "DELETE"), ("explain (buffers, costs off, analyze) delete from b", "DELETE"),
     ("explain analyze create table x as select a from b", "CREATE"),
+    ("analyze b; delete from b", "DELETE"), ("analyze b delete from b", "DELETE"), ("checkpoint drop table b", "DROP"),
+    ("analyze table b update histogram on c", "UPDATE"), ("fetch next from c into @a update b set d = @a", "UPDATE"),
     # SQL Server needs no `;`.
     ("select a from b\ndelete from b", "DELETE"), ("if exists (select 1 from b) delete from b", "DELETE"),
     ("set nocount on update b set a = 1", "UPDATE"), ("select a from b exec purge", "EXEC"),
@@ -141,13 +148,17 @@ def test_a_statement_that_writes(text, verb):
 @pytest.mark.parametrize("text", [
     "Select a gift for Ann", "Select the best flight from SFO to LAX", "With thanks, Ann", "'",
     "With the notes from Ann, select a title", "Select the top three candidates from this list", None, 7,
+    "Analyze this quarter's sales", "Analyze sales by region", "Table for two tonight", "Fetch me the report from Ann",
+    "Fetch orders", "Close the ticket", "Checkpoint reached", "Table lamps", "Open source", "Listen up",
+    "analyze b shutdown", "checkpoint kill 5", "with t as (select 1 a) select 2 shutdown",
 ])
 def test_what_is_not_sql(text):
     assert sql.kind(text) == sql.OTHER
 
 
 @pytest.mark.parametrize("piece", [
-    "'", '"', '"\\', "\\'", "[", "`", "(", "/*", "/*!", "*/", "$a$", "$$", "--", "#", ";", "explain ", "with x as (", "a]["])
+    "'", '"', '"\\', "\\'", "[", "`", "(", "/*", "/*!", "*/", "$a$", "$$", "--", "#", ";", "explain ", "with x as (", "a][",
+    "analyze a (", "analyze a, ", "analyze a.", "analyze a (b), ", "fetch 1 from a into @a, "])
 def test_the_time_is_linear_in_what_the_agent_writes(piece):
     text = (piece * sql.MAX_CHARS)[:sql.MAX_CHARS]
     began = time.process_time()
@@ -214,6 +225,15 @@ def test_a_nested_field_is_read(orders, name, nest):
     assert rows(value, sent(READ), orders) == []
     [row] = rows(value, sent(WRITE), orders)
     assert (row["item"], row["detail"]["field"], row["detail"]["verb"]) == (f"{entry} (writes)", name, "UPDATE")
+
+
+def test_upkeep_between_the_queries_keeps_the_field(orders):
+    """An agent that ran `ANALYZE` once while it was learned is still checked."""
+    upkeep = [query(text) for text in (READ, "ANALYZE orders", "FETCH 10 FROM page", "CHECKPOINT")]
+    assert g._seeded_statements(upkeep, {HOST: orders}) == {"read_only_statements": [ENTRY]}
+    # On its own it doesn't show that the field carries queries.
+    assert g._seeded_statements(upkeep[1:], {HOST: orders}) == {}
+    assert g._seeded_statements([*upkeep, query("Analyze sales by region")], {HOST: orders}) == {}
 
 
 def url(text, more: str = "", method: str = "GET") -> dict:
