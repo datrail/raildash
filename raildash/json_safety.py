@@ -11,6 +11,7 @@ ceiling on the number of containers/members and on nesting depth before
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +19,15 @@ MAX_JSON_STRUCTURE_TOKENS = 2_200_000
 MAX_JSON_DEPTH = 128
 MAX_JSON_SCALAR_CHARS = 8 * 1024 * 1024
 MAX_SAFE_JSON_BYTES = 16 * 1024 * 1024
+
+# Outside a string: a short string whole, or the next character that matters.
+_STRUCTURAL = re.compile(r'"[^"\\]{0,64}(?:\\.[^"\\]{0,64}){0,8}"|["{}\[\],:]', re.DOTALL)
+_STRUCTURAL_BYTES = re.compile(rb'"[^"\\]{0,64}(?:\\.[^"\\]{0,64}){0,8}"|["{}\[\],:]', re.DOTALL)
+# Inside a string: an escape, the closing quote, or a backslash that ends the chunk.
+_IN_STRING, _IN_STRING_BYTES = re.compile(r'\\.|["\\]', re.DOTALL), re.compile(rb'\\.|["\\]', re.DOTALL)
+# A chunk's item is a character of a text and a number of bytes.
+_QUOTE = ('"', ord('"'))
+_OPENING, _CLOSING = ("{", "[", ord("{"), ord("[")), ("}", "]", ord("}"), ord("]"))
 
 
 class JSONStructureTooComplex(ValueError):
@@ -37,58 +47,59 @@ class JSONStructureGuard:
     _scalar_chars: int = 0
 
     def feed(self, chunk: bytes | bytearray | memoryview | str) -> None:
-        for unit in chunk:
-            code = unit if isinstance(unit, int) else ord(unit)
+        """Scan one chunk. Regular expressions find the next character that
+        matters, so what a capture mostly is, text, costs next to nothing."""
+        structural, in_string = (_STRUCTURAL, _IN_STRING) if isinstance(chunk, str) else (
+            _STRUCTURAL_BYTES, _IN_STRING_BYTES)
+        at, end = 0, len(chunk)
+        tokens, depth, scalar = self.tokens, self.depth, self._scalar_chars
+        while at < end:
             if self._in_string:
-                self._scalar_chars += 1
-                if self._scalar_chars > MAX_JSON_SCALAR_CHARS:
-                    raise JSONStructureTooComplex(
-                        f"JSON scalar exceeds {MAX_JSON_SCALAR_CHARS} characters"
-                    )
+                start = at
                 if self._escaped:
                     self._escaped = False
-                elif code == ord("\\"):
-                    self._escaped = True
-                elif code == ord('"'):
-                    self._in_string = False
+                    at += 1
+                for found in in_string.finditer(chunk, at):
+                    at = found.end()
+                    if at - found.start() == 1:
+                        self._in_string = chunk[at - 1] not in _QUOTE
+                        self._escaped = self._in_string
+                        break
+                else:
+                    at = end
+                scalar += at - start
+                if scalar > MAX_JSON_SCALAR_CHARS:
+                    raise JSONStructureTooComplex(f"JSON scalar exceeds {MAX_JSON_SCALAR_CHARS} characters")
                 continue
-
-            if code == ord('"'):
-                self._in_string = True
-                self._scalar_chars = 0
-                continue
-            if code in (ord("{"), ord("[")):
-                self._scalar_chars = 0
-                self.depth += 1
-                if self.depth > self.max_depth:
-                    raise JSONStructureTooComplex(
-                        f"JSON nesting exceeds {self.max_depth} levels"
-                    )
-            elif code in (ord("}"), ord("]")):
-                self._scalar_chars = 0
-                self.depth -= 1
-            elif code in (ord(","), ord(":")):
-                self._scalar_chars = 0
+            for found in structural.finditer(chunk, at):
+                stop = found.start()
+                if scalar + stop - at > MAX_JSON_SCALAR_CHARS:
+                    raise JSONStructureTooComplex(f"JSON scalar exceeds {MAX_JSON_SCALAR_CHARS} characters")
+                at = found.end()
+                scalar = at - stop - 1  # a short string's text and closing quote
+                if scalar:
+                    if scalar > MAX_JSON_SCALAR_CHARS:
+                        raise JSONStructureTooComplex(f"JSON scalar exceeds {MAX_JSON_SCALAR_CHARS} characters")
+                    continue
+                unit = chunk[stop]
+                if unit in _QUOTE:
+                    self._in_string = True
+                    break
+                if unit in _OPENING:
+                    depth += 1
+                    if depth > self.max_depth:
+                        raise JSONStructureTooComplex(f"JSON nesting exceeds {self.max_depth} levels")
+                elif unit in _CLOSING:
+                    depth -= 1
+                tokens += 1
+                if tokens > self.max_tokens:
+                    raise JSONStructureTooComplex(f"JSON structure exceeds {self.max_tokens} tokens")
             else:
-                self._scalar_chars += 1
-                if self._scalar_chars > MAX_JSON_SCALAR_CHARS:
-                    raise JSONStructureTooComplex(
-                        f"JSON scalar exceeds {MAX_JSON_SCALAR_CHARS} characters"
-                    )
-
-            if code in (
-                ord("{"),
-                ord("}"),
-                ord("["),
-                ord("]"),
-                ord(","),
-                ord(":"),
-            ):
-                self.tokens += 1
-                if self.tokens > self.max_tokens:
-                    raise JSONStructureTooComplex(
-                        f"JSON structure exceeds {self.max_tokens} tokens"
-                    )
+                scalar += end - at
+                at = end
+                if scalar > MAX_JSON_SCALAR_CHARS:
+                    raise JSONStructureTooComplex(f"JSON scalar exceeds {MAX_JSON_SCALAR_CHARS} characters")
+        self.tokens, self.depth, self._scalar_chars = tokens, depth, scalar
 
 
 def check_json_structure(data: bytes | bytearray | memoryview | str) -> None:
