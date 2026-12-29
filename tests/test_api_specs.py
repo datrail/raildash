@@ -848,3 +848,94 @@ def test_an_acknowledged_spec_row_keeps_allow_this(store, portal):  # noqa: F811
     assert row["acknowledged"] and not row["allowable"] and row["key_listable"] is True
     made = store.allow_guardrail_row(row["row_id"])
     assert made["guardrail"]["rules"]["out_of_spec_calls"]["allowed_operations"] == [row["item"]]
+
+
+# ------------------------------------------------ DR-326: what one import may cost
+
+
+def _paths(count, operation):
+    return {f"/{n}": {"post": operation} for n in range(count)}
+
+
+_WIDE = {"properties": {f"p{n}": {"type": "string"} for n in range(1900)}}
+_WIDE_REF = {"$ref": "#/components/schemas/Wide"}
+_LONG_REF = {"$ref": "#/x" + "/a" * 100_000}
+
+
+@pytest.mark.parametrize("paths, components", [
+    # One body with many media types, or a wide schema, that many operations share.
+    (_paths(1500, {"requestBody": {"$ref": "#/components/requestBodies/B"}}),
+     {"requestBodies": {"B": {"content": {f"a/{n}": {} for n in range(1500)}}}}),
+    (_paths(1500, {"requestBody": {"content": {"application/json": {"schema": _WIDE_REF}}}}),
+     {"schemas": {"Wide": _WIDE}}),
+    # One operation whose media types share a schema with one very long name.
+    (_paths(1, {"requestBody": {"content": {
+        f"application/{n}+json": {"schema": _WIDE_REF} for n in range(1500)}}}),
+     {"schemas": {"Wide": {"properties": {"n" * 700_000: {}}}}}),
+    # File media types, each kept with its reason.
+    (_paths(1500, {"requestBody": {"$ref": "#/components/requestBodies/B"}}),
+     {"requestBodies": {"B": {"content": {f"image/{n}": {} for n in range(400)}}}}),
+])
+def test_a_small_spec_whose_index_would_be_large_is_refused(monkeypatch, paths, components):
+    monkeypatch.setattr(a, "MAX_INDEX_SECONDS", 1000)  # the size decides, on a slow machine too
+    raw = spec(paths, components=components)
+    assert len(raw) < 1024 * 1024
+    with pytest.raises(a.SpecImportError, match="too much to keep: over 8 MiB"):
+        a.parse_spec(raw)
+
+
+@pytest.mark.parametrize("item, components", [
+    # What the 5,000 paths of one spec share by a `$ref` to one path item.
+    ({"get": {}, "parameters": [{"name": "q", "in": "query"}] * 2000}, {}),
+    ({"get": {}, "servers": [{"url": f"https://h/{n % 9}"} for n in range(5000)]}, {}),
+    ({"servers": [{"url": f"https://h/{n % 9}"} for n in range(5000)]}, {}),
+    ({"get": {"security": [{f"s{n}": [] for n in range(20_000)}]}}, {}),
+    ({"get": {"summary": "a " * 100_000}}, {}),
+    ({"$ref": "#/none", **{f"x-{n}": 1 for n in range(20_000)}}, {}),
+    ({"get": {}, "parameters": [{"$ref": "#/components/parameters/A"}] * 50}, {"parameters": {"A": _LONG_REF}}),
+    # Each operation's own wrapper around one wide schema.
+    ({"post": {"requestBody": {"content": {f"application/{n}+json": {"schema": {"allOf": [_WIDE_REF]}}
+                                           for n in range(200)}}}}, {"schemas": {"Wide": _WIDE}}),
+])
+def test_a_small_spec_that_would_take_long_to_read_is_refused(monkeypatch, item, components):
+    monkeypatch.setattr(a, "MAX_INDEX_SECONDS", 0.2)
+    raw = spec({f"/{n}": {"$ref": "#/components/pathItems/I"} for n in range(5000)},
+               components={"pathItems": {"I": item}, **components})
+    assert len(raw) < 1024 * 1024
+    with pytest.raises(a.SpecImportError, match="too much to read"):
+        a.parse_spec(raw)
+
+
+def test_a_server_url_its_variables_make_very_long_leaves_the_bases_unknown():
+    variables = {"v": {"default": "a" * 1000}}
+    raw = spec({"/a": {"get": {}}}, servers=[{"url": "/{v}" * 5, "variables": variables},
+                                             {"url": "/{v}" * 100_000, "variables": variables}])
+    index = a.parse_spec(raw)
+    assert index["base_paths"] == [("/" + "a" * 1000) * 5]
+    assert index["operations_complete"] is False
+
+
+def test_a_very_long_blank_property_name_is_cut_in_its_reason():
+    raw = spec({"/a": body_op({"application/json": {"schema": {"properties": {" " * 5000: {"format": "binary"}}}}})})
+    [reason] = a.parse_spec(raw)["operations"][0]["media"]["application/json"]
+    assert len(reason) < 2 * a.MAX_TEXT
+
+
+def test_a_schema_many_operations_share_is_read_once(monkeypatch):
+    read, body_fields = [], a._body_fields  # noqa: SLF001
+    monkeypatch.setattr(a, "_body_fields", lambda walk, schema: read.append(1) or body_fields(walk, schema))
+    raw = spec(_paths(200, {"requestBody": {"content": {"application/json": {"schema": _WIDE_REF}}}}),
+               components={"schemas": {"Wide": _WIDE}})
+    operations = a.parse_spec(raw)["operations"]
+    assert read == [1] and len(operations) == 200
+    assert all(len(op["fields"]["application/json"]["listed"]) == 1900 for op in operations)
+
+
+def test_schemas_that_differ_are_read_apart():
+    def body(name):
+        return {"requestBody": {"content": {"application/json": {"schema": {"properties": {name: {"type": "string"}}}}}}}
+
+    raw = spec({"/a": {"post": body("one")}, "/b": {"post": body("two")}, "/c": {"post": body("file")}})
+    operations = {op["path"]: op for op in a.parse_spec(raw)["operations"]}
+    assert [operations[path]["fields"]["application/json"]["listed"] for path in ("/a", "/b", "/c")] == [
+        ["one"], ["two"], ["file"]]

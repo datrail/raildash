@@ -47,7 +47,8 @@ import functools
 import hashlib
 import json
 import re
-from typing import Any, Iterable, Mapping
+import time
+from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import unquote, urlsplit
 
 from .body_kinds import FILE_MEDIA_FAMILIES, FILE_MEDIA_TYPES
@@ -63,6 +64,14 @@ MAX_OPERATIONS = 5000
 # a mark could have been past it).
 MAX_SCHEMA_DEPTH = 10
 MAX_SCHEMA_NODES = 2000
+# One import takes at most this much CPU time once the file is loaded, and
+# its index holds at most this many characters of operations. What many
+# operations or paths share through a `$ref` (a schema, servers, a security
+# list) is worked and kept for each, so a small file could take minutes and
+# gigabytes. GitHub's REST description (1,307 operations) takes 0.2 s and 0.3
+# million characters.
+MAX_INDEX_SECONDS = 5.0
+MAX_INDEX_CHARS = 8 * 1024 * 1024
 MAX_REASONS = 4
 MAX_TEXT = 160
 METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
@@ -79,6 +88,8 @@ READABLE_INDEX_VERSIONS = (1, 2, 3)
 MAX_SCHEMES = 64
 MAX_PARAMETERS = 64
 MAX_NAME = 128
+# A server URL is read up to this length, its variables filled in.
+MAX_URL = 8192
 # At most this many fields of one request body are judged out of spec.
 MAX_FIELD_FINDINGS = 16
 
@@ -129,18 +140,40 @@ def _file_media_type(media_type: str) -> bool:
     return media_type in FILE_MEDIA_TYPES or media_type.startswith(FILE_MEDIA_FAMILIES)
 
 
+class _Budget:
+    """What one import may still cost (`MAX_INDEX_SECONDS`,
+    `MAX_INDEX_CHARS`); past either, the import is refused. The time is this
+    thread's CPU time, so a busy machine refuses no more than an idle one."""
+
+    def __init__(self) -> None:
+        self.until = time.thread_time() + MAX_INDEX_SECONDS
+        self.chars = 0
+
+    def check(self) -> None:
+        if time.thread_time() > self.until:
+            raise SpecImportError("its operations refer to too much to read")
+
+    def keep(self, chars: int) -> None:
+        self.chars += chars
+        if self.chars > MAX_INDEX_CHARS:
+            raise SpecImportError("its operations list too much to keep: over "
+                                  f"{MAX_INDEX_CHARS // (1024 * 1024)} MiB")
+
+
 class _Walk:
     """Data-carrying marks in one request schema, `$ref`s within the spec
     resolved, each followed once per path through the schema (a recursive
     schema stops where it repeats)."""
 
-    def __init__(self, document: Mapping[str, Any]) -> None:
+    def __init__(self, document: Mapping[str, Any], budget: _Budget) -> None:
         self.document = document
+        self.budget = budget
         self.nodes = 0
         self.reasons: list[str] = []
         self.cut = False
 
     def _resolve(self, ref: Any) -> Any:
+        self.budget.check()
         if not isinstance(ref, str) or not ref.startswith("#/"):
             # A remote or relative reference isn't followed: what it points
             # to can't be read, so it could carry anything.
@@ -166,6 +199,7 @@ class _Walk:
         `allOf`/`anyOf`/`oneOf`, which describe the same value."""
         if not isinstance(schema, Mapping) or self.cut:
             return
+        self.budget.check()
         self.nodes += 1
         if depth > MAX_SCHEMA_DEPTH or self.nodes > MAX_SCHEMA_NODES:
             self.cut = True
@@ -190,7 +224,7 @@ class _Walk:
                 why = data_carrying(str(name), {})
                 if why is not None:
                     self._add(why.replace("argument", "property"))
-                self.walk(spec, depth + 1, refs, f'property "{_text(str(name)) or name}"')
+                self.walk(spec, depth + 1, refs, f'property "{_text(str(name)) or str(name)[:MAX_TEXT]}"')
         if isinstance(schema.get("items"), Mapping):
             self.walk(schema["items"], depth + 1, refs, "an array item")
         if isinstance(schema.get("additionalProperties"), Mapping):
@@ -201,12 +235,47 @@ class _Walk:
                     self.walk(part, depth + 1, refs, via)
 
 
-def _media_reasons(document: Mapping[str, Any], media_type: str, entry: Any) -> list[str]:
-    """Why bodies of one media type carry files or content, or `[]`."""
-    if _file_media_type(media_type):
-        return [f"takes {media_type}"]
-    schema = entry.get("schema") if isinstance(entry, Mapping) else None
-    walk = _Walk(document)
+class _Schemas:
+    """The request schemas of one import, one that many operations or media
+    types share under one `$ref` read once."""
+
+    def __init__(self, document: Mapping[str, Any], budget: _Budget) -> None:
+        self.document = document
+        self.budget = budget
+        self._read: dict[tuple[str, Any], tuple[Any, int]] = {}
+
+    def _once(self, what: str, read: Callable[[_Walk, Any], Any], entry: Any) -> Any:
+        """`read` of one media type's schema, its size counted for the
+        index each time, before the index holds it. The key is the text of a
+        bare `$ref`, else the object, which the document keeps alive."""
+        schema = entry.get("schema") if isinstance(entry, Mapping) else None
+        bare = isinstance(schema, Mapping) and len(schema) == 1 and isinstance(schema.get("$ref"), str)
+        key = (what, schema["$ref"] if bare else id(schema))
+        if key not in self._read:
+            found = read(_Walk(self.document, self.budget), schema)
+            self._read[key] = found, len(json.dumps(found))
+        found, chars = self._read[key]
+        self.budget.keep(chars)
+        return found
+
+    def media_reasons(self, media_type: str, entry: Any) -> list[str]:
+        """Why bodies of one media type carry files or content, or `[]`."""
+        self.budget.check()
+        self.budget.keep(len(json.dumps(media_type)))
+        if _file_media_type(media_type):
+            reasons = [f"takes {media_type}"]
+            self.budget.keep(len(json.dumps(reasons)))
+            return reasons
+        return self._once("reasons", _schema_reasons, entry)
+
+    def body_fields(self, media_type: str, entry: Any) -> dict[str, Any] | None:
+        """`_body_fields` of one media type's schema."""
+        self.budget.keep(len(json.dumps(media_type)))
+        return self._once("fields", _body_fields, entry)
+
+
+def _schema_reasons(walk: _Walk, schema: Any) -> list[str]:
+    """Why bodies of one schema carry files or content, or `[]`."""
     walk.walk(schema)
     if walk.cut:
         return ["request schema too large or not readable to the end"]
@@ -222,7 +291,7 @@ def _json_media_type(media_type: str) -> bool:
 _UNPLAIN = ("anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas", "discriminator")
 
 
-def _body_fields(document: Mapping[str, Any], entry: Any) -> dict[str, Any] | None:
+def _body_fields(walk: _Walk, request_schema: Any) -> dict[str, Any] | None:
     """The top-level fields one JSON request schema lists, as
     `{"listed": [...], "read_only": [...], "open": bool}`, or None when it
     doesn't plainly list them: no `properties`, a remote or unresolvable
@@ -232,7 +301,6 @@ def _body_fields(document: Mapping[str, Any], entry: Any) -> dict[str, Any] | No
     `patternProperties`; a schema that says nothing of unlisted fields
     doesn't take them. A property is read-only when it, or a schema its
     `$ref`s or `allOf` lead to, says `readOnly: true`."""
-    walk = _Walk(document)
     listed: dict[str, bool] = {}
     state = {"properties": False, "open": False}
 
@@ -240,6 +308,7 @@ def _body_fields(document: Mapping[str, Any], entry: Any) -> dict[str, Any] | No
         # Through `$ref`s and `allOf` (OpenAPI 3.0's way to annotate a `$ref`).
         if not isinstance(spec, Mapping) or depth > MAX_SCHEMA_DEPTH or walk.nodes > MAX_SCHEMA_NODES:
             return False
+        walk.budget.check()
         walk.nodes += 1
         if spec.get("readOnly") is True:
             return True
@@ -285,8 +354,7 @@ def _body_fields(document: Mapping[str, Any], entry: Any) -> dict[str, Any] | No
             return all(read(part, depth + 1, refs) for part in parts)
         return True
 
-    schema = entry.get("schema") if isinstance(entry, Mapping) else None
-    if not read(schema, 0, ()) or walk.cut or not state["properties"]:
+    if not read(request_schema, 0, ()) or walk.cut or not state["properties"]:
         return None
     return {
         "listed": sorted(listed),
@@ -300,7 +368,7 @@ def _body_fields(document: Mapping[str, Any], entry: Any) -> dict[str, Any] | No
 UNREADABLE_BODY = "request body not readable to the end"
 
 
-def _request_body(document: Mapping[str, Any], operation: Mapping[str, Any]) -> Mapping[str, Any] | None | bool:
+def _request_body(document: Mapping[str, Any], operation: Mapping[str, Any], budget: _Budget) -> Mapping[str, Any] | None | bool:
     """The operation's request body object, None when it declares none, or
     False when it declares one that can't be read: a remote or unresolvable
     `$ref`, or a chain of them past the bound."""
@@ -310,7 +378,7 @@ def _request_body(document: Mapping[str, Any], operation: Mapping[str, Any]) -> 
     for _ in range(MAX_SCHEMA_DEPTH):
         if not (isinstance(body, Mapping) and isinstance(body.get("$ref"), str)):
             break
-        walk = _Walk(document)
+        walk = _Walk(document, budget)
         body = walk._resolve(body["$ref"])  # noqa: SLF001
         if walk.cut:
             return False
@@ -371,17 +439,18 @@ def _segment_matches(tokens: tuple[tuple[int, str], ...], value: str) -> bool:
 _SERVER_VARIABLE = re.compile(r"\{([^{}]*)\}")
 
 
-def _base_paths(servers: Any) -> tuple[list[str], bool]:
+def _base_paths(servers: Any, budget: _Budget) -> tuple[list[str], bool]:
     """The base paths of one `servers` list, and whether they are all
     known. A server variable ({version}) is read as its `default`; one with
     no default left in the path makes the bases unknown, since requests
-    could then go under any path."""
-    bases: list[str] = []
+    could then go under any path, and so does a URL over `MAX_URL`."""
+    bases: dict[str, None] = {}
     known = True
     for server in servers if isinstance(servers, list) else []:
         url = server.get("url") if isinstance(server, Mapping) else None
         if not isinstance(url, str):
             continue
+        budget.check()
         variables = server.get("variables") if isinstance(server.get("variables"), Mapping) else {}
 
         def default(found: re.Match[str]) -> str:
@@ -389,6 +458,12 @@ def _base_paths(servers: Any) -> tuple[list[str], bool]:
             value = value.get("default") if isinstance(value, Mapping) else None
             return value if isinstance(value, str) else found.group(0)
 
+        length = len(url)
+        for name in _SERVER_VARIABLE.finditer(url) if length <= MAX_URL else ():
+            length += len(default(name)) - len(name.group(0))
+        if length > MAX_URL:
+            known = False
+            continue
         url = _SERVER_VARIABLE.sub(default, url)
         try:
             path = (urlsplit(url).path if "://" in url else url.split("?", 1)[0]).rstrip("/")
@@ -398,15 +473,16 @@ def _base_paths(servers: Any) -> tuple[list[str], bool]:
         if "{" in path or (path and not path.startswith("/")):
             known = False
         elif path and path not in bases:
-            bases.append(path)
-    return bases, known
+            budget.keep(len(path))
+            bases[path] = None
+    return list(bases), known
 
 
 def _has_servers(value: Mapping[str, Any]) -> bool:
     return isinstance(value.get("servers"), list) and bool(value["servers"])
 
 
-def _path_item(document: Mapping[str, Any], item: Any) -> Mapping[str, Any] | None:
+def _path_item(document: Mapping[str, Any], item: Any, budget: _Budget) -> Mapping[str, Any] | None:
     """A path item, a local `$ref` (`#/components/pathItems/...`) followed
     up to the schema depth bound, its own sibling fields kept over the
     target's; None when it can't be read."""
@@ -417,7 +493,7 @@ def _path_item(document: Mapping[str, Any], item: Any) -> Mapping[str, Any] | No
         if not isinstance(item.get("$ref"), str):
             return {**item, **siblings}
         siblings = {**{k: v for k, v in item.items() if k != "$ref"}, **siblings}
-        walk = _Walk(document)
+        walk = _Walk(document, budget)
         item = walk._resolve(item["$ref"])  # noqa: SLF001
         if walk.cut:
             return None
@@ -428,20 +504,20 @@ def _name(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() and len(value) <= MAX_NAME else None
 
 
-def _resolved(document: Mapping[str, Any], value: Any) -> Any:
+def _resolved(document: Mapping[str, Any], value: Any, budget: _Budget) -> Any:
     """A component (a parameter, a security scheme) through local `$ref`s,
     or None when one can't be followed."""
     for _ in range(MAX_SCHEMA_DEPTH):
         if not (isinstance(value, Mapping) and isinstance(value.get("$ref"), str)):
             return value if isinstance(value, Mapping) else None
-        walk = _Walk(document)
+        walk = _Walk(document, budget)
         value = walk._resolve(value["$ref"])  # noqa: SLF001
         if walk.cut:
             return None
     return None
 
 
-def _security_schemes(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+def _security_schemes(document: Mapping[str, Any], budget: _Budget) -> dict[str, dict[str, Any]]:
     """DR-329: the spec's security schemes by name, each `{"type": ...}`
     and, for an `apiKey`, where its credential travels (`in`: header,
     query or cookie) and under what `name`. A scheme that can't be read is
@@ -451,7 +527,7 @@ def _security_schemes(document: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     found = components.get("securitySchemes") if isinstance(components, Mapping) else None
     schemes: dict[str, dict[str, Any]] = {}
     for name, value in (found.items() if isinstance(found, Mapping) else ()):
-        scheme = _resolved(document, value)
+        scheme = _resolved(document, value, budget)
         if _name(name) is None or scheme is None or len(schemes) >= MAX_SCHEMES:
             continue
         kind = scheme.get("type") if isinstance(scheme.get("type"), str) else "unknown"
@@ -471,14 +547,14 @@ def _security(value: Any) -> list[list[str]] | None:
     return [sorted(str(name)[:MAX_NAME] for name in item)[:MAX_SCHEMES] for item in value[:MAX_SCHEMES]]
 
 
-def _parameters(document: Mapping[str, Any], *lists: Any) -> dict[str, list[str]]:
+def _parameters(document: Mapping[str, Any], budget: _Budget, *lists: Any) -> dict[str, list[str]]:
     """The names of the path and query parameters a path item and its
     operation declare (local `$ref`s followed), as `{"path": [...],
     "query": [...]}`, each sorted."""
     found: dict[str, set[str]] = {"path": set(), "query": set()}
     for value in lists:
         for item in value if isinstance(value, list) else ():
-            parameter = _resolved(document, item)
+            parameter = _resolved(document, item, budget)
             where = parameter.get("in") if parameter is not None else None
             name = _name(parameter.get("name")) if parameter is not None else None
             if isinstance(where, str) and where in found and name is not None and len(found[where]) < MAX_PARAMETERS:
@@ -506,59 +582,65 @@ def parse_spec(raw: bytes) -> dict[str, Any]:
     # Whether every operation the spec defines is in the index: a path item
     # that can't be read, or a base path that isn't known, leaves requests
     # the index can't place, so no request is called an undefined operation.
-    root_bases, complete = _base_paths(document.get("servers"))
-    schemes = _security_schemes(document)
+    budget = _Budget()
+    root_bases, complete = _base_paths(document.get("servers"), budget)
+    schemes = _security_schemes(document, budget)
+    schemas = _Schemas(document, budget)
     root_security = _security(document.get("security"))
     for template, item in paths.items():
         if isinstance(template, str) and template.startswith("x-"):
             continue  # a specification extension, not a path
-        item = _path_item(document, item)
+        budget.check()
+        item = _path_item(document, item, budget)
         if not isinstance(template, str) or not template.startswith("/") or item is None:
             complete = False
             continue
         # A `servers` that is null, not a list or empty is absent: the
         # outer level's base paths apply.
-        item_bases, known = _base_paths(item["servers"]) if _has_servers(item) else (None, True)
+        item_bases, known = _base_paths(item["servers"], budget) if _has_servers(item) else (None, True)
         complete = complete and known
         for method in METHODS:
             operation = item.get(method)
             if not isinstance(operation, Mapping):
                 continue
+            budget.check()
             # The nearest `servers` list wins (operation, then path item,
             # then the document), as OpenAPI reads them.
-            bases, known = _base_paths(operation["servers"]) if _has_servers(operation) else (item_bases, True)
+            bases, known = _base_paths(operation["servers"], budget) if _has_servers(operation) else (item_bases, True)
             complete = complete and known
             if len(operations) >= MAX_OPERATIONS:
                 raise SpecImportError(f"more than {MAX_OPERATIONS} operations")
             media: dict[str, list[str]] = {}
             fields: dict[str, dict[str, Any]] = {}
-            body = _request_body(document, operation)
+            body = _request_body(document, operation, budget)
             content = body.get("content") if isinstance(body, Mapping) else None
             if body is False or (isinstance(body, Mapping) and "content" in body and not isinstance(content, Mapping)):
                 media["*/*"] = [UNREADABLE_BODY]
             elif isinstance(content, Mapping):
                 for media_type, entry in content.items():
                     if isinstance(media_type, str):
-                        media[media_type.strip().lower()] = _media_reasons(document, media_type.strip().lower(), entry)
+                        media[media_type.strip().lower()] = schemas.media_reasons(media_type.strip().lower(), entry)
                         bare = media_type.split(";", 1)[0].strip().lower()
                         if _json_media_type(bare):
-                            record = _body_fields(document, entry)
+                            record = schemas.body_fields(bare, entry)
                             if record is not None:
                                 fields[bare] = record
             # DR-329: an operation's own `security` replaces the document's
             # (an empty list makes it public).
             security = _security(operation["security"]) if "security" in operation else root_security
-            operations.append({
+            record = {
                 "method": method.upper(),
                 "path": template,
                 "operation_id": _text(operation.get("operationId")),
                 "summary": _text(operation.get("summary")),
                 "media": media,
                 "fields": fields,
-                "parameters": _parameters(document, item.get("parameters"), operation.get("parameters")),
+                "parameters": _parameters(document, budget, item.get("parameters"), operation.get("parameters")),
                 **({"security": security} if security is not None else {}),
                 **({"base_paths": bases} if bases is not None else {}),
-            })
+            }
+            budget.keep(sum(len(json.dumps(value)) for name, value in record.items() if name not in ("media", "fields")))
+            operations.append(record)
     info = document.get("info") if isinstance(document.get("info"), Mapping) else {}
     index = {
         "index_version": INDEX_VERSION,
