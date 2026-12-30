@@ -699,6 +699,20 @@ def normalize_host(host: Any) -> str | None:
     return text or None
 
 
+def endpoint_authority(host: Any) -> str | None:
+    """The host an MCP endpoint is keyed by: `normalize_host`'s, with the port
+    kept unless it is 80 or 443, since two servers on one host differ only in
+    it (DR-394). The host rules go on ignoring ports."""
+    name = normalize_host(host)
+    if name is None:
+        return None
+    match = re.search(r":([0-9]{1,5})\Z", host.strip())
+    bare_ipv6 = ":" in name and not host.strip().startswith("[")
+    if match is None or bare_ipv6 or int(match[1]) in (80, 443):
+        return name
+    return f"[{name}]:{int(match[1])}" if ":" in name else f"{name}:{int(match[1])}"
+
+
 def host_matches(host: str, pattern: str) -> bool:
     """One normalized host against one pattern. `*.example.com` matches any
     subdomain of `example.com` but not `example.com` itself."""
@@ -2782,7 +2796,7 @@ def item_allowed(guardrail: Mapping[str, Any], violation: Mapping[str, Any]) -> 
             # A v1 version has no such rule: switching back to one stops it.
             return True
         if detail.get("kind") == STATEMENT_WRITE:
-            return _argument_entry(detail) not in rules[DATA_ACTIONS].get(STATEMENT_MEMBER, ())
+            return not _argument_listed(_argument_entry(detail), rules[DATA_ACTIONS].get(STATEMENT_MEMBER, ()))
         return data_action_row_allowed(rules[DATA_ACTIONS], detail)
     if rule == EGRESS:
         if EGRESS not in rules:
@@ -2825,13 +2839,29 @@ def tool_glob_matches(pattern: str, tool: str) -> bool:
     return re.fullmatch(regex, tool, flags=re.DOTALL) is not None
 
 
+_ENDPOINT_PORT = re.compile(r"\Amcp@(?:\[([^\]/]+)\]|([^:/]+)):[0-9]+(?=/)")
+
+
+def tool_spellings(tool: str) -> tuple[str, ...]:
+    """A tool's name, and for one at an undeclared endpoint with a port the
+    name without it. That is how versions adopted before DR-394 name it, so
+    an entry without a port covers every port of its host."""
+    portless = _ENDPOINT_PORT.sub(lambda match: f"mcp@{match[1] or match[2]}", tool, count=1)
+    return (tool,) if portless == tool else (tool, portless)
+
+
+def _tool_override(rule: Mapping[str, Any], tool: str) -> Any:
+    overrides = rule.get("overrides") or {}
+    return next((overrides[name] for name in tool_spellings(tool) if name in overrides), None)
+
+
 def data_action_allowed(rule: Mapping[str, Any], tool: str, action: str) -> bool:
     """Whether a `data_actions` rule allows one action of one tool."""
     if action == "unclassified" and rule.get("unclassified") == "allow":
         return True
     return any(
-        action in entry["actions"] and tool_glob_matches(entry["tool"], tool)
-        for entry in rule.get("allowed") or []
+        action in entry["actions"] and tool_glob_matches(entry["tool"], name)
+        for entry in rule.get("allowed") or [] for name in tool_spellings(tool)
     )
 
 
@@ -2844,7 +2874,7 @@ def data_action_row_allowed(rule: Mapping[str, Any], detail: Mapping[str, Any]) 
         return False
     if data_action_allowed(rule, tool, action):
         return True
-    override = (rule.get("overrides") or {}).get(tool)
+    override = _tool_override(rule, tool)
     # An upload the call's undeclared arguments made stays, whatever an
     # override says about the tool (§4.3).
     from_undeclared = detail.get("from_undeclared") or (action == "upload" and detail.get("undeclared"))
@@ -2867,6 +2897,14 @@ def data_action_item(tool: str, action: str, endpoint: str | None) -> str:
 def _argument_entry(detail: Mapping[str, Any]) -> dict[str, Any]:
     """A statement row's entry in `data_actions.read_only_statements`."""
     return {"tool": detail.get("tool"), "argument": detail.get("argument")}
+
+
+def _argument_listed(entry: Any, listed: Sequence[Any]) -> bool:
+    """Whether an entry is in a list, a tool's under any of its spellings.
+    An API field's entry is text and is compared as it is."""
+    tool = entry.get("tool") if isinstance(entry, Mapping) else None
+    names = tool_spellings(tool) if isinstance(tool, str) else ()
+    return entry in listed or any({**entry, "tool": name} in listed for name in names)
 
 
 def add_argument_kinds(seen: dict[tuple[str, str], set[str]], calls: Iterable[Mapping[str, Any]]) -> None:
@@ -2911,7 +2949,7 @@ def _argument_statements(
 
     rows = []
     tool = call["tool"]
-    names = {entry["argument"] for entry in rule.get(STATEMENT_MEMBER, ()) if entry["tool"] == tool}
+    names = {entry["argument"] for entry in rule.get(STATEMENT_MEMBER, ()) if entry["tool"] in tool_spellings(tool)}
     for argument, texts in (sql_statements.fields(call.get("arguments"), names) if names else {}).items():
         verb = sql_statements.first_write(texts, budget)
         if verb is not None:
@@ -2955,7 +2993,7 @@ def evaluate_data_actions(
         elif not judged_tool(tool):
             continue
         else:
-            override = (rule.get("overrides") or {}).get(tool)
+            override = _tool_override(rule, tool)
             classified = list(override) if override is not None else list(call.get("classified") or [])
             actions = [(action, False) for action in classified]
             if call.get("undeclared") and "upload" not in classified:
@@ -3677,7 +3715,7 @@ def new_statement_checks(
     now = {"fields": rules["out_of_spec_calls"], "arguments": rules.get(DATA_ACTIONS) or {}}
     most = {"fields": _V11_STATEMENTS["maxItems"], "arguments": _V12_STATEMENTS["maxItems"]}
     return {
-        key: [entry for entry in entries if entry not in listed[key] and entry not in dismissed.get(key, ())][
+        key: [entry for entry in entries if not _argument_listed(entry, [*listed[key], *dismissed.get(key, ())])][
             :max(0, most[key] - len(now[key].get(STATEMENT_MEMBER, ())))]
         for key, entries in found.items()
     }
@@ -3880,7 +3918,7 @@ def with_item_allowed(rules: Mapping[str, Any], row: Mapping[str, Any]) -> dict[
         if detail.get("kind") == STATEMENT_WRITE:
             # The agent may write through this argument: it leaves the list.
             listed = updated[DATA_ACTIONS].pop(STATEMENT_MEMBER, [])
-            entries = [entry for entry in listed if entry != _argument_entry(detail)]
+            entries = [entry for entry in listed if not _argument_listed(_argument_entry(detail), [entry])]
             if entries:
                 updated[DATA_ACTIONS][STATEMENT_MEMBER] = entries
             return updated

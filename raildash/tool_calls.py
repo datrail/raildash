@@ -289,9 +289,9 @@ def extract_tool_calls(
 
 
 def endpoint_key(request: Mapping[str, Any]) -> str:
-    """`<host><path>`, as `tool_schemas` keys an MCP endpoint."""
+    """`<host>[:port]<path>`, as `tool_schemas` keys an MCP endpoint."""
     raw_host, raw_path = _split_host_path(dict(request))
-    host = g.normalize_host(raw_host)
+    host = g.endpoint_authority(raw_host)
     path = urlsplit(raw_path).path if isinstance(raw_path, str) else ""
     return f"{host or g.UNKNOWN_HOST}{path or '/'}"
 

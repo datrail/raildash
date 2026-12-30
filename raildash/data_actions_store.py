@@ -46,6 +46,7 @@ LISTING_PAGES_WINDOW = timedelta(minutes=10)
 MAX_PENDING = 1000
 BACKFILL_WINDOW = timedelta(hours=24)
 BACKFILL_SETTING = "data_actions_backfilled_v1"
+ENDPOINT_PORT_SETTING = "mcp_endpoint_ports_v1"
 MAX_DESTINATION_VALUE_CHARS = 200
 # Cheap substrings a stored row must hold to be worth parsing for calls; a
 # POST to a known MCP endpoint is parsed whatever it holds (unreadable calls).
@@ -183,12 +184,14 @@ class DataActionsStore:
     # ------------------------------------------------------------- writing
 
     def _record_tool_calls(
-        self, interaction: dict[str, Any], capture_ref: str, *, at: str | None = None
+        self, interaction: dict[str, Any], capture_ref: str, *, at: str | None = None,
+        observed_only: bool = False,
     ) -> list[dict[str, Any]] | None:
         """The calls one newly stored authenticated request carries, and
         returns them as recorded (for the `data_actions` rule), or None when
         reading them failed. `at` is the time to record (the capture's own,
-        when backfilling)."""
+        when backfilling). `observed_only` leaves out the calls a model asked
+        for, whose rows have no endpoint."""
         raw = interaction.get("raw")
         known = self._known_mcp_endpoints()
         if isinstance(raw, str) and not any(m in raw for m in _CALL_MARKERS):
@@ -202,6 +205,8 @@ class DataActionsStore:
             now = at or self._receive_time()
             interaction_id = interaction.get("interaction_id")
             for call in found["calls"]:
+                if observed_only and call["class"] != tc.OBSERVED:
+                    continue
                 self._upsert_call(capture_ref, call, now, interaction_id)
                 recorded.append(call)
             unreadable = found["mcp_post_unreadable"]
@@ -213,7 +218,7 @@ class DataActionsStore:
                 }
                 self._upsert_call(capture_ref, call, now, interaction_id)
                 recorded.append(call)
-            if found["truncated"]:
+            if found["truncated"] and not observed_only:
                 # Calls past the cap weren't read; that must not read as
                 # nothing (fails closed, like an unreadable call).
                 call = {
@@ -329,7 +334,7 @@ class DataActionsStore:
         """The endpoint's newest `tools/list` entry for a tool (§4.3)."""
         row = self._db.execute(
             "SELECT input_schema FROM tool_schemas WHERE source = ? AND endpoint = ? AND tool = ? "
-            "ORDER BY last_seen DESC LIMIT 1",
+            "ORDER BY last_seen DESC, rowid DESC LIMIT 1",
             (ts.SOURCE_MCP_TOOLS_LIST, endpoint, tool),
         ).fetchone()
         return json.loads(row[0]) if row is not None else None
@@ -375,6 +380,102 @@ class DataActionsStore:
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
             (BACKFILL_SETTING, self._receive_time()),
         )
+
+    def _rekey_mcp_endpoints(self) -> None:
+        """Once per database (DR-394): rows keyed by an MCP endpoint without
+        its port get the port their own capture's host had. Servers on one
+        host shared their rows, so theirs are recorded again from the
+        captures."""
+        if self._db.execute("SELECT 1 FROM settings WHERE key = ?", (ENDPOINT_PORT_SETTING,)).fetchone():
+            return
+        for table, capture in (("tool_schemas", "interaction_id"), ("data_action_calls", "last_interaction_id"),
+                               ("data_action_pending", "interaction_id")):
+            rows = self._db.execute(
+                f"SELECT t.rowid, t.endpoint, i.host FROM {table} t "
+                f"JOIN interactions i ON i.interaction_id = t.{capture} "
+                "WHERE t.endpoint != '' AND i.host LIKE '%:%'"
+            ).fetchall()
+            for rowid, endpoint, host in rows:
+                name, authority = g.normalize_host(host), g.endpoint_authority(host)
+                if name and authority != name and endpoint.startswith(f"{name}/"):
+                    new = authority + endpoint[len(name):]
+                    self._db.execute(f"UPDATE OR IGNORE {table} SET endpoint = ? WHERE rowid = ?", (new, rowid))
+                    if table == "data_action_pending":
+                        self._db.execute("UPDATE data_action_pending SET tool = replace(tool, ?, ?) WHERE rowid = ?",
+                                         (f"mcp@{endpoint}__", f"mcp@{new}__", rowid))
+        self._record_shared_hosts()
+        self._db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                         (ENDPOINT_PORT_SETTING, self._receive_time()))
+
+    def _record_shared_hosts(self) -> None:
+        """For hosts reached on more than one port: every server's tool lists
+        and call rows, recorded again from the captures of the agents that
+        had them, in the order they arrived, so a call is read against the
+        list its server had given by then. A shared row holds every server's
+        calls together (undeclared arguments, bytes, count), so none of them
+        can keep it. Captures are never deleted."""
+        authorities: dict[str, set[str]] = {}
+        for (host,) in self._db.execute("SELECT DISTINCT host FROM interactions WHERE host IS NOT NULL"):
+            if name := g.normalize_host(host):
+                authorities.setdefault(name, set()).add(g.endpoint_authority(host) or name)
+        shared = {name for name, found in authorities.items() if len(found) > 1}
+        if not shared:
+            return
+        # What was recorded, by agent and host. The rows say it, not a
+        # capture's own time, which can be missing or days before it arrived.
+        lists = self._recorded_spans("tool_schemas", "source", ts.SOURCE_MCP_TOOLS_LIST, shared)
+        calls = self._recorded_spans("data_action_calls", "class", tc.OBSERVED, shared)
+        captures = []
+        for row in self._db.execute(
+            "SELECT id, session_id, host, timestamp, attribution_state, agent_host_id, sandbox_name, agent_key "
+            "FROM interactions WHERE authenticated = 1 AND upper(method) = 'POST' AND host IS NOT NULL ORDER BY id"
+        ):
+            key = (capture_ref(dict(row)), g.normalize_host(row["host"]))
+            times = []
+            for spans in (lists, calls):
+                if key not in spans:
+                    times.append(None)
+                    continue
+                first, last = spans[key]
+                at = self._time_within(row["timestamp"], (first, last))
+                # Captures are stored as they arrive: none is older than the one before it.
+                spans[key] = (at, last)
+                times.append(at)
+            if any(times):
+                captures.append((row["id"], *times))
+        for table, column, value in (("tool_schemas", "source", ts.SOURCE_MCP_TOOLS_LIST),
+                                     ("data_action_calls", "class", tc.OBSERVED)):
+            for rowid, endpoint in self._db.execute(
+                f"SELECT rowid, endpoint FROM {table} WHERE {column} = ? AND endpoint != ''", (value,)
+            ).fetchall():
+                if g.normalize_host(endpoint.split("/", 1)[0]) in shared:
+                    self._db.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))
+        for each, listed_at, called_at in captures:
+            row = dict(self._db.execute("SELECT * FROM interactions WHERE id = ?", (each,)).fetchone())
+            if listed_at and "tools/list" in (row["raw"] or ""):
+                self._record_tool_schemas(row, at=listed_at)
+            if called_at:
+                self._record_tool_calls(row, capture_ref(row), at=called_at, observed_only=True)
+
+    def _recorded_spans(
+        self, table: str, column: str, value: str, hosts: set[str],
+    ) -> dict[tuple[str, str], tuple[str, str]]:
+        """The first and last time `table` has for each agent and host."""
+        spans: dict[tuple[str, str], tuple[str, str]] = {}
+        for ref, endpoint, first, last in self._db.execute(
+            f"SELECT capture_ref, endpoint, first_seen, last_seen FROM {table} WHERE {column} = ? AND endpoint != ''",
+            (value,),
+        ):
+            if (host := g.normalize_host(endpoint.split("/", 1)[0])) in hosts:
+                low, high = spans.get((ref, host), (first, last))
+                spans[(ref, host)] = min(low, first), max(high, last)
+        return spans
+
+    def _time_within(self, value: Any, span: tuple[str, str]) -> str:
+        """A capture's own time, kept inside the span its row had; the last
+        time when it has none."""
+        end = datetime.fromisoformat(span[1].replace("Z", "+00:00"))
+        return max(span[0], self._capture_time(value, end))
 
     def _capture_time(self, value: Any, now: datetime) -> str:
         """A capture's own timestamp in `_receive_time`'s fixed-width form, so

@@ -595,6 +595,14 @@ written to hide a call can still hide it. Whatever it says, the host each
 HTTP MCP request goes to is still checked against out-of-spec calls' allowed
 hosts on the wire; a stdio MCP server's calls don't cross the wire.
 
+An HTTP MCP server is its host, port and path, so `localhost:8001/mcp` and
+`localhost:8002/mcp` are two servers, each with its own tools and declared
+name. Ports 80 and 443 are left out. A tool of a server the agent's
+configuration doesn't declare is named `mcp@<host>:<port><path>__<tool>`; an
+entry that leaves the port out, as entries from before RailDash kept it do,
+covers every port of that host. So does the entry of a server on 80 or 443,
+whose name has no port.
+
 ## The data-action classifier's model step
 
 Deterministic rules classify

@@ -2405,6 +2405,15 @@ const DATA_ACTION_KINDS = ["read", "upload", "update", "delete", "execute"];
 const dataActionTools = new Map();
 const DATA_ACTION_TOOL_FRESH_MS = 60_000;
 
+// As guardrail.py's tool_spellings: an override that names an endpoint without
+// its port covers every port.
+function guardrailOverride(overrides, tool) {
+  const portless = tool.replace(/^mcp@(?:\[([^\]/]+)\]|([^:/]+)):[0-9]+(?=\/)/,
+    (_, ipv6, host) => `mcp@${ipv6 || host}`);
+  return Object.hasOwn(overrides, tool) ? overrides[tool]
+    : Object.hasOwn(overrides, portless) ? overrides[portless] : undefined;
+}
+
 function renderDataActionWhy(tool, action, active, refresh) {
   const details = el("details", "guardrail-why");
   details.dataset.key = `why:${tool}:${action}`;
@@ -2414,7 +2423,7 @@ function renderDataActionWhy(tool, action, active, refresh) {
   const body = el("div");
   details.append(body);
   const override = active && active.guardrail.rules.data_actions
-    ? (active.guardrail.rules.data_actions.overrides || {})[tool] : undefined;
+    ? guardrailOverride(active.guardrail.rules.data_actions.overrides || {}, tool) : undefined;
   details.addEventListener("toggle", async () => {
     if (!details.open || body.dataset.loaded) return;
     body.dataset.loaded = "true";

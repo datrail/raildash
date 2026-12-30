@@ -513,7 +513,10 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore, NotifyStore):
         # secure_delete on, so this one never copies a credential it removes.
         self._ensure_body_kind_column()
         self._ensure_session_columns()
+        # The re-key first would record the last day's calls of a shared host,
+        # and the backfill would then count each of them a second time.
         self._backfill_data_actions()
+        self._rekey_mcp_endpoints()
         self._db.commit()
         if self.__dict__.pop("_session_pass_rewrote", 0):
             self._purge_wal_after_redaction(required=True)
