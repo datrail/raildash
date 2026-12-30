@@ -159,3 +159,38 @@ def test_a_database_that_never_had_data_actions_counts_each_call_once(tmp_path):
     store = Store(tmp_path / "older.db")
     assert list(map(tuple, store._db.execute(counts))) == fresh and len(fresh) == 2  # noqa: SLF001
     store.close()
+
+
+def test_a_shared_row_leaves_nothing_of_one_server_on_the_other(tmp_path):
+    """The last server's row held every server's undeclared arguments, bytes and count."""
+    def recorded(store):
+        return sorted(tuple(row) for row in store._db.execute(  # noqa: SLF001
+            "SELECT endpoint, tool, undeclared, count, bytes_last, bytes_max, bytes_total, kinds "
+            "FROM data_action_calls"))
+
+    first, second, garbled = "localhost:8001", "localhost:8002", call("read_doc", {"doc_id": "a"})
+    garbled["raw"] = garbled["raw"].replace("jsonrpc", "jsonrpx")
+    sent = [at(first, listed()), at(second, listed()),
+            at(first, call("read_doc", {"doc_id": "a", "extra": "a long one"})),
+            at(second, call("read_doc", {"doc_id": "a"})), at(first, garbled)]
+    store = Store(tmp_path / "merged.db")
+    send(store, *sent)
+    fresh = recorded(store)
+    by_server = {row[:2]: row[2:4] for row in fresh}
+    assert by_server[(f"{first}/mcp", "read_doc")] == ('["extra"]', 1)
+    assert by_server[(f"{second}/mcp", "read_doc")] == ("[]", 1)
+    assert (f"{first}/mcp", "(unreadable call)") in by_server
+    # As a release from before kept them: one row, with everything both sent.
+    db = store._db  # noqa: SLF001
+    db.execute("DELETE FROM data_action_calls WHERE endpoint = ? AND tool = 'read_doc'", (f"{first}/mcp",))
+    db.execute("""UPDATE data_action_calls SET undeclared = '["extra"]', count = 2, bytes_max = 999,
+                  bytes_total = 1999 WHERE tool = 'read_doc'""")
+    for table in ("tool_schemas", "data_action_calls"):
+        db.execute(f"UPDATE OR REPLACE {table} SET endpoint = 'localhost/mcp'")
+    db.execute("DELETE FROM settings WHERE key = 'mcp_endpoint_ports_v1'")
+    db.commit()
+    store.close()
+    for _ in range(2):  # a second open changes nothing
+        store = Store(tmp_path / "merged.db")
+        assert recorded(store) == fresh
+        store.close()
