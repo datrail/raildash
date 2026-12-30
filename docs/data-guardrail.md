@@ -469,7 +469,8 @@ or an earlier row found some) whose latest read wasn't `read` (gone, too
 large, and so on) leaves the rule Unverified, and the panel names the
 file. So does any written file read as `no_tap` (with no tap on the
 agent's TLS nothing served is known) or `served_truncated` (modified while
-served values were dropped past the collector's cap), and one with a text
+served values were dropped past the collector's cap, or an entry for several
+files with more of them, or more served fields, than RailMon keeps), and one with a text
 name (`.md`, `.txt`, `.json`, `.csv` and the like) read as `too_large` or
 `not_text`: the agent controls the file, so a note padded past 1 MiB or
 with binary is never Held. A `.jsonl` or `.log` past 1 MiB, such as the
