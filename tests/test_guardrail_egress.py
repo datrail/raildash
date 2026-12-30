@@ -289,7 +289,7 @@ def test_only_an_agent_openshell_contains_gets_the_dns_entries(store):
 
 
 def _supervisor_start(tmp: str, ca: str) -> list[dict]:
-    """The files OpenShell's supervisor wrote on one start, as Kyle saw on
+    """The files OpenShell's supervisor wrote on one start, as seen on
     the demo VM (DR-335): a fresh `mktemp -d` folder each time, and the CA
     material's temporary names."""
     return [_file(f"/tmp/{tmp}/cert.pem"), _file(f"/tmp/{tmp}/key.pem"),

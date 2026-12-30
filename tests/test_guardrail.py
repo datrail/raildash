@@ -494,7 +494,7 @@ def _capped_files(items: str, *, reason: str = "SIZE_CAP_EXCEEDED", gaps: tuple 
 
 @pytest.mark.parametrize("folded", ["", FOLDED])
 def test_a_file_list_capped_only_by_reads_still_verifies_saved_files(store, folded):
-    # DR-230 (Kyle's OpenClaw demo): RailMon keeps every write ahead of reads,
+    # DR-230: RailMon keeps every write ahead of reads,
     # so a list that left only reads out lists every file the rule reads.
     for items, state, count in (("clean", "held", 0), ("violating", "violated", 1)):
         asp_id, bundle = stored(store, v1_bundle(observed_file_access=_capped_files(items, folded=folded)))

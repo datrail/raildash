@@ -102,7 +102,7 @@ def gemini_call(call_id, name):
 
 
 def test_a_streamed_replys_tool_calls_are_counted():
-    """DR-231: Kyle's OpenClaw run on Gemini showed `tool_calls: 0` on every
+    """DR-231: an OpenClaw run on Gemini showed `tool_calls: 0` on every
     row, though each stored stream held `choices[].delta.tool_calls`."""
     # OpenAI: the name on the first chunk of each call, then argument fragments.
     openai = [
