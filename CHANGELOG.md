@@ -8,6 +8,8 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+## [v0.2.0-rc.26] - 2026-12-30
+
 ### Added
 
 - With an API spec imported, a SQL statement that changes data (`UPDATE`, `DELETE`, `INSERT`, DDL, ...) in a request body, a field of it (JSON or form) or a URL parameter where the agent's SQL only read before the lock is an Out-of-spec calls row: `out_of_spec_calls.read_only_statements`, guardrail contract v11 (DR-322).
@@ -330,6 +332,7 @@ into that one commit.
 
 - `INSTALL.md`, the canonical install guide, linked from the README ([#16](https://github.com/datrail/raildash/pull/16)).
 
+[v0.2.0-rc.26]: https://github.com/datrail/raildash/compare/v0.2.0-rc.25...v0.2.0-rc.26
 [v0.2.0-rc.25]: https://github.com/datrail/raildash/compare/v0.2.0-rc.24...v0.2.0-rc.25
 [v0.2.0-rc.24]: https://github.com/datrail/raildash/compare/v0.2.0-rc.23...v0.2.0-rc.24
 [v0.2.0-rc.23]: https://github.com/datrail/raildash/compare/v0.2.0-rc.22...v0.2.0-rc.23
