@@ -10,6 +10,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Added
 
+- A guardrail locked before the agent's first call to a host whose API spec gives sessions has no account check there, and nothing said so. Once the agent calls it, the Guardrail panel offers **Add account checks**: the `account_parameters` entries the proposal would list now, and the calls-a-minute cap if no version had one (DR-396).
 - With an API spec imported, a SQL statement that changes data (`UPDATE`, `DELETE`, `INSERT`, DDL, ...) in a request body, a field of it (JSON or form) or a URL parameter where the agent's SQL only read before the lock is an Out-of-spec calls row: `out_of_spec_calls.read_only_statements`, guardrail contract v11 (DR-322).
 - The same for an MCP tool's arguments, with no API spec needed: SQL that changes data in an argument where the agent's SQL only read is a Data actions row. `data_actions.read_only_statements`, guardrail contract v12 (DR-322).
 - Both also read SQL in nested fields and arguments (`query.sql`, `batch[].sql`) (DR-322).

@@ -2236,6 +2236,38 @@ function renderStatementChecksOffer(agentRef, offer, refresh) {
   return section;
 }
 
+// DR-396: hosts the agent calls in sessions that no version checks accounts
+// on, such as when the baseline was locked before its first call to them.
+function renderSessionChecksOffer(agentRef, offer, refresh) {
+  const section = el("section", "guardrail-offers guardrail-session-checks-offer");
+  section.append(el("h5", null, "Add account checks"));
+  section.append(el("p", "muted",
+    "This guardrail doesn't check which account a session reads on these hosts. " +
+    "Add these to flag a session that names a second account in one of them" +
+    (offer.session_calls_per_minute
+      ? `, or makes more than ${fmtInt(offer.session_calls_per_minute)} calls in 60 seconds.` : ".")));
+  const list = el("ul");
+  offer.hosts.forEach((entry) => entry.account_parameters.forEach((text) => {
+    const li = el("li");
+    li.append(el("code", null, text));
+    list.append(li);
+  }));
+  section.append(list);
+  const base = `/api/guardrails/${encodeURIComponent(agentRef)}/session-checks`;
+  const hosts = offer.hosts.map((entry) => entry.host);
+  const actions = el("div", "asp-actions");
+  actions.append(guardrailButton("Add account checks", async () => {
+    await postJSON(base, { hosts });
+    refresh();
+  }, { key: `session-checks:${agentRef}` }));
+  actions.append(guardrailButton("Dismiss", async () => {
+    await postJSON(`${base}/dismiss`, { hosts });
+    refresh();
+  }, { quiet: true, key: `session-checks-dismiss:${agentRef}` }));
+  section.append(actions);
+  return section;
+}
+
 // A `data_actions` rule's lines, for a policy and for the offer to add one:
 // everything the offer would add but overrides, which it never has.
 function dataActionLines(rule) {
@@ -3137,6 +3169,9 @@ async function loadGuardrails(focusKey = null) {
       }
       if (detail.statement_checks_offer) {
         card.append(renderStatementChecksOffer(detail.agent_ref, detail.statement_checks_offer, refresh));
+      }
+      if (detail.session_checks_offer) {
+        card.append(renderSessionChecksOffer(detail.agent_ref, detail.session_checks_offer, refresh));
       }
       card.append(renderGuardrailRows(detail.rows, refresh, true, detail.agent_ref, detail.active));
       const policy = el("details", "guardrail-active-policy");

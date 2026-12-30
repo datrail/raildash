@@ -1477,6 +1477,28 @@ async def api_dismiss_statement_checks(agent_ref: str, request: Request) -> dict
 
 
 @app.post(
+    "/api/guardrails/{agent_ref}/session-checks",
+    status_code=201,
+    dependencies=[Depends(require_local_token)],
+)
+async def api_add_session_checks(agent_ref: str, request: Request) -> dict[str, Any]:
+    """**Add account checks** (DR-396): a new version that flags a session
+    naming a second account on the offered hosts. Body `{"hosts": [...]}`,
+    each in the current offer (the detail route's `session_checks_offer`)."""
+    return _guardrail_call(get_store().add_session_checks, agent_ref, await _narrow_hosts(request))
+
+
+@app.post(
+    "/api/guardrails/{agent_ref}/session-checks/dismiss",
+    status_code=201,
+    dependencies=[Depends(require_local_token)],
+)
+async def api_dismiss_session_checks(agent_ref: str, request: Request) -> dict[str, Any]:
+    """**Dismiss** the *account checks* offer for those hosts; they aren't offered again."""
+    return _guardrail_call(get_store().dismiss_session_checks, agent_ref, await _narrow_hosts(request))
+
+
+@app.post(
     "/api/guardrails/{agent_ref}/egress-containment",
     status_code=201,
     dependencies=[Depends(require_local_token)],
