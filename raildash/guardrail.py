@@ -859,7 +859,20 @@ def served_fields_text(sources: Iterable[Mapping[str, Any]]) -> str:
 # - `~/.claude.json.tmp.<pid>.<12 hex>` -> `~/.claude.json.tmp.*.*`: any
 #   name after `.claude.json.tmp.` with a dot in it, beside `.claude.json`;
 # - `~/.claude/backups/.claude.json.backup.<ms>` ->
-#   `~/.claude/backups/.claude.json.backup.*`: any name after that prefix.
+#   `~/.claude/backups/.claude.json.backup.*`: any name after that prefix;
+# - `~/.claude/shell-snapshots/snapshot-<shell>-<ms>-<6>.sh`, or `-<12>.sh`
+#   from newer versions (DR-341) -> `.../snapshot-<shell>-*.sh`: a `.sh` file
+#   there whose name starts that way.
+# Three more are in /tmp, not under a home (DR-341), the first two new on
+# every shell command:
+# - `/tmp/claude-<4 hex>-cwd` -> `/tmp/claude-*-cwd`: a file in /tmp whose
+#   name starts `claude-` and ends `-cwd`;
+# - `/tmp/claude-<uid>/<cwd>/<uuid>/tasks/b<8>.output` ->
+#   `/tmp/claude-<uid>/<cwd>/*-*-*-*-*/tasks/b*.output`: a `b….output` file
+#   in the tasks folder of any session of that one project;
+# - `/tmp/claude-<uid>/fswatch-probe-<6>/probe` -> `.../fswatch-probe-*/probe`.
+# RailMon folds the same shapes into the same globs (`_SESSION_STATE` in its
+# scan_agent_environment.py); keep the two lists the same.
 # A file with any other name in those folders is still judged, and so is any
 # of these shapes outside them (a project's own `<pid>.json`).
 _HOME = r"(?P<keep>(?:/root|/home/[^/]+)"
@@ -874,6 +887,12 @@ _CLAUDE_CODE_STATE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
          r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z\.jsonl", "*-*-*T*-*-*-*Z.jsonl"),
         (_HOME + r"/\.claude\.json\.tmp\.)[0-9]{1,10}\.[0-9a-f]{12}", "*.*"),
         (_HOME + r"/\.claude/backups/\.claude\.json\.backup\.)[0-9]{13}", "*"),
+        (_HOME + r"/\.claude/shell-snapshots/snapshot-(?:bash|zsh)-)(?:[0-9]{13}-[0-9a-z]{6}|[0-9a-z]{12})\.sh",
+         "*.sh"),
+        (r"(?P<keep>/tmp/claude-)[0-9a-f]{4}-cwd", "*-cwd"),
+        (r"(?P<keep>/tmp/claude-[0-9]{1,10}/[^/]+/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+         r"/tasks/b[0-9a-z]{8}\.output", "*-*-*-*-*/tasks/b*.output"),
+        (r"(?P<keep>/tmp/claude-[0-9]{1,10}/fswatch-probe-)[A-Za-z0-9]{6}/probe", "*/probe"),
     ))
 
 
