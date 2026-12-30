@@ -185,8 +185,10 @@ list.
 
 The proposal lists each field, on a host with an imported API spec, that
 carried a query in the window before the lock and nothing but SQL that only
-reads. A field the agent hadn't queried through, or had already written
-through, isn't listed; add one with **Edit**.
+reads. Upkeep and cursor statements between the queries (`ANALYZE orders`,
+`FETCH 10 FROM c`, `CHECKPOINT`) don't count against it. A field the agent
+hadn't queried through, or had already written through, isn't listed; add one
+with **Edit**.
 
 The same goes for an MCP tool that takes SQL (`query` with a `sql` argument),
 with no API spec needed. `data_actions.read_only_statements` (contract v12)

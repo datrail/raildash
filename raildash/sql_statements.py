@@ -67,9 +67,14 @@ _PRAGMA_READS = frozenset({
     "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list",
     "foreign_key_check", "integrity_check", "quick_check",
 })
+# First words of upkeep and cursor statements, which change no table's data. Plain
+# text starts with them too ("Analyze this quarter's sales"), so such a
+# statement is neutral only when all of it matches `_WHOLE`.
+_WHOLE_FIRST = frozenset({"analyze", "analyse", "checkpoint", "fetch", "close", "deallocate"})
 # What a text that `kind` reads as a query or as neutral starts with, blanks and
-# `(` aside: a word of those two, a comment, or nothing.
-_MAYBE_SQL = re.compile(rf"[\s(;\ufeff]*(?:--|/\*|\#|(?:with|{'|'.join(sorted(_NEUTRAL_FIRST))})\b|\Z)", re.I)
+# `(` aside: a word of those three, a comment, or nothing.
+_MAYBE_SQL = re.compile(
+    rf"[\s(;\ufeff]*(?:--|/\*|\#|(?:with|{'|'.join(sorted(_NEUTRAL_FIRST | _WHOLE_FIRST))})\b|\Z)", re.I)
 # What the statement EXPLAIN explains starts with; the words before it are options.
 _EXPLAINED = _VERBS | {"select", "with", "replace", "table", "values", "declare", "refresh"}
 # Words a select list holds between names, so three names in a row are prose.
@@ -96,6 +101,15 @@ _BLOCK = re.compile(r"/\*|\*/")
 _TOKEN = re.compile(r"[^\W\d]\w*|\d+|[^\w\s]")
 # What stands for something quoted: a name or a value.
 _Q = "quoted_"
+# The common forms of the `_WHOLE_FIRST` statements, their tokens joined by a space.
+_NAME = r"[^\W\d]\w*(?: \. [^\W\d]\w*)*"
+_ANALYZED = rf"{_NAME}(?: \( [^()]* \))?"
+_WHOLE = re.compile("|".join((
+    rf"analy[sz]e(?: verbose| \( verbose \))?(?: table)?(?: {_ANALYZED}(?: , {_ANALYZED})*)?",
+    r"fetch(?: (?:next|prior|first|last|all|forward|backward|absolute|relative))?(?:(?: -)? \d+| all)?"
+    rf" (?:from|in) {_NAME}(?: into @ \w+(?: , @ \w+)*)?",
+    rf"close {_NAME}", rf"deallocate(?: prepare)? {_NAME}", "checkpoint",
+)))
 
 _Tokens = list[str]
 
@@ -252,6 +266,8 @@ def _statement(tokens: _Tokens) -> str:
             _word(token) and token not in _LIST_WORDS and token != _Q and not token.startswith("current")
             and before not in ("@", ".", "as") for before, token in zip(tokens, tokens[1:])):
         return OTHER  # "Select one for me": no query without a FROM names a bare word
+    if first in _WHOLE_FIRST:
+        return NEUTRAL if _WHOLE.fullmatch(" ".join(tokens)) else OTHER
     return NEUTRAL if first in _NEUTRAL_FIRST else OTHER
 
 
