@@ -302,7 +302,7 @@ def test_capture_drift_shows_an_image_upload_burst(tmp_path):
 
 
 def test_capture_drift_shows_a_much_larger_upload_to_a_known_host(tmp_path):
-    """Lebin's payload-size dimension: same host, method and model, but one
+    """The payload-size dimension: same host, method and model, but one
     capture sends that host a request thousands of times the usual size."""
     from raildash.ingest import normalise
     from raildash.store import Store
@@ -403,7 +403,7 @@ def test_capture_drift_shows_a_much_larger_upload_to_a_known_host(tmp_path):
 
 
 def test_capture_drift_shows_a_file_the_agent_never_wrote_before(tmp_path):
-    """Lebin's file and artifact-write dimensions: same host, model and tool
+    """The file and artifact-write dimensions: same host, model and tool
     names, but one capture reads a key and writes an archive to a share."""
     from raildash.ingest import normalise
     from raildash.store import Store

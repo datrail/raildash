@@ -1,7 +1,7 @@
 """DR-258 (DR-194 M4, design §4.5): the guardrail in force as an OpenShell policy.
 
 Golden tests over OpenShell 0.1.3's own output (`fixtures/openshell-0.1.3/`),
-with `test_openshell_policy`'s store helpers. Lebin's §7 Q2 (2026-10-27): a
+with `test_openshell_policy`'s store helpers. A
 user-applied policy generated from the ASP baseline is the first step towards
 enforcement, so the export writes a file and sends nothing.
 """
