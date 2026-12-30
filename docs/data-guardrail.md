@@ -419,6 +419,18 @@ each of these shapes as a glob that keeps every fixed part of the name:
 | `~/.cache/claude-cli-nodejs/<cwd>/mcp-logs-<server>/<YYYY-MM-DDTHH-MM-SS-mmmZ>.jsonl` | `…/mcp-logs-<server>/*-*-*T*-*-*-*Z.jsonl` |
 | `~/.claude.json.tmp.<pid>.<12 hex>` | `~/.claude.json.tmp.*.*` |
 | `~/.claude/backups/.claude.json.backup.<ms>` | `~/.claude/backups/.claude.json.backup.*` |
+| `~/.claude/shell-snapshots/snapshot-<shell>-<ms>-<6>.sh`, or `-<12>.sh` | `~/.claude/shell-snapshots/snapshot-<shell>-*.sh` |
+
+It also keeps files in `/tmp`, the first two new on every shell command:
+
+| Written | Allowed as |
+| --- | --- |
+| `/tmp/claude-<4 hex>-cwd` | `/tmp/claude-*-cwd` |
+| `/tmp/claude-<uid>/<cwd>/<uuid>/tasks/b<8>.output` | `/tmp/claude-<uid>/<cwd>/*-*-*-*-*/tasks/b*.output` |
+| `/tmp/claude-<uid>/fswatch-probe-<6>/probe` | `/tmp/claude-<uid>/fswatch-probe-*/probe` |
+
+A task's `.output` holds what a command printed. With RailMon's
+`RAIL_FILE_CONTENT` on, served fields in it are still judged (below).
 
 Codex CLI does the same under `~/.codex`:
 
