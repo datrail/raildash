@@ -143,3 +143,19 @@ def test_servers_that_shared_a_row_each_get_their_own_back(tmp_path):
     store = Store(tmp_path / "shared.db")
     assert found(store) == fresh and len(fresh[1]) == 2
     store.close()
+
+
+def test_a_database_that_never_had_data_actions_counts_each_call_once(tmp_path):
+    store = Store(tmp_path / "older.db")
+    for port in (8001, 8002):
+        send(store, at(f"localhost:{port}", listed()), at(f"localhost:{port}", call("read_doc", {"doc_id": "a"})))
+    counts = "SELECT endpoint, tool, count FROM data_action_calls ORDER BY 1, 2"
+    fresh = list(map(tuple, store._db.execute(counts)))  # noqa: SLF001
+    for table in ("tool_schemas", "data_action_calls", "data_action_pending"):
+        store._db.execute(f"DELETE FROM {table}")  # noqa: SLF001
+    store._db.execute("DELETE FROM settings WHERE key IN ('mcp_endpoint_ports_v1', 'data_actions_backfilled_v1')")  # noqa: SLF001
+    store._db.commit()  # noqa: SLF001
+    store.close()
+    store = Store(tmp_path / "older.db")
+    assert list(map(tuple, store._db.execute(counts))) == fresh and len(fresh) == 2  # noqa: SLF001
+    store.close()
