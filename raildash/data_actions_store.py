@@ -409,9 +409,10 @@ class DataActionsStore:
 
     def _record_shared_hosts(self) -> None:
         """For hosts reached on more than one port: every server's tool lists
-        of the last 30 days, and its call rows, from the captures. A shared
-        row holds every server's calls together (undeclared arguments, bytes,
-        count), so none of them can keep it. Captures are never deleted."""
+        of the last 30 days, and its call rows, from the captures of the
+        agents that had them. A shared row holds every server's calls together
+        (undeclared arguments, bytes, count), so none of them can keep it.
+        Captures are never deleted."""
         authorities: dict[str, set[str]] = {}
         for (host,) in self._db.execute("SELECT DISTINCT host FROM interactions WHERE host IS NOT NULL"):
             if name := g.normalize_host(host):
@@ -419,31 +420,54 @@ class DataActionsStore:
         shared = {name for name, found in authorities.items() if len(found) > 1}
         if not shared:
             return
-        now = datetime.now(timezone.utc)
-        lists_since = (now - SCHEMA_WINDOW).strftime("%Y-%m-%dT%H:%M:%S")
-        # Calls were recorded from a day before the backfill ran.
-        backfilled = self._db.execute("SELECT value FROM settings WHERE key = ?", (BACKFILL_SETTING,)).fetchone()[0]
-        calls_since = (datetime.fromisoformat(backfilled.replace("Z", "+00:00")) - BACKFILL_WINDOW).strftime(
-            "%Y-%m-%dT%H:%M:%S")
-        wanted = [(row["id"], row["timestamp"]) for row in self._db.execute(
-            "SELECT id, host, timestamp FROM interactions WHERE authenticated = 1 AND method = 'POST' "
-            "AND timestamp >= ? AND host IS NOT NULL ORDER BY id", (min(lists_since, calls_since),)
-        ) if g.normalize_host(row["host"]) in shared]
-        for each, at in wanted:
-            row = self._db.execute(
-                "SELECT * FROM interactions WHERE id = ? AND raw LIKE '%tools/list%'", (each,)).fetchone()
-            if row is not None and at >= lists_since:
-                self._record_tool_schemas(dict(row), at=self._capture_time(at, now))
+        # What was recorded, by agent and host. The rows say it, not a
+        # capture's own time, which can be missing or days before it arrived.
+        lists = self._recorded_spans("tool_schemas", "source", ts.SOURCE_MCP_TOOLS_LIST, shared)
+        calls = self._recorded_spans("data_action_calls", "class", tc.OBSERVED, shared)
+        listing, calling = [], []
+        for row in self._db.execute(
+            "SELECT id, session_id, host, timestamp, attribution_state, agent_host_id, sandbox_name, agent_key "
+            "FROM interactions WHERE authenticated = 1 AND upper(method) = 'POST' AND host IS NOT NULL ORDER BY id"
+        ):
+            key = (capture_ref(dict(row)), g.normalize_host(row["host"]))
+            if key in lists:
+                listing.append((row["id"], self._time_within(row["timestamp"], lists[key])))
+            if key in calls:
+                calling.append((row["id"], self._time_within(row["timestamp"], calls[key])))
+        stored = "SELECT * FROM interactions WHERE id = ?"
+        since = self._receive_time(datetime.now(timezone.utc) - SCHEMA_WINDOW)
+        for each, at in listing:
+            row = self._db.execute(f"{stored} AND raw LIKE '%tools/list%'", (each,)).fetchone()
+            if row is not None and at >= since:
+                self._record_tool_schemas(dict(row), at=at)
         for rowid, endpoint in self._db.execute(
             "SELECT rowid, endpoint FROM data_action_calls WHERE class = ? AND endpoint != ''", (tc.OBSERVED,)
         ).fetchall():
             if g.normalize_host(endpoint.split("/", 1)[0]) in shared:
                 self._db.execute("DELETE FROM data_action_calls WHERE rowid = ?", (rowid,))
-        for each, at in wanted:  # once every list is in: a call is read against its server's
-            if at >= calls_since:
-                stored = dict(self._db.execute("SELECT * FROM interactions WHERE id = ?", (each,)).fetchone())
-                self._record_tool_calls(stored, capture_ref(stored), at=self._capture_time(at, now),
-                                        observed_only=True)
+        for each, at in calling:  # once every list is in: a call is read against its server's
+            row = dict(self._db.execute(stored, (each,)).fetchone())
+            self._record_tool_calls(row, capture_ref(row), at=at, observed_only=True)
+
+    def _recorded_spans(
+        self, table: str, column: str, value: str, hosts: set[str],
+    ) -> dict[tuple[str, str], tuple[str, str]]:
+        """The first and last time `table` has for each agent and host."""
+        spans: dict[tuple[str, str], tuple[str, str]] = {}
+        for ref, endpoint, first, last in self._db.execute(
+            f"SELECT capture_ref, endpoint, first_seen, last_seen FROM {table} WHERE {column} = ? AND endpoint != ''",
+            (value,),
+        ):
+            if (host := g.normalize_host(endpoint.split("/", 1)[0])) in hosts:
+                low, high = spans.get((ref, host), (first, last))
+                spans[(ref, host)] = min(low, first), max(high, last)
+        return spans
+
+    def _time_within(self, value: Any, span: tuple[str, str]) -> str:
+        """A capture's own time, kept inside the span its row had; the last
+        time when it has none."""
+        end = datetime.fromisoformat(span[1].replace("Z", "+00:00"))
+        return max(span[0], self._capture_time(value, end))
 
     def _capture_time(self, value: Any, now: datetime) -> str:
         """A capture's own timestamp in `_receive_time`'s fixed-width form, so

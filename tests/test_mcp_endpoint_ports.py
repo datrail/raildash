@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from raildash import guardrail as g
@@ -194,3 +196,32 @@ def test_a_shared_row_leaves_nothing_of_one_server_on_the_other(tmp_path):
         store = Store(tmp_path / "merged.db")
         assert recorded(store) == fresh
         store.close()
+
+
+@pytest.mark.parametrize("timestamp", [None, "not a time", "2020-01-01T00:00:00Z", "2999-01-01T00:00:00Z"])
+def test_a_call_whose_own_time_is_missing_or_far_off_is_kept(tmp_path, timestamp):
+    """Live captures are recorded when they arrive, whatever time they carry."""
+    def recorded(store):
+        return [sorted(map(tuple, store._db.execute(query))) for query in (  # noqa: SLF001
+            "SELECT endpoint, tool FROM tool_schemas",
+            "SELECT endpoint, tool, undeclared, schema_known, count FROM data_action_calls")]
+
+    store = Store(tmp_path / "untimed.db")
+    send(store, *({**at(f"localhost:{port}", item), "timestamp": timestamp}
+                  for port in (8001, 8002) for item in (listed(), call("read_doc", {"doc_id": "a", "extra": "x"}))))
+    fresh, db = recorded(store), store._db  # noqa: SLF001
+    now = datetime.now(timezone.utc)
+    first, last = (store._receive_time(now - timedelta(days=days)) for days in (9, 8))  # noqa: SLF001
+    assert len(fresh[1]) == 2
+    for table in ("tool_schemas", "data_action_calls"):
+        db.execute(f"DELETE FROM {table} WHERE endpoint = 'localhost:8001/mcp'")
+        db.execute(f"UPDATE {table} SET endpoint = 'localhost/mcp', first_seen = ?, last_seen = ?", (first, last))
+    db.execute("DELETE FROM settings WHERE key = 'mcp_endpoint_ports_v1'")
+    db.commit()
+    store.close()
+    store = Store(tmp_path / "untimed.db")
+    assert recorded(store) == fresh
+    # The upgrade makes no call look newer or older than its row did.
+    seen = store._db.execute("SELECT min(first_seen), max(last_seen) FROM data_action_calls").fetchone()  # noqa: SLF001
+    assert first <= seen[0] <= seen[1] <= last
+    store.close()
