@@ -334,7 +334,7 @@ class DataActionsStore:
         """The endpoint's newest `tools/list` entry for a tool (§4.3)."""
         row = self._db.execute(
             "SELECT input_schema FROM tool_schemas WHERE source = ? AND endpoint = ? AND tool = ? "
-            "ORDER BY last_seen DESC LIMIT 1",
+            "ORDER BY last_seen DESC, rowid DESC LIMIT 1",
             (ts.SOURCE_MCP_TOOLS_LIST, endpoint, tool),
         ).fetchone()
         return json.loads(row[0]) if row is not None else None
@@ -409,10 +409,11 @@ class DataActionsStore:
 
     def _record_shared_hosts(self) -> None:
         """For hosts reached on more than one port: every server's tool lists
-        of the last 30 days, and its call rows, from the captures of the
-        agents that had them. A shared row holds every server's calls together
-        (undeclared arguments, bytes, count), so none of them can keep it.
-        Captures are never deleted."""
+        and call rows, recorded again from the captures of the agents that
+        had them, in the order they arrived, so a call is read against the
+        list its server had given by then. A shared row holds every server's
+        calls together (undeclared arguments, bytes, count), so none of them
+        can keep it. Captures are never deleted."""
         authorities: dict[str, set[str]] = {}
         for (host,) in self._db.execute("SELECT DISTINCT host FROM interactions WHERE host IS NOT NULL"):
             if name := g.normalize_host(host):
@@ -424,30 +425,37 @@ class DataActionsStore:
         # capture's own time, which can be missing or days before it arrived.
         lists = self._recorded_spans("tool_schemas", "source", ts.SOURCE_MCP_TOOLS_LIST, shared)
         calls = self._recorded_spans("data_action_calls", "class", tc.OBSERVED, shared)
-        listing, calling = [], []
+        captures = []
         for row in self._db.execute(
             "SELECT id, session_id, host, timestamp, attribution_state, agent_host_id, sandbox_name, agent_key "
             "FROM interactions WHERE authenticated = 1 AND upper(method) = 'POST' AND host IS NOT NULL ORDER BY id"
         ):
             key = (capture_ref(dict(row)), g.normalize_host(row["host"]))
-            if key in lists:
-                listing.append((row["id"], self._time_within(row["timestamp"], lists[key])))
-            if key in calls:
-                calling.append((row["id"], self._time_within(row["timestamp"], calls[key])))
-        stored = "SELECT * FROM interactions WHERE id = ?"
-        since = self._receive_time(datetime.now(timezone.utc) - SCHEMA_WINDOW)
-        for each, at in listing:
-            row = self._db.execute(f"{stored} AND raw LIKE '%tools/list%'", (each,)).fetchone()
-            if row is not None and at >= since:
-                self._record_tool_schemas(dict(row), at=at)
-        for rowid, endpoint in self._db.execute(
-            "SELECT rowid, endpoint FROM data_action_calls WHERE class = ? AND endpoint != ''", (tc.OBSERVED,)
-        ).fetchall():
-            if g.normalize_host(endpoint.split("/", 1)[0]) in shared:
-                self._db.execute("DELETE FROM data_action_calls WHERE rowid = ?", (rowid,))
-        for each, at in calling:  # once every list is in: a call is read against its server's
-            row = dict(self._db.execute(stored, (each,)).fetchone())
-            self._record_tool_calls(row, capture_ref(row), at=at, observed_only=True)
+            times = []
+            for spans in (lists, calls):
+                if key not in spans:
+                    times.append(None)
+                    continue
+                first, last = spans[key]
+                at = self._time_within(row["timestamp"], (first, last))
+                # Captures are stored as they arrive: none is older than the one before it.
+                spans[key] = (at, last)
+                times.append(at)
+            if any(times):
+                captures.append((row["id"], *times))
+        for table, column, value in (("tool_schemas", "source", ts.SOURCE_MCP_TOOLS_LIST),
+                                     ("data_action_calls", "class", tc.OBSERVED)):
+            for rowid, endpoint in self._db.execute(
+                f"SELECT rowid, endpoint FROM {table} WHERE {column} = ? AND endpoint != ''", (value,)
+            ).fetchall():
+                if g.normalize_host(endpoint.split("/", 1)[0]) in shared:
+                    self._db.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))
+        for each, listed_at, called_at in captures:
+            row = dict(self._db.execute("SELECT * FROM interactions WHERE id = ?", (each,)).fetchone())
+            if listed_at and "tools/list" in (row["raw"] or ""):
+                self._record_tool_schemas(row, at=listed_at)
+            if called_at:
+                self._record_tool_calls(row, capture_ref(row), at=called_at, observed_only=True)
 
     def _recorded_spans(
         self, table: str, column: str, value: str, hosts: set[str],

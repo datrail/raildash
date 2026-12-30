@@ -225,3 +225,41 @@ def test_a_call_whose_own_time_is_missing_or_far_off_is_kept(tmp_path, timestamp
     seen = store._db.execute("SELECT min(first_seen), max(last_seen) FROM data_action_calls").fetchone()  # noqa: SLF001
     assert first <= seen[0] <= seen[1] <= last
     store.close()
+
+
+@pytest.mark.parametrize("timestamp", [None, "2999-01-01T00:00:00Z", "2020-01-01T00:00:00Z", "own"])
+def test_the_upgrade_reads_each_call_against_the_list_its_server_had_given(tmp_path, timestamp):
+    """However old the list is, and whatever the server lists later."""
+    def recorded(store):
+        return [sorted(map(tuple, store._db.execute(query))) for query in (  # noqa: SLF001
+            "SELECT endpoint, tool, schema_hash FROM tool_schemas",
+            "SELECT endpoint, tool, undeclared, schema_known, count FROM data_action_calls")]
+
+    first, second = "localhost:8001", "localhost:8002"
+    renamed = at(first, listed())
+    renamed["raw"] = renamed["raw"].replace("doc_id", "page_id")
+    assert renamed["raw"] != at(first, listed())["raw"]
+    then = datetime.now(timezone.utc) - timedelta(days=40)
+    sent = [at(first, listed()), at(second, listed()), at(first, call("read_doc", {"doc_id": "a"})),
+            at(second, call("read_doc", {"doc_id": "a", "extra": "x"})), renamed,
+            at(first, call("upload_file", {"content": "aGk="}))]
+    store = Store(tmp_path / "relisted.db")
+    send(store, *({**item, "timestamp": (then + timedelta(minutes=n)).isoformat() if timestamp == "own" else timestamp}
+                  for n, item in enumerate(sent)))
+    fresh, db = recorded(store), store._db  # noqa: SLF001
+    by_server = {row[:2]: row[2:4] for row in fresh[1]}
+    assert by_server[(f"{first}/mcp", "read_doc")] == ("[]", 1)
+    assert by_server[(f"{second}/mcp", "read_doc")] == ('["extra"]', 1)
+    low, high = (store._receive_time(then + timedelta(minutes=minutes)) for minutes in (0, 10))  # noqa: SLF001
+    for table in ("tool_schemas", "data_action_calls"):
+        db.execute(f"UPDATE OR REPLACE {table} SET endpoint = 'localhost/mcp', first_seen = ?, last_seen = ?",
+                   (low, high))
+    db.execute("DELETE FROM settings WHERE key = 'mcp_endpoint_ports_v1'")
+    db.commit()
+    store.close()
+    for _ in range(2):  # a second open changes nothing
+        store = Store(tmp_path / "relisted.db")
+        assert recorded(store) == fresh
+        # The newest list is still the one later calls are read against.
+        assert "page_id" in store._endpoint_schema(f"{first}/mcp", "read_doc")["properties"]  # noqa: SLF001
+        store.close()
