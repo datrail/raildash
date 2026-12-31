@@ -36,6 +36,7 @@ Each PR adds its line under `## Unreleased`.
 - A raw `#` in a captured request line no longer hides the URL parameters after it: some servers read them, so a second account there is a row, and a credential there that the API spec declares is redacted. A call that a capture plan covers is still read up to the `#`, as the plan's contract says (DR-329).
 - A tool name or argument an agent writes with half a surrogate pair (`\ud800`) no longer keeps the proposal from being shown or adopted: captured JSON is read with it spelled out (DR-322).
 - Every form of `SET` that changes a server setting reads as a write: `SET @@global.x = 1`, `SET PERSIST_ONLY x = 1` and `SET SESSION a = 1, GLOBAL b = 2` read as harmless before (DR-322).
+- **Add data actions** with an edited rule, and **Narrow uploads** with more than about a hundred hosts, no longer fail with 413: both requests were held to 4 KB (DR-137).
 
 ## [v0.2.0-rc.25] - 2026-12-10
 

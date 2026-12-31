@@ -904,7 +904,7 @@ paths:
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: "No such agent"}
         '409': {description: "No guardrail is active, or the version already has the rule"}
-        '413': {description: "Body larger than the guardrail body limit"}
+        '413': {description: "Body larger than 4,096 bytes"}
         '415': {description: "Not a JSON content type"}
         '422': {description: "The body is not an object"}
 
@@ -1774,7 +1774,7 @@ components:
           required: [read, write]
           properties:
             read: {type: integer, description: Times a tool call asked to read it.}
-            write: {type: integer, description: Times a tool call asked to create, change or move it.}
+            write: {type: integer, description: "Times a tool call asked to create, change or move it."}
       description: count is read + write.
 
     ObservedProfile:

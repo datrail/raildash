@@ -832,9 +832,9 @@ def api_asp_drift(
 # evidence values that the summary routes above deliberately redact.
 
 
-async def _control_object(request: Request) -> dict[str, Any]:
+async def _control_object(request: Request, max_bytes: int = MAX_CONTROL_BODY_BYTES) -> dict[str, Any]:
     """A lock/switch/accept/retention control body: one small JSON object."""
-    body = await _json_body(request, max_bytes=MAX_CONTROL_BODY_BYTES)
+    body = await _json_body(request, max_bytes=max_bytes)
     if not isinstance(body, dict):
         raise HTTPException(422, "expected an object")
     return body
@@ -1397,7 +1397,7 @@ async def api_add_data_actions(agent_ref: str, request: Request) -> dict[str, An
     """**Add data actions** (DR-205): a new version with the active v1
     version's rules plus the `data_actions` rule. Body `{}` accepts the
     offer's proposal; `{"rule": {...}}` adds the rule as edited."""
-    body = await _control_object(request)
+    body = await _control_object(request, MAX_GUARDRAIL_BODY_BYTES)
     rule = body.get("rule")
     if rule is not None and not isinstance(rule, dict):
         raise HTTPException(422, "rule must be an object")
@@ -1416,7 +1416,8 @@ async def api_dismiss_data_actions(agent_ref: str, request: Request) -> dict[str
 
 
 async def _narrow_hosts(request: Request) -> list[str]:
-    hosts = (await _control_object(request)).get("hosts")
+    # An offer can hold 1,000 hosts, which the control body's 4 KB can't.
+    hosts = (await _control_object(request, MAX_GUARDRAIL_BODY_BYTES)).get("hosts")
     if (not isinstance(hosts, list) or not hosts or len(hosts) > 1000
             or not all(isinstance(h, str) for h in hosts) or len(set(hosts)) != len(hosts)):
         raise HTTPException(422, "hosts must be a non-empty list of distinct hosts")
