@@ -41,6 +41,8 @@ Nothing is locked or checked until then.
 | `POST /api/guardrails/{agent_ref}/narrow-uploads/dismiss` `{"hosts": [...]}` | Dismiss the *Narrow uploads* offer for those upload hosts; they aren't offered again |
 | `POST /api/guardrails/{agent_ref}/statement-checks` `{"fields": [...], "arguments": [...]}` | Add SQL checks: a new version that also flags SQL that changes data at the offered places (the detail's `statement_checks_offer`); 409 for one not in the offer now |
 | `POST /api/guardrails/{agent_ref}/statement-checks/dismiss` `{"fields": [...], "arguments": [...]}` | Dismiss those places of the *Add SQL checks* offer; they aren't offered again |
+| `POST /api/guardrails/{agent_ref}/session-checks` `{"hosts": [...]}` | Add account checks: a new version with the offered `account_parameters` entries of those hosts (the detail's `session_checks_offer`), and a calls-a-minute cap if no version had one; 409 for a host not in the offer now |
+| `POST /api/guardrails/{agent_ref}/session-checks/dismiss` `{"hosts": [...]}` | Dismiss the *Add account checks* offer for those hosts; they aren't offered again |
 | `GET /api/api-specs` | The imported API specs, one per host: title, version, operations, and how many take files or content |
 | `POST /api/api-specs?host=...` (the spec file) | Import an API spec: an OpenAPI 3.x file (JSON or YAML) for one host, replacing any it had; 422 says what was wrong with a bad host or a file that isn't a spec |
 | `DELETE /api/api-specs/{host}` | Remove a host's spec; 404 when it has none |
@@ -294,6 +296,15 @@ follow:
   "GET /v1/profiles/{ref} was called without header X-Session, which its
   spec requires". **Allow this** lists the operation in
   `out_of_spec_calls.credential_optional`.
+
+The proposal has the first two only for hosts the agent called before the
+lock and whose spec was imported by then. A baseline locked earlier has no
+account check there, so once the agent calls such a host the panel offers
+**Add account checks**: the entries the proposal would list now, for each
+host no version has any for, and the calls-a-minute cap if none had one.
+Adding them saves a new version, which judges the calls made from then on.
+**Dismiss** stops offering the hosts shown. As with the SQL checks, nothing
+is offered when the last 24 hours hold 5,000 captured requests or more.
 
 A version with one of the three members is contract v7; each is written
 only when used, and a guardrail adopted earlier checks only the third. A

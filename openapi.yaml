@@ -408,6 +408,12 @@ paths:
         requests answered 403 that wait for OpenShell's denial of them before
         they are judged (at most 5 minutes; one OpenShell denied isn't judged,
         DR-261), or null.
+        `session_checks_offer` (DR-396) is what **Add account checks** would
+        add, or null: `hosts`, each `{host, account_parameters}` with the
+        entries the proposal would list now for a host no version has any
+        for; `session_calls_per_minute`, the cap added with them, null when a
+        version already had one; the `version` it was computed against and
+        the `window` (`start`, `end`) of captures it read.
       parameters:
         - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
         - {$ref: '#/components/parameters/RailDashToken'}
@@ -782,6 +788,74 @@ paths:
         '404': {description: No such id}
         '409': {description: Not a current declared offer}
         '422': {description: The version this would create breaks the guardrail contract (e.g. an over-long host or path)}
+
+  /api/guardrails/{agent_ref}/session-checks:
+    post:
+      operationId: addSessionChecks
+      summary: Add account checks - a new version that checks which account a session reads on the offered hosts
+      description: >-
+        Token-gated (DR-396). Adds the offer's `account_parameters` entries for
+        the listed hosts, read from the captures again, and its
+        calls-a-minute cap when no version had one. All or nothing - a host
+        not in the offer now gives 409 and no version is created.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hosts]
+              properties:
+                hosts:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  uniqueItems: true
+                  description: Hosts of the detail's `session_checks_offer`
+                  items: {type: string}
+      responses:
+        '201': {description: "The new version, now active"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: No such agent}
+        '409': {description: "A host isn't in the offer now, or no guardrail is active"}
+        '413': {description: Body larger than the guardrail body limit}
+        '422': {description: "hosts missing, empty, repeated or not a list of strings"}
+
+  /api/guardrails/{agent_ref}/session-checks/dismiss:
+    post:
+      operationId: dismissSessionChecks
+      summary: Dismiss the account checks offer for these hosts
+      description: >-
+        Token-gated (DR-396). The hosts aren't offered again for this agent.
+        The guardrail doesn't change.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hosts]
+              properties:
+                hosts:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  uniqueItems: true
+                  description: Hosts of the detail's `session_checks_offer`
+                  items: {type: string}
+      responses:
+        '201': {description: "`{agent_ref, dismissed}`, the hosts dismissed"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: No such agent}
+        '409': {description: "A host isn't in the offer now, or no guardrail is active"}
+        '413': {description: Body larger than the guardrail body limit}
+        '422': {description: "hosts missing, empty, repeated or not a list of strings"}
 
   /api/settings/asp-retention:
     get:

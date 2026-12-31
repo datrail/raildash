@@ -1644,3 +1644,64 @@ def test_a_tool_call_that_writes_reads_in_words_and_allow_this_clears_it(tmp_pat
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_a_guardrail_locked_before_the_first_call_is_offered_the_account_checks(tmp_path):
+    """DR-396: the panel lists the entries, Add account checks puts them in
+    the policy, and the offer goes."""
+    from datetime import datetime
+
+    from test_session_binding import OWN, SPEC_RAW, SUPPORT
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    asp_id = store.load_asp(json.dumps(asp(listeners=[DEMO_LISTENER])).encode())["asp_id"]
+    alignment = store.make_baseline(asp_id, "v1.0")["alignment_version"]
+    store.import_api_spec(SUPPORT, SPEC_RAW)
+    store.adopt_guardrail(alignment["alignment_version_id"])
+    store.close()
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        _wait_until_ready(url, process)
+        token = (tmp_path / "raildash.db.token").read_text().strip()
+        _heartbeat(url, token)
+        item = copy.deepcopy(capture()[0])
+        item["timestamp"], item["interaction_id"] = _now(), "first-call"
+        item["timestamp_ns"] = int(datetime.fromisoformat(item["timestamp"].replace("Z", "+00:00")).timestamp() * 1e9)
+        item["request"] = {"method": "GET", "path": f"/v1/profiles/{OWN}", "body": None,
+                           "headers": {"host": SUPPORT, "X-Session": "s-alice"}}
+        _post(url, "/webhook/http-interactions", token,
+              json.dumps({"session_id": "browser", "interactions": [item]}).encode())
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(url)
+            card = page.locator("#guardrail-body .guardrail-card")
+            offer = card.locator(".guardrail-session-checks-offer")
+            entries = [f"{SUPPORT} GET /v1/orders profile", f"{SUPPORT} GET /v1/profiles/{{ref}} ref",
+                       f"{SUPPORT} PATCH /v1/profiles/{{ref}} ref"]
+            expect(offer.locator("li")).to_have_text(entries, timeout=TIMEOUT)
+            expect(offer).to_contain_text("more than 30 calls in 60 seconds")
+            if os.environ.get("RAILDASH_SHOT_DIR"):
+                offer.screenshot(path=os.path.join(os.environ["RAILDASH_SHOT_DIR"], "account-checks-offer.png"))
+            offer.get_by_role("button", name="Add account checks").click()
+            expect(offer).to_have_count(0, timeout=TIMEOUT)
+            card.locator(".guardrail-active-policy > summary").click()
+            expect(card.locator(".guardrail-active-policy")).to_contain_text(entries[1])
+            assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
