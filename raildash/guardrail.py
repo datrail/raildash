@@ -3734,6 +3734,59 @@ def with_statement_checks(rules: Mapping[str, Any], checks: Mapping[str, Sequenc
     return updated
 
 
+def _entry_hosts(entries: Iterable[str]) -> set[str]:
+    return {str(entry).split(" ", 1)[0] for entry in entries}
+
+
+def unchecked_session_hosts(
+    earlier: Iterable[Mapping[str, Any]], dismissed: Iterable[str], specs: Mapping[str, Mapping[str, Any]] | None,
+) -> list[str]:
+    """The hosts with a spec sessions can be read from that none of the
+    `earlier` rule sets has an `account_parameters` entry for and that
+    weren't dismissed (DR-396): what the *account checks* offer looks at."""
+    from . import api_specs
+
+    known = set(dismissed)
+    for rules in earlier:
+        known |= _entry_hosts(rules["out_of_spec_calls"].get(ACCOUNT_MEMBER, ()))
+    return sorted(host for host, spec in (specs or {}).items() if host not in known and api_specs.sessions_readable(spec))
+
+
+def new_session_checks(
+    rules: Mapping[str, Any], earlier: Sequence[Mapping[str, Any]], dismissed: Iterable[str],
+    requests: Sequence[Mapping[str, Any]], specs: Mapping[str, Mapping[str, Any]] | None, plan: Any = None,
+) -> dict[str, Any]:
+    """What the *account checks* offer would add to `rules` (DR-396):
+    `hosts`, each with the `account_parameters` entries the proposal would
+    seed from `requests`, and `session_calls_per_minute` when no version has
+    had one, else None. A guardrail lacks them when it was locked before the
+    agent's first call to the host, or before the host's spec was imported.
+    A host whose entries wouldn't all fit the contract is left out."""
+    earlier = [rules, *earlier]
+    hosts = unchecked_session_hosts(earlier, dismissed, specs)
+    seeded = _seeded_session_binding(requests, {host: (specs or {})[host] for host in hosts}, plan) if hosts else {}
+    room = _V7_OUT_OF_SPEC[ACCOUNT_MEMBER]["maxItems"] - len(rules["out_of_spec_calls"].get(ACCOUNT_MEMBER, ()))
+    offered = []
+    for host in hosts:
+        entries = [entry for entry in seeded.get(ACCOUNT_MEMBER, ()) if entry.split(" ", 1)[0] == host]
+        if entries and len(entries) <= room:
+            room -= len(entries)
+            offered.append({"host": host, ACCOUNT_MEMBER: entries})
+    had_rate = any(SESSION_RATE_MEMBER in each["out_of_spec_calls"] for each in earlier)
+    return {"hosts": offered, SESSION_RATE_MEMBER: seeded[SESSION_RATE_MEMBER] if offered and not had_rate else None}
+
+
+def with_session_checks(rules: Mapping[str, Any], checks: Mapping[str, Any]) -> dict[str, Any]:
+    """`rules` with the entries of `checks` (`new_session_checks`) added."""
+    updated = json.loads(json.dumps(rules))
+    rule = updated["out_of_spec_calls"]
+    rule[ACCOUNT_MEMBER] = sorted({*rule.get(ACCOUNT_MEMBER, ()),
+                                   *(entry for host in checks["hosts"] for entry in host[ACCOUNT_MEMBER])})
+    if checks[SESSION_RATE_MEMBER] is not None:
+        rule[SESSION_RATE_MEMBER] = checks[SESSION_RATE_MEMBER]
+    return updated
+
+
 def _seeded_destinations(
     requests: Sequence[Mapping[str, Any]], uploading: Sequence[bool],
     specs: Mapping[str, Mapping[str, Any]] | None,

@@ -129,6 +129,9 @@ NARROW_OFFER_MAX_AGE = 600
 # DR-322: how long a computed *SQL checks* offer is kept: it reads a day of
 # captures again, and nothing waits on it.
 STATEMENT_OFFER_MAX_AGE = 600
+# DR-396: an empty *account checks* answer is kept a minute only: the call
+# it waits for is often the agent's first after the lock.
+SESSION_OFFER_EMPTY_AGE = 60
 MAX_GUARDRAIL_EVENTS_SHOWN = 100
 # DR-249: Blocked by OpenShell shows a day of denials (design §4.3), and
 # keeps a week, for an agent whose page isn't open every day.
@@ -2017,6 +2020,111 @@ class GuardrailCustody:
             self._event(kind, value, "dismiss_statement_checks", active["guardrail_version_id"], wanted)
             return {"agent_ref": ref, "dismissed": wanted}
 
+    # ---------------------------------------- account checks (DR-396)
+
+    def _session_checks_key(self, kind: str, value: str) -> str:
+        return f"session_checks_dismissed:{kind}:{value}"
+
+    def _dismissed_session_hosts_locked(self, kind: str, value: str) -> list[str]:
+        found = self._db.execute(
+            "SELECT value FROM settings WHERE key = ?", (self._session_checks_key(kind, value),)
+        ).fetchone()
+        try:
+            stored = json.loads(found[0]) if found is not None else []
+        except ValueError:
+            stored = []
+        return [host for host in stored if isinstance(host, str)] if isinstance(stored, list) else []
+
+    def _session_offer_locked(self, kind: str, value: str, *, cached: bool = True) -> dict[str, Any] | None:
+        """The *account checks* offer: the `account_parameters` entries the
+        proposal would seed now, from the agent's requests of the last 24
+        hours, for the hosts no version has any for
+        (`guardrail.new_session_checks`). None when there is nothing to offer
+        or the window holds more requests than are read. Kept as the *SQL
+        checks* offer is; nothing is read while every host with a spec has
+        its entries."""
+        active = self._active_guardrail_row(kind, value)
+        if active is None:
+            return None
+        dismissed = self._dismissed_session_hosts_locked(kind, value)
+        specs = self._api_specs_locked()
+        plan = self._capture_plan_locked()
+        end = datetime.now(timezone.utc)
+        key = (active["guardrail_version_id"], json.dumps(dismissed), self._api_specs_stamp(), id(plan))
+        cache = self.__dict__.setdefault("_session_offer_cache", {})
+        kept = cache.get((kind, value))
+        if cached and kept is not None and kept["key"] == key:
+            most = STATEMENT_OFFER_MAX_AGE if kept["offer"] is not None or kept["settled"] else SESSION_OFFER_EMPTY_AGE
+            if 0 <= end.timestamp() - kept["at"] < most:
+                return kept["offer"]
+        offer, settled = None, True
+        try:
+            contract = json.loads(active["contract_json"])
+            earlier = [json.loads(row[0])["rules"] for row in self._db.execute(
+                "SELECT contract_json FROM guardrail_versions WHERE identity_kind = ? AND identity_value = ?",
+                (kind, value),
+            )]
+            settled = not g.unchecked_session_hosts(earlier, dismissed, specs)
+            start = end - g.PROPOSAL_LOOKBACK
+            if not settled and self._db.execute(
+                "SELECT count(*) FROM interactions WHERE authenticated = 1 AND timestamp_ns BETWEEN ? AND ?",
+                (int(start.timestamp() * 1e9), int(end.timestamp() * 1e9)),
+            ).fetchone()[0] < PROPOSAL_MAX_REQUESTS:
+                checks = g.new_session_checks(
+                    contract["rules"], earlier, dismissed, self._owned_requests_locked(kind, value, start, end),
+                    specs, plan)
+                if checks["hosts"]:
+                    offer = {**checks, "version": contract["version"],
+                             "window": {"start": self._receive_time(start), "end": self._receive_time(end)}}
+        except Exception as exc:  # noqa: BLE001 -- the panel must still show the state
+            print(f"raildash: the account checks offer failed: {exc!r}", file=sys.stderr)
+        cache[(kind, value)] = {"key": key, "at": end.timestamp(), "offer": offer, "settled": settled}
+        return offer
+
+    def _offered_session_hosts_locked(self, kind: str, value: str, hosts: Any, *, cached: bool) -> dict[str, Any]:
+        """The offer cut to `hosts`, every one of which is in it."""
+        hosts = self._narrow_hosts_arg(hosts)
+        offer = self._session_offer_locked(kind, value, cached=cached) or {"hosts": [], g.SESSION_RATE_MEMBER: None}
+        if set(hosts) - {entry["host"] for entry in offer["hosts"]}:
+            raise ValueError("not in the account checks offer now; reload to see the current one")
+        return {"hosts": [entry for entry in offer["hosts"] if entry["host"] in hosts],
+                g.SESSION_RATE_MEMBER: offer[g.SESSION_RATE_MEMBER]}
+
+    def add_session_checks(self, ref: str, hosts: Any) -> dict[str, Any]:
+        """**Add account checks**: a new version that also lists the offer's
+        entries for `hosts`, read from the captures now."""
+        with self._write_transaction():
+            kind, value = self._resolve_agent_ref(ref)
+            active = self._active_guardrail_row(kind, value)
+            if active is None:
+                raise ValueError("this agent has no active guardrail")
+            wanted = self._offered_session_hosts_locked(kind, value, hosts, cached=False)
+            contract = json.loads(active["contract_json"])
+            created = self._create_version_locked(
+                kind, value, g.with_session_checks(contract["rules"], wanted),
+                derived_from=contract["derived_from"]["alignment_version_id"],
+                created_by="add_session_checks", detail=wanted,
+            )
+            return self._version_view(created, active=True)
+
+    def dismiss_session_checks(self, ref: str, hosts: Any) -> dict[str, Any]:
+        """**Dismiss** the *account checks* offer for `hosts`: not offered
+        again for this agent."""
+        with self._write_transaction():
+            kind, value = self._resolve_agent_ref(ref)
+            active = self._active_guardrail_row(kind, value)
+            if active is None:
+                raise ValueError("this agent has no active guardrail")
+            wanted = [entry["host"] for entry in
+                      self._offered_session_hosts_locked(kind, value, hosts, cached=True)["hosts"]]
+            dismissed = sorted({*self._dismissed_session_hosts_locked(kind, value), *wanted})
+            self._db.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (self._session_checks_key(kind, value), json.dumps(dismissed)),
+            )
+            self._event(kind, value, "dismiss_session_checks", active["guardrail_version_id"], {"hosts": wanted})
+            return {"agent_ref": ref, "dismissed": wanted}
+
     def _egress_locked(self, kind: str, value: str) -> dict[str, Any] | None:
         """The newest ASP's egress containment and declared proxy, as the
         panel's Egress line shows them (DR-207 §4.4), or None with no ASP.
@@ -3038,6 +3146,7 @@ class GuardrailCustody:
                 "data_actions_offer_available": self._data_actions_offer_available_locked(kind, value),
                 "narrow_uploads_offer": self._narrow_offer_locked(kind, value) if active is not None else None,
                 "statement_checks_offer": self._statement_offer_locked(kind, value) if active is not None else None,
+                "session_checks_offer": self._session_offer_locked(kind, value) if active is not None else None,
                 "egress": self._egress_locked(kind, value),
                 "openshell_policy": self._openshell_policy_view_locked(kind, value, allowed_hosts),
                 "openshell_denials": self._openshell_denials_locked(kind, value, allowed_hosts),
