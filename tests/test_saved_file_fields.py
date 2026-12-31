@@ -175,7 +175,7 @@ def test_a_file_that_held_served_fields_and_was_not_read_is_unverified(store):
     result = judge(store, v9(fields=()), written(NOTE, [], "served_truncated"))
     assert (result["state"], result["reason"]) == ("unverified", g.CONTENT_UNREAD)
     # A text-named file padded past 1 MiB, or with binary, hides what it
-    # holds, so it is never held either (Kyle, raildash#154).
+    # holds, so it is never held either (raildash#154).
     for read in ("too_large", "not_text"):
         result = judge(store, v9(fields=()), written(NOTE, [], read))
         assert (result["state"], result["reason"]) == ("unverified", g.CONTENT_UNREAD), read

@@ -1088,7 +1088,7 @@ def test_a_real_agents_fresh_sqlite_and_mkdtemp_names_are_not_newly_written():
 
 
 def test_openshells_supervisor_files_in_a_new_mktemp_folder_are_not_newly_written():
-    """DR-340 (Kyle, raildash#148): after a sandbox restart OpenShell's
+    """DR-340 (raildash#148): after a sandbox restart OpenShell's
     supervisor writes its cert.pem and key.pem in a new `mktemp -d` folder,
     `tmp.` and 10 random letters and digits."""
     baseline = _windowed_v2([], [_file("/tmp/tmp.Ab3dE9xQ1z/cert.pem", write=True),
