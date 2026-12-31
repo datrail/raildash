@@ -30,6 +30,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Fixed
 
+- **Narrow uploads** and its Dismiss no longer fail with 413 when the offer holds more than about a hundred hosts: the request was held to 4 KB (DR-396).
 - A field or tool argument gets its SQL check when the agent also ran upkeep or cursor statements there while it was learned (`ANALYZE orders`, `FETCH 10 FROM c`, `CLOSE c`, `CHECKPOINT`). One of them used to leave the place off the list, so a later `DROP TABLE` raised nothing (DR-322).
 - **Import API spec** and **Import OpenShell policy**: a YAML file with an impossible date (`version: 2026-02-30`) is read; a file with a value that can't be read or stored is refused with why (422). Both answered 500. A YAML file made to be slow or large to read is refused: 575 KB of colliding number keys took 6 s, and 257 KB of long tags 2.7 GB of memory (DR-326).
 - **Import API spec**: a small spec whose operations or paths share something large (a schema, a body, servers, a security list) no longer holds the import. A shared schema is read once, and a spec that takes over 5 s of CPU to index, or whose operations would take over 8 MiB to keep, is refused with why (422). A 60 KB file took 22 s and left a 96 MB index (DR-326).

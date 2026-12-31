@@ -187,3 +187,13 @@ def test_the_routes_take_the_token_and_the_offered_hosts(client):  # noqa: F811
     assert http.post(url, json={"hosts": ["x.example"]}, headers=token).status_code == 409
     assert http.post(url, json={"hosts": [SUPPORT]}, headers=token).status_code == 201
     assert http.post(f"{url}/dismiss", json={"hosts": [SUPPORT]}, headers=token).status_code == 409
+
+
+@pytest.mark.parametrize("path", ["session-checks", "session-checks/dismiss", "narrow-uploads", "narrow-uploads/dismiss"])
+def test_an_offer_of_a_thousand_hosts_can_be_sent(client, path):  # noqa: F811
+    from raildash import app as app_module
+    http, _ = client
+    hosts = [".".join([f"{n:04d}", *(letter * 60 for letter in "abcd")]) for n in range(1000)]
+    res = http.post(f"/api/guardrails/agt-{'0' * 24}/{path}", json={"hosts": hosts},
+                    headers={"X-RailDash-Token": app_module.LOCAL_TOKEN})
+    assert res.status_code == 404, res.text  # no such agent: the body was read
