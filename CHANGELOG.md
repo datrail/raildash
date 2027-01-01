@@ -15,6 +15,7 @@ Each PR adds its line under `## Unreleased`.
 ### Fixed
 
 - **Narrow uploads** and its Dismiss no longer fail with 413 when the offer holds more than about a hundred hosts: the request was held to 4 KB (DR-396).
+- **Add data actions** with an edited rule no longer fails with 413 when the request is over 4 KB (DR-137).
 
 ## [v0.2.0-rc.26] - 2026-12-30
 

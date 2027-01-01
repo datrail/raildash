@@ -1397,7 +1397,7 @@ async def api_add_data_actions(agent_ref: str, request: Request) -> dict[str, An
     """**Add data actions** (DR-205): a new version with the active v1
     version's rules plus the `data_actions` rule. Body `{}` accepts the
     offer's proposal; `{"rule": {...}}` adds the rule as edited."""
-    body = await _control_object(request)
+    body = await _control_object(request, MAX_GUARDRAIL_BODY_BYTES)
     rule = body.get("rule")
     if rule is not None and not isinstance(rule, dict):
         raise HTTPException(422, "rule must be an object")

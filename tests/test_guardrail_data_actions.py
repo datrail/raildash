@@ -399,6 +399,9 @@ def test_the_routes_need_the_token_and_answer_as_the_store_does(tmp_path, monkey
     assert client.post(f"{path}/data-actions", json={"rule": {"allowed": [{"tool": "x", "actions": ["steal"]}],
                                                               "overrides": {}, "unclassified": "flag"}},
                        headers=auth).status_code == 422
+    many = {"allowed": [{"tool": f"tool_{n}", "actions": ["read"]} for n in range(500)], "overrides": {},
+            "unclassified": "steal"}
+    assert client.post(f"{path}/data-actions", json={"rule": many}, headers=auth).status_code == 422  # read, not 413
     assert client.post(f"{path}/data-actions", json={}, headers=auth).status_code == 201
     assert client.post(f"{path}/data-actions", json={}, headers=auth).status_code == 409
     assert client.post(f"{path}/data-actions/dismiss", json={}, headers=auth).status_code == 409

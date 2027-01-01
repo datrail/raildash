@@ -231,6 +231,15 @@ def test_routes_refuse_a_malformed_host_list(client, body):
         assert res.status_code == 422, res.text
 
 
+def test_routes_take_a_thousand_hosts(client):
+    http, _ = client
+    hosts = [".".join([f"{n:04d}", *(letter * 60 for letter in "abcd")]) for n in range(1000)]
+    for path in ("narrow-uploads", "narrow-uploads/dismiss"):
+        res = http.post(f"/api/guardrails/agt-{'0' * 24}/{path}", json={"hosts": hosts},
+                        headers={"X-RailDash-Token": app_module.LOCAL_TOKEN})
+        assert res.status_code == 404, res.text  # no such agent: the body was read
+
+
 def test_routes_need_the_local_token_and_narrow_through_http(client):
     http, db = client
     ref, _ = _agent(db, SEARCH)

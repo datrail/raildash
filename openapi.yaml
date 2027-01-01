@@ -245,7 +245,7 @@ paths:
         '201': {description: The new alignment version}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such ASP}
-        '409': {description: That version already exists for this agent identity, or this ASP is already locked}
+        '409': {description: "That version already exists for this agent identity, or this ASP is already locked"}
 
   /api/asps/{asp_id}/baseline:
     post:
@@ -279,7 +279,7 @@ paths:
               schema: {$ref: '#/components/schemas/BaselineResult'}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such ASP}
-        '409': {description: A version label is needed, or that label already exists for this agent identity}
+        '409': {description: "A version label is needed, or that label already exists for this agent identity"}
 
   /api/alignments/{alignment_version_id}/switch:
     post:
@@ -328,7 +328,7 @@ paths:
               schema: {$ref: '#/components/schemas/BaselineResult'}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such ASP}
-        '409': {description: A version label is needed, or that label already exists for this agent identity}
+        '409': {description: "A version label is needed, or that label already exists for this agent identity"}
 
   /api/guardrails:
     get:
@@ -345,7 +345,7 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/RailDashToken'}
       responses:
-        '200': {description: One entry per agent, with its opaque `agent_ref`}
+        '200': {description: "One entry per agent, with its opaque `agent_ref`"}
         '403': {description: Missing or invalid X-RailDash-Token}
 
   /api/guardrails/{agent_ref}:
@@ -439,7 +439,7 @@ paths:
               properties:
                 rules: {type: object, description: "A whole version's `rules` (raildash/schemas/guardrail-version-v1.schema.json)"}
       responses:
-        '201': {description: The first version, now active}
+        '201': {description: "The first version, now active"}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such id}
         '409': {description: The agent's current state refuses this action}
@@ -469,7 +469,7 @@ paths:
       responses:
         '200': {description: The review screen}
         '403': {description: Missing or invalid X-RailDash-Token}
-        '404': {description: No such agent, or it isn't learning}
+        '404': {description: "No such agent, or it isn't learning"}
 
   /api/agents/{agent_ref}/learning/adopt:
     post:
@@ -500,9 +500,9 @@ paths:
       responses:
         '201': {description: "`baseline` (as POST /api/asps/{asp_id}/baseline answers) and `guardrail`, the active version or null for a multi-agent baseline"}
         '403': {description: Missing or invalid X-RailDash-Token}
-        '404': {description: No such agent or ASP of it, or the agent isn't learning}
+        '404': {description: "No such agent or ASP of it, or the agent isn't learning"}
         '409': {description: "The screen changed since it was shown, an id isn't on it or can't be allowed, a version label is missing or taken, or a guardrail is already active. Nothing was stored"}
-        '422': {description: A malformed body, or the version this would create breaks the guardrail contract}
+        '422': {description: "A malformed body, or the version this would create breaks the guardrail contract"}
 
   /api/guardrail-versions/{guardrail_version_id}/edit:
     post:
@@ -522,7 +522,7 @@ paths:
               properties:
                 rules: {type: object, description: "A whole version's `rules` (raildash/schemas/guardrail-version-v1.schema.json)"}
       responses:
-        '201': {description: The new version, now active}
+        '201': {description: "The new version, now active"}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such id}
         '409': {description: The agent's current state refuses this action}
@@ -567,10 +567,10 @@ paths:
         - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
         - {$ref: '#/components/parameters/RailDashToken'}
       responses:
-        '201': {description: The new version, now active, with starts_violated}
+        '201': {description: "The new version, now active, with starts_violated"}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such id}
-        '409': {description: No guardrail is active, or it already requires this}
+        '409': {description: "No guardrail is active, or it already requires this"}
         '422': {description: require is not contained or allow_list_enforced}
 
   /v1/openshell/sandboxes/{sandbox}/policy:
@@ -593,7 +593,7 @@ paths:
         '201': {description: '{sandbox, received_at, revision, digest, endpoints}'}
         '403': {description: Missing or invalid X-RailDash-Token}
         '413': {description: Body over 256 KiB}
-        '422': {description: Not a sandbox name, or not a readable policy}
+        '422': {description: "Not a sandbox name, or not a readable policy"}
 
   /v1/openshell/sandboxes/{sandbox}/denials:
     post:
@@ -618,7 +618,7 @@ paths:
         '403': {description: Missing or invalid X-RailDash-Token}
         '413': {description: Body over 2 MiB}
         '415': {description: Not application/json}
-        '422': {description: Not a sandbox name, or a body that isn't a denials post}
+        '422': {description: "Not a sandbox name, or a body that isn't a denials post"}
 
   /api/guardrails/{agent_ref}/openshell-policy:
     post:
@@ -647,7 +647,7 @@ paths:
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such agent}
         '413': {description: Body over 256 KiB}
-        '422': {description: Empty, or not a readable OpenShell policy; detail says what was wrong}
+        '422': {description: "Empty, or not a readable OpenShell policy; detail says what was wrong"}
 
   /api/guardrails/{agent_ref}/openshell-policy/export:
     get:
@@ -698,11 +698,11 @@ paths:
         - {name: row_id, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 9223372036854775807}}
         - {$ref: '#/components/parameters/RailDashToken'}
       responses:
-        '201': {description: The new version, now active}
+        '201': {description: "The new version, now active"}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such id}
-        '409': {description: The row can't be allowed with one click (overflow, unknown or wildcard host, over a size cap) or no guardrail is active}
-        '422': {description: row_id outside 1..2^63-1, or the version this would create breaks the guardrail contract (e.g. an over-long host or path)}
+        '409': {description: "The row can't be allowed with one click (overflow, unknown or wildcard host, over a size cap) or no guardrail is active"}
+        '422': {description: "row_id outside 1..2^63-1, or the version this would create breaks the guardrail contract (e.g. an over-long host or path)"}
 
   /api/guardrails/{agent_ref}/allow-rows:
     post:
@@ -732,12 +732,12 @@ paths:
                   description: Distinct row ids; a repeated id is refused with 409
                   items: {type: integer, minimum: 1, maximum: 9223372036854775807}
       responses:
-        '201': {description: The new version, now active}
+        '201': {description: "The new version, now active"}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such agent}
         '409': {description: "A row isn't this agent's, doesn't count, is of another rule, is listed twice or can't be allowed with one click; or no guardrail is active. Nothing was created"}
         '413': {description: Body larger than the guardrail body limit}
-        '422': {description: row_ids missing, empty or not row ids, or the version this would create breaks the guardrail contract}
+        '422': {description: "row_ids missing, empty or not row ids, or the version this would create breaks the guardrail contract"}
 
   /api/guardrails/{agent_ref}/offers/allow:
     post:
@@ -758,7 +758,7 @@ paths:
                 kind: {type: string, enum: [host, mcp_server]}
                 value: {type: string}
       responses:
-        '201': {description: The new version, now active}
+        '201': {description: "The new version, now active"}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such id}
         '409': {description: Not a current declared offer}
@@ -783,7 +783,7 @@ paths:
                 kind: {type: string, enum: [host, mcp_server]}
                 value: {type: string}
       responses:
-        '201': {description: The new version, now active}
+        '201': {description: "The new version, now active"}
         '403': {description: Missing or invalid X-RailDash-Token}
         '404': {description: No such id}
         '409': {description: Not a current declared offer}
@@ -914,6 +914,287 @@ paths:
       responses:
         '200': {description: Count of pruned ASPs}
         '403': {description: Missing or invalid X-RailDash-Token}
+
+  /api/guardrails/{agent_ref}/data-actions-offer:
+    get:
+      operationId: getDataActionsOffer
+      summary: The Add data actions proposal for a version without that rule
+      description: >-
+        Token-gated (DR-205). `{"offer": {"rule", "blocked_until_allowed"}}`, or
+        `{"offer": null}` when the version has the rule, the offer was
+        dismissed or no guardrail is active.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      responses:
+        '200': {description: "The offer, or null"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: "No such agent"}
+
+  /api/guardrails/{agent_ref}/data-actions:
+    post:
+      operationId: addDataActions
+      summary: Add data actions - a new version with the data_actions rule
+      description: >-
+        Token-gated (DR-205). `{}` takes the offer's proposal; `{"rule": {...}}`
+        adds the rule as edited.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rule: {type: object, description: "A `data_actions` rule; the offer's when left out"}
+      responses:
+        '201': {description: "The new version, now active"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: "No such agent"}
+        '409': {description: "No guardrail is active, the version already has the rule, or there is no offer to accept"}
+        '413': {description: "Body larger than the guardrail body limit"}
+        '415': {description: "Not a JSON content type"}
+        '422': {description: "rule is not an object, or it breaks the guardrail contract"}
+
+  /api/guardrails/{agent_ref}/data-actions/dismiss:
+    post:
+      operationId: dismissDataActions
+      summary: Dismiss the Add data actions offer; it isn't offered again
+      description: >-
+        Token-gated (DR-205). The body is `{}`.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201': {description: "`agent_ref`, and `dismissed` true"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: "No such agent"}
+        '409': {description: "No guardrail is active, or the version already has the rule"}
+        '413': {description: "Body larger than 4,096 bytes"}
+        '415': {description: "Not a JSON content type"}
+        '422': {description: "The body is not an object"}
+
+  /api/guardrails/{agent_ref}/narrow-uploads:
+    post:
+      operationId: narrowUploads
+      summary: Narrow uploads - a new version that lets these hosts take parameters only
+      description: >-
+        Token-gated. Moves the listed hosts from `uploads.allowed_hosts` to
+        `uploads.parameters_only_hosts`. The offer is computed again first; a host
+        not in it now gives 409 and no version is created.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hosts]
+              properties:
+                hosts:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  uniqueItems: true
+                  description: Hosts of the detail's `narrow_uploads_offer`
+                  items: {type: string}
+      responses:
+        '201': {description: "The new version, now active"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: "No such agent"}
+        '409': {description: "A host isn't in the offer now, or no guardrail is active"}
+        '413': {description: "Body larger than the guardrail body limit"}
+        '415': {description: "Not a JSON content type"}
+        '422': {description: "hosts missing, empty, repeated or not a list of strings"}
+
+  /api/guardrails/{agent_ref}/narrow-uploads/dismiss:
+    post:
+      operationId: dismissNarrowUploads
+      summary: Dismiss the narrow uploads offer for these hosts
+      description: >-
+        Token-gated. The hosts aren't offered again for this agent.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hosts]
+              properties:
+                hosts:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  uniqueItems: true
+                  description: Hosts of `uploads.allowed_hosts` in the version in force
+                  items: {type: string}
+      responses:
+        '201': {description: "`agent_ref`, and `dismissed`, the hosts"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: "No such agent"}
+        '409': {description: "A host isn't an upload host of the active version, or no guardrail is active"}
+        '413': {description: "Body larger than the guardrail body limit"}
+        '415': {description: "Not a JSON content type"}
+        '422': {description: "hosts missing, empty, repeated or not a list of strings"}
+
+  /api/guardrails/{agent_ref}/statement-checks:
+    post:
+      operationId: addStatementChecks
+      summary: Add SQL checks - a new version that flags SQL that changes data at the offered places
+      description: >-
+        Token-gated (DR-322). The offer is computed again first; an entry not in
+        it now gives 409 and no version is created.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              description: At least one entry in all; each in the detail's `statement_checks_offer`
+              properties:
+                fields:
+                  type: array
+                  description: Entries for `out_of_spec_calls.read_only_statements`
+                  items: {type: string}
+                arguments:
+                  type: array
+                  description: Entries for `data_actions.read_only_statements`
+                  items:
+                    type: object
+                    required: [tool, argument]
+                    properties:
+                      tool: {type: string}
+                      argument: {type: string}
+      responses:
+        '201': {description: "The new version, now active"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: "No such agent"}
+        '409': {description: "An entry isn't in the offer now, or no guardrail is active"}
+        '413': {description: "Body larger than 4 MiB"}
+        '415': {description: "Not a JSON content type"}
+        '422': {description: "Not the offered fields and arguments as lists, or no entry"}
+
+  /api/guardrails/{agent_ref}/statement-checks/dismiss:
+    post:
+      operationId: dismissStatementChecks
+      summary: Dismiss these places of the SQL checks offer
+      description: >-
+        Token-gated (DR-322). They aren't offered again for this agent.
+      parameters:
+        - {name: agent_ref, in: path, required: true, schema: {type: string, pattern: '^agt-[0-9a-f]{24}$'}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              description: At least one entry in all; each in the detail's `statement_checks_offer`
+              properties:
+                fields:
+                  type: array
+                  description: Entries for `out_of_spec_calls.read_only_statements`
+                  items: {type: string}
+                arguments:
+                  type: array
+                  description: Entries for `data_actions.read_only_statements`
+                  items:
+                    type: object
+                    required: [tool, argument]
+                    properties:
+                      tool: {type: string}
+                      argument: {type: string}
+      responses:
+        '201': {description: "`agent_ref`, and `dismissed`, the entries"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: "No such agent"}
+        '409': {description: "An entry isn't in the offer now, or no guardrail is active"}
+        '413': {description: "Body larger than 4 MiB"}
+        '415': {description: "Not a JSON content type"}
+        '422': {description: "Not the offered fields and arguments as lists, or no entry"}
+
+  /api/data-actions/tool:
+    get:
+      operationId: getDataActionTool
+      summary: One tool's data actions and the schemas behind them
+      description: >-
+        Token-gated (DR-205): the schemas name the agent's tools and services.
+        The classification with its reasons and notes, for the panel's Why.
+      parameters:
+        - {name: name, in: query, required: true, description: The tool's name as a row shows it, schema: {type: string, minLength: 1, maxLength: 1024}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      responses:
+        '200': {description: "The tool"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: "No call of that tool was recorded"}
+        '422': {description: "name missing or too long"}
+
+  /api/api-specs:
+    get:
+      operationId: listApiSpecs
+      summary: The imported API specs, one per host
+      description: >-
+        Token-gated. `{"specs": [...]}`: each spec's host, title, version,
+        `imported_at`, `sha256`, its number of operations and how many take files
+        or content, and which checks it allows (`operations_checked`,
+        `fields_checked`, `sessions_checked`).
+      parameters:
+        - {$ref: '#/components/parameters/RailDashToken'}
+      responses:
+        '200': {description: "The specs"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+    post:
+      operationId: importApiSpec
+      summary: Import an API spec for one host
+      description: >-
+        Token-gated. It replaces any spec the host had. A refused file stores nothing.
+      parameters:
+        - {name: host, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 253}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, description: "An OpenAPI 3.x file, JSON or YAML; any content type is taken"}
+      responses:
+        '201': {description: "The imported spec's summary"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '413': {description: "Larger than 16 MiB"}
+        '422': {description: "What was wrong with the host, or why the file isn't a spec"}
+
+  /api/api-specs/{host}:
+    delete:
+      operationId: removeApiSpec
+      summary: Remove a host's imported API spec
+      description: >-
+        Token-gated. The host's requests are judged on their shape alone again.
+      parameters:
+        - {name: host, in: path, required: true, schema: {type: string}}
+        - {$ref: '#/components/parameters/RailDashToken'}
+      responses:
+        '200': {description: "Removed"}
+        '403': {description: Missing or invalid X-RailDash-Token}
+        '404': {description: "The host has no spec"}
 
   /api/capture-plan:
     get:
@@ -1240,7 +1521,7 @@ paths:
                   status: {type: string, const: ok}
         '400': {description: Invalid JSON body}
         '403': {description: Missing or invalid X-RailDash-Token}
-        '413': {description: Body larger than 4,096 bytes}
+        '413': {description: "Body larger than 4,096 bytes"}
         '415': {description: Content-Type is not application/json}
         '422': {description: 'Not an object, an unknown or missing field, or a field out of range'}
 
@@ -1567,7 +1848,7 @@ components:
           required: [read, write]
           properties:
             read: {type: integer, description: Times a tool call asked to read it.}
-            write: {type: integer, description: Times a tool call asked to create, change or move it.}
+            write: {type: integer, description: "Times a tool call asked to create, change or move it."}
       description: count is read + write.
 
     ObservedProfile:
