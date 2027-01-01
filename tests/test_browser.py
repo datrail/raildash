@@ -15,6 +15,7 @@ from urllib.request import urlopen
 from playwright.sync_api import sync_playwright
 
 from raildash.acceptance import run_acceptance
+from raildash.store import Store
 
 
 ROOT = Path(__file__).parent.parent
@@ -118,6 +119,51 @@ def test_asp_alignment_survives_refresh_focus_and_theme_switch(tmp_path):
             assert after in {"light", "dark"}
             assert after != before
             assert errors == []
+            browser.close()
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_the_card_says_the_sanitization_policy_changed_not_the_agent(tmp_path):
+    # DR-345: bundle version and rule pack are the same, so the card has to
+    # name what differs.
+    def stating(bundle_id, mode):
+        value = json.loads(FIXTURE.read_text())
+        value["bundle_id"] = bundle_id
+        value["attributes"]["sanitization"] = {
+            "value": {"mode": mode}, "status": "ANSWERED", "tier": "declared", "authored_by": "platform",
+        }
+        return json.dumps(value).encode()
+
+    database = tmp_path / "raildash.db"
+    store = Store(database)
+    baseline = store.load_asp(stating("bnd-sanitized", "policy"))
+    version = store.lock_alignment(baseline["asp_id"], "v1.0")
+    store.switch_alignment(version["alignment_version_id"])
+    store.load_asp(stating("bnd-unsanitized", "none"))
+    store.close()
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "raildash.cli", "--db", str(database),
+         "serve", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        _wait_until_ready(url, process)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(url, wait_until="networkidle")
+            card = page.locator(".asp-state-card").first
+            assert "comparison unavailable" in card.inner_text().lower()
+            text = card.locator(".asp-contract-change").inner_text()
+            assert text.startswith("RailMon's sanitization setting or policy changed (RAIL_SANITIZE,")
+            assert "That alone doesn't mean the agent changed." in text
             browser.close()
     finally:
         process.terminate()

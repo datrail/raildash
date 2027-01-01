@@ -194,6 +194,21 @@ def test_a_rule_pack_change_while_learning_is_said_not_listed(store):
     assert "changes" not in changed or changed["changes"] == []
 
 
+def test_another_sanitization_policy_while_learning_is_said_not_listed(store):
+    def stating(mode):
+        value = asp()
+        value["attributes"]["sanitization"] = {
+            "value": {"mode": mode}, "status": "ANSWERED", "tier": "declared", "authored_by": "platform",
+        }
+        return value
+
+    load(store, stating("policy"))
+    store.load_asp(raw(stating("none")))
+    changed = store.learning_review(only_agent(store)["agent_ref"])["changed_while_learning"]
+    assert changed["comparable"] is False and changed["reason"] == "CONTRACT_MISMATCH"
+    assert changed["contracts"]["first"] == changed["contracts"]["proposed"]
+
+
 def test_a_multi_agent_baseline_is_offered_the_lock_alone(store, monkeypatch):
     load(store, asp())
     ref = only_agent(store)["agent_ref"]

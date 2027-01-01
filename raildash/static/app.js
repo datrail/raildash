@@ -311,10 +311,15 @@ function statePresentation(name) {
   return states[name] || ["Comparison unavailable", "warn"];
 }
 
+// DR-345: with bundle version and rule pack the same, what is left of a
+// CONTRACT_MISMATCH is the sanitization policy.
+const SANITIZATION_CHANGED = "RailMon's sanitization setting or policy changed (RAIL_SANITIZE, or a policy file " +
+  "of your own), so it writes the same values another way.";
+
 // DR-356: a CONTRACT_MISMATCH comes from RailMon, not from the agent: an
-// upgrade to a new rule pack, or a v1/v2 bundle switch. Says which, from the
-// contracts the ASP and the active version already carry, or null when
-// either is missing or nothing differs.
+// upgrade to a new rule pack, a v1/v2 bundle switch, or another sanitization
+// policy. Says which, from the contracts the ASP and the active version
+// already carry, or null when either is missing.
 function contractChange(current, baseline) {
   if (!current || !baseline) return null;
   if (current.bundle_version !== baseline.bundle_version) {
@@ -326,7 +331,7 @@ function contractChange(current, baseline) {
     return `RailMon's rule pack ${direction} from ${baseline.rule_pack_version} to ` +
       `${current.rule_pack_version}, which changes what it collects or how it writes it.`;
   }
-  return null;
+  return SANITIZATION_CHANGED;
 }
 
 // DR-367: a comparison across rule packs RailMon declared comparable. Says
@@ -2928,10 +2933,16 @@ function renderLearningChanges(changed) {
   const section = el("section", "learning-changed");
   section.append(el("h4", null, "Changed while learning"));
   if (changed.comparable === false) {
+    const { first, proposed } = changed.contracts || {};
+    const sameContract = first && proposed && first.bundle_version === proposed.bundle_version &&
+      first.rule_pack_version === proposed.rule_pack_version;
+    if (changed.reason === "CONTRACT_MISMATCH" && sameContract) {
+      section.append(el("p", "muted", `Not compared: ${SANITIZATION_CHANGED}`));
+      return section;
+    }
     const why = LEARNING_NOT_COMPARABLE[changed.reason] || changed.reason;
     let text = `Not compared: ${why}.`;
-    if (changed.reason === "CONTRACT_MISMATCH" && changed.contracts) {
-      const { first, proposed } = changed.contracts;
+    if (changed.reason === "CONTRACT_MISMATCH" && first && proposed) {
       text += ` First ASP: bundle ${first.bundle_version}, rule pack ${first.rule_pack_version}; ` +
         `this one: bundle ${proposed.bundle_version}, rule pack ${proposed.rule_pack_version}.`;
     }

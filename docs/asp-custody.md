@@ -48,6 +48,12 @@ older pack than the baseline's. Its card says which changed (for example
 "RailMon's rule pack upgraded from 22 to 23") and offers locking it as the
 next version.
 
+The same goes for an ASP that passed another sanitization policy than the
+baseline's. RailMon states the policy in each bundle (`sanitization`), and
+turning `RAIL_SANITIZE` off or on, or changing the classes in a policy file of
+your own, writes the same login name or home path another way. Compared, each
+would read as the agent's change.
+
 ## Dynamic attributes
 
 The value of an attribute RailMon publishes as *dynamic*

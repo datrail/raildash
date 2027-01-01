@@ -562,6 +562,67 @@ def test_compatibility_gate_never_turns_failure_into_no_drift(change, reason):
     assert result["reason"] == reason
 
 
+PSEUDONYMS = {"mode": "policy", "policy_version": "4964fc581ae4"}
+OWN_POLICY = {"mode": "policy", "policy_version": "0a1b2c3d4e5f"}
+NO_POLICY = {"mode": "none"}
+
+
+def _stating(value: dict, statement: dict | None, home: str) -> dict:
+    """`value` as RailMon writes it under one sanitization policy (DR-345)."""
+    attributes = (value["sandbox"] if "sandbox" in value else value)["attributes"]
+    if statement is not None:
+        attributes["sanitization"] = {
+            "value": statement, "status": "ANSWERED", "tier": "declared", "authored_by": "platform",
+        }
+    attributes["mounts"] = {
+        "value": [home], "status": "ANSWERED", "tier": "observed", "authored_by": "platform",
+    }
+    return value
+
+
+@pytest.mark.parametrize("make", [bundle, lambda: _v2_bundle()], ids=["v1", "v2"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (PSEUDONYMS, NO_POLICY),
+        (NO_POLICY, PSEUDONYMS),
+        (PSEUDONYMS, OWN_POLICY),
+        (None, PSEUDONYMS),
+        (PSEUDONYMS, None),
+    ],
+)
+def test_another_sanitization_policy_is_not_the_agents_drift(make, before, after):
+    baseline = raw(_stating(make(), before, "/home/alice/work"))
+    current = _stating(make(), after, "/home/[pseudonym:path-user:0123456789abcdef]/work")
+    result = compare_alignment(alignment(baseline), baseline, raw(current))
+    validate(f"drift-result-v{result['drift_contract_version']}.schema.json", result)
+    assert (result["comparable"], result["has_drift"], result["reason"]) == (False, None, "CONTRACT_MISMATCH")
+
+
+@pytest.mark.parametrize("statement", [PSEUDONYMS, NO_POLICY, None])
+def test_under_one_sanitization_policy_a_change_is_drift(statement):
+    baseline = raw(_stating(bundle(), statement, "/home/a"))
+    same = compare_alignment(alignment(baseline), baseline, baseline)
+    assert (same["comparable"], same["has_drift"]) == (True, False)
+    moved = compare_alignment(
+        alignment(baseline), baseline, raw(_stating(bundle(), statement, "/home/b")))
+    assert [change["name"] for change in moved["changes"]] == ["mounts"]
+
+
+def test_a_sandbox_scan_that_failed_is_not_another_sanitization_policy():
+    # Its scope has no attribute at all, the statement included.
+    baseline_value = _stating(_v2_bundle(), PSEUDONYMS, "/home/a")
+    current = copy.deepcopy(baseline_value)
+    current["sandbox"]["attributes"] = {}
+    for value in (baseline_value, current):  # the deployment identity is the sandbox scope's
+        value["sandbox"]["attributes"].pop("deployment", None)
+    baseline = raw(baseline_value)
+    identity = {"kind": "local_agent_key", "value": "executor"}
+    result = compare_alignment(
+        alignment(baseline, identity=identity), baseline, raw(current), current_agent_key="executor")
+    assert result["reason"] != "CONTRACT_MISMATCH"
+
+
 def test_alignment_contract_and_output_schemas_are_closed_and_versioned():
     active = alignment()
     assert alignment_problems(active) == []
