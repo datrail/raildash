@@ -12,6 +12,10 @@ Each PR adds its line under `## Unreleased`.
 
 - Turning RailMon's sanitization off or on (`RAIL_SANITIZE`), or changing its policy, no longer shows as drift by the agent. The ASP isn't compared with a baseline that passed another policy (`CONTRACT_MISMATCH`); the card says why and offers locking it as the next version (DR-345).
 
+### Documentation
+
+- "Downgrading" says that RailDash `0.2.0-rc.25` and older can't read a bundle from RailMon `v0.1.0-m27` or later, and how to go back: restore a copy of the database from before the upgrade (DR-136).
+
 ## [v0.2.0-rc.27] - 2026-12-31
 
 ### Added

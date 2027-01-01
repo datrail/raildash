@@ -644,6 +644,15 @@ running one on the same database, switch each agent to a version without
 those rules, or **Turn off**. The same goes for an older RailDash and any
 later contract version (v4 to v12, listed below).
 
+The stored ASPs matter too. RailDash `0.2.0-rc.25` and older refuse an
+evidence bundle from RailMon `v0.1.0-m27` or later, because they don't know
+its `rule_pack_compatible_from` field. On a database that holds such a bundle
+for a guarded agent, `/api/guardrails` answers 500, so the Guardrail panel
+can't load. Before upgrading, stop RailDash and copy `raildash.db` with any
+`-wal` and `-shm` file beside it. To go back, restore that copy and run
+RailMon `v0.1.0-m26` or older with it: what was recorded since the upgrade
+isn't in the copy, and a newer RailMon's bundles would be refused.
+
 ## Row limits
 
 `RAILDASH_GUARDRAIL_MAX_OPEN_ROWS` (default 1000) caps the unacknowledged
