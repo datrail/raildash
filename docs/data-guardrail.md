@@ -395,6 +395,12 @@ bytecode cache in a `__pycache__` directory isn't flagged while it's there.
 A guardrail adopted before RailDash seeded this line doesn't have it;
 **Edit** adds it.
 
+RailMon writes the login name in a home path as a pseudonym, or as it is with
+`RAIL_SANITIZE=off`. An entry matches its file either way, so changing that
+setting makes no new rows for the files it allows. A policy of your own that removes the name
+(`path-user: remove`) leaves nothing to match: those files are new rows until
+you allow them or lock a new baseline.
+
 For an agent in an OpenShell sandbox, the proposal also shows three globs
 for the files OpenShell's supervisor writes on every start, labelled
 "OpenShell's supervisor": `/run/openshell-supervisor-ca/material/*`,

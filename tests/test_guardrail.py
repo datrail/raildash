@@ -361,6 +361,41 @@ def test_saved_file_entries_need_path_and_kind_from_the_same_entry(path, allowed
     assert g.saved_file_allowed(path, entries) is allowed
 
 
+# RailMon's `rail_sanitize/vectors.json`: "alice" in the class `path-user`.
+ALICE = "[pseudonym:path-user:783cea218b9bebf6]"
+
+
+@pytest.mark.parametrize(
+    ("path", "entry", "allowed"),
+    [
+        # DR-345: one file, spelled under two sanitization policies.
+        (f"/home/{ALICE}/app/out.csv", {"path": "/home/alice/app/out.csv", "literal": True}, True),
+        ("/home/alice/app/out.csv", {"path": f"/home/{ALICE}/app/out.csv", "literal": True}, True),
+        (f"/Users/{ALICE}/app/a.md", {"path": "/Users/alice/app/**"}, True),
+        ("/home/alice/app/a.md", {"path": f"/home/{ALICE}/app/*.md", "kinds": [".md"]}, True),
+        ("/home/alice/.claude/sessions/7.json", {"path": f"/home/{ALICE}/.claude/sessions/*.json"}, True),
+        (f"/home/{ALICE}", {"path": "/home/alice", "literal": True}, True),
+        # Another name, file, folder, root or kind is still another.
+        (f"/home/{ALICE}/app/out.csv", {"path": "/home/bob/app/out.csv", "literal": True}, False),
+        ("/home/Alice/app/out.csv", {"path": f"/home/{ALICE}/app/out.csv", "literal": True}, False),
+        (f"/home/{ALICE}/app/new.csv", {"path": "/home/alice/app/out.csv", "literal": True}, False),
+        (f"/Users/{ALICE}/app/out.csv", {"path": "/home/alice/app/out.csv", "literal": True}, False),
+        (f"/home/{ALICE}/app/a.zip", {"path": "/home/alice/app/*", "kinds": [".md"]}, False),
+        (f"/srv/home/{ALICE}/a.md", {"path": "/srv/home/alice/a.md", "literal": True}, False),
+        # A removed name could be anyone's.
+        ("/home/[redacted:path-user]/a.md", {"path": "/home/alice/a.md", "literal": True}, False),
+        # A pattern in the name's place reads as it always did.
+        (f"/home/{ALICE}/a.md", {"path": "/home/*/a.md"}, True),
+        ("/home/alice/a.md", {"path": "/home/al*/a.md"}, True),
+        (f"/home/{ALICE}/a.md", {"path": "/home/al*/a.md"}, False),
+    ],
+)
+def test_a_home_path_matches_its_entry_under_either_sanitization_policy(path, entry, allowed):
+    assert g.saved_file_allowed(path, [entry]) is allowed
+    source = {"host": "crm.example", "method": "GET", "field": "email"}
+    assert bool(g.allowed_field_sources(path, [{**entry, "sources": [source]}])) is allowed
+
+
 def test_a_none_kind_and_an_empty_list():
     assert g.saved_file_allowed("/out/Makefile", [{"path": "/out/*", "kinds": ["(none)"]}])
     assert not g.saved_file_allowed("/out/a.txt", [{"path": "/out/*", "kinds": ["(none)"]}])

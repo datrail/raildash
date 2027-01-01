@@ -771,3 +771,25 @@ def test_without_a_receipt_for_the_newest_asp_staleness_reads_collected_at(store
     )
     store._db.commit()  # noqa: SLF001
     assert store.guardrail_detail(ref)["rules"]["saved_files"]["reason"] == g.STALE
+
+
+# ------------------------------------------- another sanitization policy
+
+
+@pytest.mark.parametrize("masked_first", [False, True])
+def test_a_changed_sanitization_policy_makes_no_rows_for_allowed_files(store, masked_first):
+    """DR-345: RailMon writes a home path's login name as it is or as a
+    pseudonym. The files the guardrail allows stay allowed after the switch,
+    a new one is still a row, and allowing it holds after the switch back."""
+    def files(masked: bool, *names: str) -> list[dict]:
+        return [_file(g.home_spelling(f"/home/alice/app/{n}") if masked else f"/home/alice/app/{n}") for n in names]
+
+    alignment, ref = baseline(store, asp(files=files(masked_first, "a.csv", "notes.md")))
+    store.adopt_guardrail(alignment["alignment_version_id"])
+    after = files(not masked_first, "a.csv", "notes.md", "new.zip")
+    load(store, asp(files=after))
+    found = {key: row for key, row in rows(store, ref).items() if key[0] == "saved_files"}
+    assert list(found) == [("saved_files", after[-1]["path"])]
+    store.allow_guardrail_row(found["saved_files", after[-1]["path"]]["row_id"])
+    load(store, asp(files=files(masked_first, "a.csv", "notes.md", "new.zip")))
+    assert [row for key, row in rows(store, ref).items() if key[0] == "saved_files" and row["counts"]] == []
