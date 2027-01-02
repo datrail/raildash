@@ -593,6 +593,8 @@ def compare_alignment(
         or current["bundle_version"] != expected_contract["bundle_version"]
     ):
         return not_comparable("CONTRACT_MISMATCH")
+    if sanitization_changed(baseline, current):
+        return not_comparable("CONTRACT_MISMATCH")
     added = None
     if current["rule_pack_version"] != expected_contract["rule_pack_version"]:
         # DR-367: across packs only when the current bundle declares the
@@ -681,6 +683,29 @@ def compare_alignment(
             break
     result["truncated"] = len(result["changes"]) < total
     return result
+
+
+def sanitization_changed(baseline: dict[str, Any], current: dict[str, Any]) -> bool:
+    """Whether the two bundles passed different sanitization policies.
+
+    DR-345: RailMon states in `sanitization` the policy a bundle passed, or
+    that it passed none. Under another, the same value is written another way
+    (`/home/alice` or `/home/[pseudonym:...]`), so a comparison would read each
+    one as the agent's change. A scope with no attributes at all is a scan
+    that failed, not a policy: its missing attributes are reported as such.
+    """
+    before, after = (
+        (value["sandbox"] if "sandbox" in value else value)["attributes"]
+        for value in (baseline, current)
+    )
+    if not before or not after:
+        return False
+    return _sanitization_statement(before) != _sanitization_statement(after)
+
+
+def _sanitization_statement(attributes: dict[str, Any]) -> Any:
+    attribute = attributes.get("sanitization")
+    return attribute.get("value") if isinstance(attribute, dict) else None
 
 
 def rule_pack_comparable(baseline_pack: int, current: dict[str, Any]) -> bool:

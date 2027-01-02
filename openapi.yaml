@@ -453,9 +453,9 @@ paths:
         Token-gated (DR-370): it names the agent's hosts, paths and ports.
         `proposed_baseline` is the agent's newest ASP;
         `changed_while_learning` compares the period's first ASP with it the
-        way drift does (`CONTRACT_MISMATCH` when RailMon's bundle version
-        changed between them, or its rule pack did and the newer pack doesn't
-        declare the older comparable); `proposal` is the guardrail
+        way drift does (`CONTRACT_MISMATCH` when RailMon's bundle version or
+        sanitization policy changed between them, or its rule pack did and the
+        newer pack doesn't declare the older comparable); `proposal` is the guardrail
         proposed from the agent's own requests from the period's start to
         now (at least 24 h), each would-be violation with an `id` and
         whether one click can allow it (`allowable`); `window.capped` and
@@ -1776,7 +1776,8 @@ components:
         baseline item carries, and list the attributes and sources the
         baseline carries in no scope with `pack_changed`, which don't set
         `has_drift`. Any other pack difference
-        is CONTRACT_MISMATCH. Stored v1 and v2 results stay readable.
+        is CONTRACT_MISMATCH, and so is another sanitization policy than the
+        baseline's (`sanitization`, DR-345). Stored v1 and v2 results stay readable.
         Schemas: `raildash/schemas/drift-result-v{1..6}.schema.json`.
       required: [drift_contract_version, comparable, has_drift, reason, change_count, changes, truncated]
       properties:

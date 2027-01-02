@@ -207,8 +207,8 @@ class LearningStore:
         self, first_asp_id: str, asp: sqlite3.Row,
     ) -> dict[str, Any]:
         """The period's first ASP compared with `asp` the way drift compares
-        a baseline with a newer ASP. A different rule pack or bundle version
-        is said as such (`CONTRACT_MISMATCH`), not listed as changes."""
+        a baseline with a newer ASP. A different rule pack, bundle version
+        or sanitization policy is said as such (`CONTRACT_MISMATCH`), not listed as changes."""
         first = self._db.execute("SELECT * FROM asps WHERE asp_id = ?", (first_asp_id,)).fetchone()
         if first is None:
             return {"first_asp_id": first_asp_id, "comparable": False, "reason": "FIRST_ASP_MISSING"}

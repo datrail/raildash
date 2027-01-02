@@ -8,6 +8,10 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Fixed
+
+- Turning RailMon's sanitization off or on (`RAIL_SANITIZE`), or changing its policy, no longer shows as drift by the agent. The ASP isn't compared with a baseline that passed another policy (`CONTRACT_MISMATCH`); the card says why and offers locking it as the next version (DR-345).
+
 ## [v0.2.0-rc.27] - 2026-12-31
 
 ### Added
