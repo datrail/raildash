@@ -8,6 +8,8 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+## [v0.2.0-rc.27] - 2026-12-31
+
 ### Added
 
 - A guardrail locked before the agent's first call to a host whose API spec gives sessions has no account check there, and nothing said so. Once the agent calls it, the Guardrail panel offers **Add account checks**: the `account_parameters` entries the proposal would list now, and the calls-a-minute cap if no version had one (DR-396).
@@ -341,6 +343,7 @@ into that one commit.
 
 - `INSTALL.md`, the canonical install guide, linked from the README ([#16](https://github.com/datrail/raildash/pull/16)).
 
+[v0.2.0-rc.27]: https://github.com/datrail/raildash/compare/v0.2.0-rc.26...v0.2.0-rc.27
 [v0.2.0-rc.26]: https://github.com/datrail/raildash/compare/v0.2.0-rc.25...v0.2.0-rc.26
 [v0.2.0-rc.25]: https://github.com/datrail/raildash/compare/v0.2.0-rc.24...v0.2.0-rc.25
 [v0.2.0-rc.24]: https://github.com/datrail/raildash/compare/v0.2.0-rc.23...v0.2.0-rc.24
