@@ -382,6 +382,9 @@ ALICE = "[pseudonym:path-user:783cea218b9bebf6]"
         (f"/Users/{ALICE}/app/out.csv", {"path": "/home/alice/app/out.csv", "literal": True}, False),
         (f"/home/{ALICE}/app/a.zip", {"path": "/home/alice/app/*", "kinds": [".md"]}, False),
         (f"/srv/home/{ALICE}/a.md", {"path": "/srv/home/alice/a.md", "literal": True}, False),
+        # The kind is read from the path as written, also right under /home.
+        ("/home/a.zip", {"path": "/home/*", "kinds": ["(none)"]}, False),
+        ("/home/a.zip", {"path": "/home/*", "kinds": [".zip"]}, True),
         # A removed name could be anyone's.
         ("/home/[redacted:path-user]/a.md", {"path": "/home/alice/a.md", "literal": True}, False),
         # A pattern in the name's place reads as it always did.

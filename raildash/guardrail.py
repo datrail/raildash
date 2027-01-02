@@ -787,17 +787,16 @@ def saved_file_allowed(path: str, entries: Iterable[Mapping[str, Any]]) -> bool:
 
 
 def _saved_file_entry_matches(path: str, entry: Mapping[str, Any]) -> bool:
-    pattern = entry["path"]
-    return _path_matches(path, pattern, entry) or (
-        # RailMon wrote one of the two under another sanitization policy.
-        (home_spelling(path), home_spelling(pattern)) != (path, pattern)
-        and _path_matches(home_spelling(path), home_spelling(pattern), entry)
+    # The kind is the written path's own: in the other spelling, a file right
+    # under `/home` has the pseudonym for a name, and so no extension.
+    if "kinds" in entry and file_kind(path) not in entry["kinds"]:
+        return False
+    # RailMon may have written one of the two under another sanitization policy.
+    spellings = {(path, entry["path"]), (home_spelling(path), home_spelling(entry["path"]))}
+    return any(
+        written == pattern if entry.get("literal") else glob_matches(pattern, written)
+        for written, pattern in spellings
     )
-
-
-def _path_matches(path: str, pattern: str, entry: Mapping[str, Any]) -> bool:
-    matched = path == pattern if entry.get("literal") else glob_matches(pattern, path)
-    return matched and ("kinds" not in entry or file_kind(path) in entry["kinds"])
 
 
 # RailMon's `_HOME_PATH` and `_NOT_A_NAME` (app/scan/sanitize.py): the login
