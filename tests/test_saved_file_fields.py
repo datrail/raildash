@@ -166,6 +166,13 @@ def test_a_file_that_held_served_fields_and_was_not_read_is_unverified(store):
     # So does an earlier row.
     result = judge(store, v9(fields=()), written(NOTE, [], "gone"), earlier=[NOTE])
     assert (result["state"], result["reason"]) == ("unverified", g.CONTENT_UNREAD)
+    # It still does when RailMon writes the login name another way since (DR-345).
+    masked = g.home_spelling(NOTE)
+    assert masked.startswith("/home/[pseudonym:path-user:")
+    for version in (v9(fields=()), v9(fields=(), allowed=[{"path": masked, "literal": True}])):
+        for now, before in ((NOTE, masked), (masked, NOTE)):
+            result = judge(store, version, written(now, [], "gone"), earlier=[before])
+            assert (result["state"], result["reason"]) == ("unverified", g.CONTENT_UNREAD)
     # No tap means nothing served is known, so a written file is never held
     # (design G3), even one that never held served fields.
     result = judge(store, v9(fields=()), written(NOTE, [], "no_tap"))

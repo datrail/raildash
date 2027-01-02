@@ -163,10 +163,12 @@ a violation or an Unverified, never a Held:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
@@ -785,9 +787,43 @@ def saved_file_allowed(path: str, entries: Iterable[Mapping[str, Any]]) -> bool:
 
 
 def _saved_file_entry_matches(path: str, entry: Mapping[str, Any]) -> bool:
-    pattern = entry["path"]
-    matched = path == pattern if entry.get("literal") else glob_matches(pattern, path)
-    return matched and ("kinds" not in entry or file_kind(path) in entry["kinds"])
+    # The kind is the written path's own: in the other spelling, a file right
+    # under `/home` has the pseudonym for a name, and so no extension.
+    if "kinds" in entry and file_kind(path) not in entry["kinds"]:
+        return False
+    # RailMon may have written one of the two under another sanitization policy.
+    spellings = {(path, entry["path"]), (home_spelling(path), home_spelling(entry["path"]))}
+    return any(
+        written == pattern if entry.get("literal") else glob_matches(pattern, written)
+        for written, pattern in spellings
+    )
+
+
+# RailMon's `_HOME_PATH` and `_NOT_A_NAME` (app/scan/sanitize.py): the login
+# name in a home path, and the characters that make it a pattern, a
+# placeholder or a marker instead.
+_HOME_USER = re.compile(r"(/(?:home|Users)/)([^/]+)")
+_NOT_A_LOGIN = frozenset("*?[]{}$<>")
+
+
+@lru_cache(maxsize=16384)
+def home_spelling(path: str) -> str:
+    """`path` with the login name of a home directory as RailMon's default
+    sanitization writes it: `/home/alice/x` becomes
+    `/home/[pseudonym:path-user:<tag>]/x`, and a path already written so, or
+    outside a home, stays as it is.
+
+    DR-345: `RAIL_SANITIZE=off`, or a policy that keeps login names, writes
+    the name itself, so after a change of that setting a guardrail and the
+    newest ASP spell one file two ways. The tag is a hash with no key
+    (`rail_sanitize.pseudonym`), so both can be put in one spelling, and only
+    the same name gives the same tag. A name the policy removed
+    (`[redacted:path-user]`) could be anyone's and matches no other spelling."""
+    match = _HOME_USER.match(path)
+    if match is None or _NOT_A_LOGIN & set(match[2]):
+        return path
+    tag = hashlib.sha256(b"path-user\0" + match[2].encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{match[1]}[pseudonym:path-user:{tag}]{path[match.end():]}"
 
 
 def served_source_key(source: Mapping[str, Any]) -> str:
@@ -2385,7 +2421,7 @@ def evaluate_asp(
     if FIELDS_MEMBER in rules["saved_files"]:
         _mark_unread_files(
             results["saved_files"], attributes.get(FILE_ACCESS_ATTRIBUTE),
-            rules["saved_files"][FIELDS_MEMBER], set(earlier_field_paths),
+            rules["saved_files"][FIELDS_MEMBER], {home_spelling(path) for path in earlier_field_paths},
         )
     if EGRESS in rules:
         results[EGRESS] = _egress_rule(attributes.get(EGRESS_ATTRIBUTE), rules[EGRESS], stale, source)
@@ -2605,7 +2641,7 @@ def _mark_unread_files(
     for path, found in sorted(_written_files(attribute["value"]).items()):
         if not found["reads"] or CONTENT_READ in found["reads"]:
             continue
-        if (found["sources"] or path in earlier or allowed_field_sources(path, entries)
+        if (found["sources"] or home_spelling(path) in earlier or allowed_field_sources(path, entries)
                 or CONTENT_UNKNOWN_READS & set(found["reads"])
                 or (CONTENT_UNREAD_IF_TEXT & set(found["reads"]) and file_kind(path) in TEXT_FILE_KINDS)):
             unread.append({"path": path, "content_read": sorted(found["reads"])})

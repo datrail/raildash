@@ -11,6 +11,7 @@ Each PR adds its line under `## Unreleased`.
 ### Fixed
 
 - Turning RailMon's sanitization off or on (`RAIL_SANITIZE`), or changing its policy, no longer shows as drift by the agent. The ASP isn't compared with a baseline that passed another policy (`CONTRACT_MISMATCH`); the card says why and offers locking it as the next version (DR-345).
+- Nor does it fill the Data Guardrail's Saved files with the files it already allows: an entry for a path under `/home/<user>` or `/Users/<user>` matches it with the login name or with RailMon's pseudonym for it (DR-345).
 
 ### Documentation
 
