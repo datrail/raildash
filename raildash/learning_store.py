@@ -34,7 +34,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
 
-from .asp import compare_alignment, parse_bundle
+from .asp import compare_alignment, contract_change, parse_bundle
 
 LEARNING_HOURS = 24
 LEARNING_HOURS_ENV = "RAILDASH_LEARNING_HOURS"
@@ -235,6 +235,9 @@ class LearningStore:
             )
         except ValueError:
             result = {"comparable": False, "reason": "IDENTITY_MISMATCH"}
+        if result["reason"] == "CONTRACT_MISMATCH":
+            result["contract_change"] = contract_change(
+                bytes(first["exact_bundle"]), bytes(asp["exact_bundle"]))
         return {"first_asp_id": first["asp_id"], "contracts": contracts, **result}
 
     def _learning_screen_locked(

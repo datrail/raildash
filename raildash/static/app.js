@@ -311,16 +311,18 @@ function statePresentation(name) {
   return states[name] || ["Comparison unavailable", "warn"];
 }
 
-// DR-345: with bundle version and rule pack the same, what is left of a
-// CONTRACT_MISMATCH is the sanitization policy.
+// DR-345: what a CONTRACT_MISMATCH says when it comes from the sanitization
+// policy (`contract_change` in the answer).
 const SANITIZATION_CHANGED = "RailMon's sanitization setting or policy changed (RAIL_SANITIZE, or a policy file " +
   "of your own), so it writes the same values another way.";
 
 // DR-356: a CONTRACT_MISMATCH comes from RailMon, not from the agent: an
 // upgrade to a new rule pack, a v1/v2 bundle switch, or another sanitization
-// policy. Says which, from the contracts the ASP and the active version
-// already carry, or null when either is missing.
-function contractChange(current, baseline) {
+// policy (`change`, as RailDash read it from the two bundles: a newer pack may
+// be comparable, and then it isn't the cause). Says which, or null when it
+// can't be told.
+function contractChange(change, current, baseline) {
+  if (change === "sanitization") return SANITIZATION_CHANGED;
   if (!current || !baseline) return null;
   if (current.bundle_version !== baseline.bundle_version) {
     return `RailMon now sends bundle v${current.bundle_version}, and this baseline was locked from ` +
@@ -331,7 +333,7 @@ function contractChange(current, baseline) {
     return `RailMon's rule pack ${direction} from ${baseline.rule_pack_version} to ` +
       `${current.rule_pack_version}, which changes what it collects or how it writes it.`;
   }
-  return SANITIZATION_CHANGED;
+  return null;
 }
 
 // DR-367: a comparison across rule packs RailMon declared comparable. Says
@@ -1262,7 +1264,7 @@ async function drawAspAlignments(focusKey, focusAction) {
     } else if (alignment.state === "COMPARISON_UNAVAILABLE") {
       card.append(el("p", "asp-reason", `Reason: ${alignment.drift.reason}`));
       const change = alignment.drift.reason === "CONTRACT_MISMATCH"
-        ? contractChange(alignment.asp.contract, activeVersion && activeVersion.contract)
+        ? contractChange(alignment.contract_change, alignment.asp.contract, activeVersion && activeVersion.contract)
         : null;
       if (change) {
         card.append(el("p", "asp-contract-change",
@@ -2934,9 +2936,7 @@ function renderLearningChanges(changed) {
   section.append(el("h4", null, "Changed while learning"));
   if (changed.comparable === false) {
     const { first, proposed } = changed.contracts || {};
-    const sameContract = first && proposed && first.bundle_version === proposed.bundle_version &&
-      first.rule_pack_version === proposed.rule_pack_version;
-    if (changed.reason === "CONTRACT_MISMATCH" && sameContract) {
+    if (changed.contract_change === "sanitization") {
       section.append(el("p", "muted", `Not compared: ${SANITIZATION_CHANGED}`));
       return section;
     }

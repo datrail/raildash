@@ -455,7 +455,8 @@ paths:
         `changed_while_learning` compares the period's first ASP with it the
         way drift does (`CONTRACT_MISMATCH` when RailMon's bundle version or
         sanitization policy changed between them, or its rule pack did and the
-        newer pack doesn't declare the older comparable); `proposal` is the guardrail
+        newer pack doesn't declare the older comparable; `contract_change` says
+        which); `proposal` is the guardrail
         proposed from the agent's own requests from the period's start to
         now (at least 24 h), each would-be violation with an `id` and
         whether one click can allow it (`allowable`); `window.capped` and
@@ -1834,6 +1835,12 @@ components:
           oneOf:
             - {$ref: '#/components/schemas/DriftResult'}
             - {type: 'null'}
+        contract_change:
+          description: >-
+            What a CONTRACT_MISMATCH comes from; null for any other result, or
+            when it can't be told. A newer rule pack that declares the
+            baseline's comparable isn't the cause (DR-345).
+          enum: [bundle_version, rule_pack, sanitization, null]
 
     ObservedValueCount:
       type: object

@@ -51,6 +51,7 @@ from .asp import (
     MultiAgentKeyRequiredError,
     bundle_digest,
     compare_alignment,
+    contract_change,
     drift_cause,
     identity_problems,
     is_explicit_agent_key,
@@ -1417,6 +1418,7 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore, NotifyStore):
             (asp["identity_kind"], asp["identity_value"]),
         ).fetchone()
         latest = None
+        change = None
         if active is not None:
             latest = self._db.execute(
                 """SELECT result_json FROM drift_results
@@ -1431,11 +1433,19 @@ class Store(GuardrailCustody, DataActionsStore, LearningStore, NotifyStore):
         else:
             result = json.loads(latest["result_json"])
             state = _comparison_state(result["comparable"], result["has_drift"])
+            if result["reason"] == "CONTRACT_MISMATCH":
+                baseline = self._db.execute(
+                    """SELECT a.exact_bundle FROM alignment_versions v JOIN asps a USING (asp_id)
+                       WHERE v.alignment_version_id = ?""",
+                    (active["alignment_version_id"],),
+                ).fetchone()
+                change = contract_change(bytes(baseline["exact_bundle"]), bytes(asp["exact_bundle"]))
         return {
             "asp": self._asp_summary(asp, replayed=False, include_digest=False),
             "state": state,
             "active_alignment": dict(active) if active is not None else None,
             "drift": result,
+            "contract_change": change,
         }
 
     @_reads

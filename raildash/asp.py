@@ -708,6 +708,26 @@ def _sanitization_statement(attributes: dict[str, Any]) -> Any:
     return attribute.get("value") if isinstance(attribute, dict) else None
 
 
+def contract_change(baseline_raw: bytes, current_raw: bytes) -> str | None:
+    """What a `CONTRACT_MISMATCH` between two stored bundles comes from.
+
+    `bundle_version`, `rule_pack` or `sanitization`. A newer pack that
+    declares the older one comparable is not the cause: under it, what is left
+    is the sanitization policy. None if nothing differs or a bundle no longer
+    parses.
+    """
+    try:
+        baseline, current = parse_bundle(baseline_raw), parse_bundle(current_raw)
+    except BundleValidationError:
+        return None
+    if baseline["bundle_version"] != current["bundle_version"]:
+        return "bundle_version"
+    pack = baseline["rule_pack_version"]
+    if pack != current["rule_pack_version"] and not rule_pack_comparable(pack, current):
+        return "rule_pack"
+    return "sanitization" if sanitization_changed(baseline, current) else None
+
+
 def rule_pack_comparable(baseline_pack: int, current: dict[str, Any]) -> bool:
     """Whether `current` may be compared with a baseline from `baseline_pack`.
 

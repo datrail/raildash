@@ -189,6 +189,7 @@ def test_a_rule_pack_change_while_learning_is_said_not_listed(store):
     store.load_asp(raw(bumped))
     changed = store.learning_review(only_agent(store)["agent_ref"])["changed_while_learning"]
     assert changed["comparable"] is False and changed["reason"] == "CONTRACT_MISMATCH"
+    assert changed["contract_change"] == "rule_pack"
     assert changed["contracts"]["first"]["rule_pack_version"] == 4
     assert changed["contracts"]["proposed"]["rule_pack_version"] == 5
     assert "changes" not in changed or changed["changes"] == []
@@ -207,6 +208,7 @@ def test_another_sanitization_policy_while_learning_is_said_not_listed(store):
     changed = store.learning_review(only_agent(store)["agent_ref"])["changed_while_learning"]
     assert changed["comparable"] is False and changed["reason"] == "CONTRACT_MISMATCH"
     assert changed["contracts"]["first"] == changed["contracts"]["proposed"]
+    assert changed["contract_change"] == "sanitization"
 
 
 def test_a_multi_agent_baseline_is_offered_the_lock_alone(store, monkeypatch):

@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from urllib.request import urlopen
 
+import pytest
 from playwright.sync_api import sync_playwright
 
 from raildash.acceptance import run_acceptance
@@ -129,12 +130,16 @@ def test_asp_alignment_survives_refresh_focus_and_theme_switch(tmp_path):
             process.wait(timeout=5)
 
 
-def test_the_card_says_the_sanitization_policy_changed_not_the_agent(tmp_path):
-    # DR-345: bundle version and rule pack are the same, so the card has to
-    # name what differs.
+@pytest.mark.parametrize("newer_pack", [False, True], ids=["same pack", "comparable newer pack"])
+def test_the_card_says_the_sanitization_policy_changed_not_the_agent(tmp_path, newer_pack):
+    # DR-345: neither the bundle version nor the rule pack is what makes the
+    # two incomparable, so the card has to name what does.
     def stating(bundle_id, mode):
         value = json.loads(FIXTURE.read_text())
         value["bundle_id"] = bundle_id
+        if newer_pack and mode == "none":
+            value["rule_pack_compatible_from"] = value["rule_pack_version"]
+            value["rule_pack_version"] += 1
         value["attributes"]["sanitization"] = {
             "value": {"mode": mode}, "status": "ANSWERED", "tier": "declared", "authored_by": "platform",
         }

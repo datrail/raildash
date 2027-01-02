@@ -28,6 +28,7 @@ from raildash.asp import (
     bundle_digest,
     bundle_problems,
     compare_alignment,
+    contract_change,
     parse_bundle,
     resolve_identity,
     generated_name_template,
@@ -607,6 +608,40 @@ def test_under_one_sanitization_policy_a_change_is_drift(statement):
     moved = compare_alignment(
         alignment(baseline), baseline, raw(_stating(bundle(), statement, "/home/b")))
     assert [change["name"] for change in moved["changes"]] == ["mounts"]
+
+
+@pytest.mark.parametrize(
+    ("statement", "pack", "compatible_from", "expected"),
+    [
+        (PSEUDONYMS, 0, None, None),
+        (NO_POLICY, 0, None, "sanitization"),
+        (NO_POLICY, 1, 0, "sanitization"),
+        (PSEUDONYMS, 1, 0, None),
+        (PSEUDONYMS, 1, 1, "rule_pack"),
+        (NO_POLICY, 1, None, "rule_pack"),
+        (NO_POLICY, -1, None, "rule_pack"),
+    ],
+)
+def test_a_contract_mismatch_names_its_cause(statement, pack, compatible_from, expected):
+    # `pack` and `compatible_from` are relative to the baseline's pack.
+    base = 20
+
+    def at(statement, pack, compatible_from=None):
+        value = _stating(bundle(), statement, "/home/a")
+        value["rule_pack_version"] = base + pack
+        if compatible_from is not None:
+            value["rule_pack_compatible_from"] = base + compatible_from
+        return raw(value)
+
+    baseline, current = at(PSEUDONYMS, 0), at(statement, pack, compatible_from)
+    assert contract_change(baseline, current) == expected
+    result = compare_alignment(alignment(baseline, rule_pack_version=base), baseline, current)
+    assert (result["reason"] == "CONTRACT_MISMATCH") == (expected is not None)
+
+
+def test_a_contract_mismatch_between_bundle_versions_or_unreadable_bundles():
+    assert contract_change(raw(bundle()), raw(_v2_bundle())) == "bundle_version"
+    assert contract_change(raw(bundle()), b"{}") is None
 
 
 def test_a_sandbox_scan_that_failed_is_not_another_sanitization_policy():
